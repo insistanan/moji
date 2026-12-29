@@ -53,8 +53,7 @@ function localRuntime() {
   const bin = dirname(process.execPath);
   const license = [join(bin, 'LICENSE'), join(bin, '../LICENSE'), join(bin, '../share/doc/node/LICENSE'),
     '/usr/share/doc/nodejs/copyright'].find(file => existsSync(file));
-  if (!license) throw new Error('缺少 Node.js 许可证，请使用完整的官方 Node.js 发行包。');
-  return { binary: process.execPath, license };
+  return license ? { binary: process.execPath, license } : undefined;
 }
 
 async function download(name) {
@@ -64,9 +63,11 @@ async function download(name) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function macRuntime(temp, arch) {
-  const dir = `node-${process.version}-darwin-${arch}`;
-  const filename = `${dir}.tar.gz`;
+async function officialRuntime(temp, { platform, arch }) {
+  const windows = platform === 'win32';
+  const dir = `node-${process.version}-${windows ? 'win' : platform}-${arch}`;
+  const filename = `${dir}.${windows ? 'zip' : 'tar.gz'}`;
+  console.log(`获取官方 Node.js 运行时和许可证：${filename}`);
   const [checksums, archive] = await Promise.all([download('SHASUMS256.txt'), download(filename)]);
   const digest = createHash('sha256').update(archive).digest('hex');
   const verified = checksums.toString('utf8').split(/\r?\n/).some(line => {
@@ -74,8 +75,10 @@ async function macRuntime(temp, arch) {
     return file === filename && hash === digest;
   });
   if (!verified) throw new Error(`${filename} 与 Node.js 官方 SHA-256 清单不符`);
-  execFileSync('tar', ['-xzf', '-', `${dir}/bin/node`, `${dir}/LICENSE`], { cwd: temp, input: archive });
-  return { binary: join(temp, dir, 'bin/node'), license: join(temp, dir, 'LICENSE') };
+  const executable = windows ? 'node.exe' : 'bin/node';
+  writeFileSync(join(temp, filename), archive);
+  execFileSync(windows ? 'tar.exe' : 'tar', ['-xf', filename, `${dir}/${executable}`, `${dir}/LICENSE`], { cwd: temp });
+  return { binary: join(temp, dir, executable), license: join(temp, dir, 'LICENSE') };
 }
 
 async function portable(temp, target) {
@@ -88,8 +91,9 @@ async function portable(temp, target) {
   const filename = `Moji-${version}-${os}-${arch}.${windows ? 'zip' : 'tar.gz'}`;
   const root = join(temp, 'Moji');
   const app = join(root, 'app');
+  const local = platform === host.platform && arch === host.arch ? localRuntime() : undefined;
+  const runtime = local ?? await officialRuntime(temp, target);
   stage(app, target);
-  const runtime = platform === host.platform && arch === host.arch ? localRuntime() : await macRuntime(temp, arch);
   const node = join(app, windows ? 'node.exe' : 'node');
   copyFileSync(runtime.binary, node);
   chmodSync(node, 0o755);
