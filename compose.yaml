@@ -1,0 +1,16 @@
+services:
+  moji:
+    image: ${MOJI_IMAGE:-ghcr.io/insistanan/moji:latest}
+    init: true
+    restart: unless-stopped
+    user: "${MOJI_UID:-1000}:${MOJI_GID:-1000}"
+    ports:
+      - "127.0.0.1:${MOJI_PORT:-9882}:9882"
+    environment:
+      MOJI_PUBLIC_PORT: "${MOJI_PORT:-9882}"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false

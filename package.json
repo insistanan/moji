@@ -12,8 +12,10 @@
   ],
   "scripts": {
     "dev": "node --import tsx server/main.ts --dev",
-    "build": "vite build web",
-    "start": "node --import tsx server/main.ts",
+    "build": "node scripts/build.mjs",
+    "start": "node server/dist/main.mjs",
+    "package": "node scripts/build.mjs --portable",
+    "package:docker": "node scripts/build.mjs --container",
     "typecheck": "tsc --noEmit",
     "format": "biome format --write web/src web/vite.config.ts server shared",
     "format:check": "biome format web/src web/vite.config.ts server shared"
@@ -21,11 +23,12 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@types/node": "^24.0.0",
+    "esbuild": "^0.25.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vite": "^7.2.0"
   },
   "dependencies": {
-    "tsx": "^4.23.16",
     "zod": "^4.6.7"
   }
 }
