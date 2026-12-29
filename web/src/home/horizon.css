@@ -1,0 +1,108 @@
+.studio.blank .dock {
+  display: flex;
+  flex-direction: column;
+  width: min(770px, calc(100% - 76px));
+  margin-block: auto;
+  padding-block: 18px clamp(36px, 15dvh, 176px);
+  container-type: inline-size;
+}
+.horizon {
+  --near: #244e49;
+  --water: #537f74;
+  --drift: 0px;
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  height: clamp(136px, 29cqi, 234px);
+  isolation: isolate;
+  color: var(--water);
+  transition: color .52s;
+  animation: unfold .78s var(--ease) both;
+}
+.horizon h1 {
+  position: absolute;
+  left: 2.5%;
+  top: 39%;
+  z-index: 1;
+  color: var(--ink);
+  font: 500 clamp(29px, 5.5cqi, 44px) / 1.2 var(--serif);
+  letter-spacing: .03em;
+  animation: focus-word .75s .08s var(--ease) both;
+}
+.horizon h1 span { color: #cd6544 }
+.horizon .landscape {
+  position: absolute;
+  bottom: -1px;
+  right: 0;
+  width: max(100%, 450px);
+  height: auto;
+  fill: currentColor;
+  stroke-width: 1;
+}
+.landscape .ridge, .landscape .birds {
+  transform: translateX(var(--drift));
+  transition: transform .82s var(--ease), fill .52s, stroke .52s;
+}
+.landscape .pines {
+  transform: translateX(calc(var(--drift) * -1.3));
+  transform-origin: 96% 79%;
+  fill: var(--near);
+  transition: rotate 1s ease-in-out, transform .82s var(--ease), fill .52s;
+}
+.landscape .bank { fill: var(--near); transition: fill .52s }
+.landscape .birds { transform: translateX(calc(var(--drift) * 1.7)) }
+.landscape .sky-color { transition: stop-color 2s linear }
+.landscape .stars circle { animation: star-glow 4.2s ease-in-out infinite alternate }
+@keyframes star-glow { from { opacity: .27 } to { opacity: 1 } }
+.landscape .glints path { animation: wave-shine 4s ease-in-out infinite alternate }
+.landscape .glints path + path { animation-delay: -2.4s; animation-duration: 3.2s }
+@keyframes wave-shine {
+  from { opacity: .34; transform: translateX(-6px) }
+  to { opacity: .95; transform: translateX(6px) }
+}
+.horizon.stirred .flight { animation: take-flight 2.8s ease-in-out }
+.horizon.stirred .flight path { animation: flap .4s ease-in-out 5; transform-origin: 0 0 }
+.horizon.stirred .birds { animation: flock-return 3.1s linear }
+@keyframes flock-return { 50% { opacity: .82 } }
+@keyframes take-flight {
+  32% { transform: translate(19px, -27px) rotate(7deg) }
+  62% { transform: translate(38px, -12px) rotate(12deg) }
+  82% { transform: translate(9px, 2px) rotate(-6deg) }
+}
+@keyframes flap { 50% { transform: scaleY(-.65) } }
+.horizon .ridge path { transition: transform 1.1s var(--ease) }
+.horizon .ridge path:first-child { transform: translateX(calc(var(--drift) * -.7)) }
+.horizon .ridge path:last-child { transform: translateX(calc(var(--drift) * .6)) }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .horizon:hover .pines { rotate: 1.5deg }
+}
+@keyframes unfold {
+  from { clip-path: inset(100% 0 0); opacity: .2 }
+  to { clip-path: inset(0); opacity: 1 }
+}
+@keyframes focus-word {
+  from { opacity: 0; letter-spacing: .16em; filter: blur(4px) }
+}
+@container (max-width: 480px) {
+  .horizon h1 { top: 9%; left: 1%; font-size: clamp(21px, 7.7cqi, 29px) }
+  .horizon .landscape { width: 100%; bottom: 0 }
+  .horizon { height: 34cqi; min-height: 118px }
+}
+@media (max-width: 600px) {
+  .studio.blank .dock { width: calc(100% - 32px); padding-bottom: 7dvh }
+}
+@media (max-height: 620px) {
+  .studio.blank .dock { padding-block: 0 max(12px, env(safe-area-inset-bottom)) }
+  .horizon { height: min(116px, 34cqi); min-height: 0 }
+  .horizon .landscape { height: 100%; width: auto; max-width: 100% }
+  .horizon h1 { pointer-events: none; top: 12%; font-size: 26px }
+}
+@media (max-height: 440px) {
+  .horizon { display: none }
+}
+@media (pointer: coarse) {
+  .blank .composer:has(textarea:focus) { scroll-margin-bottom: 14px }
+  .blank .composer textarea { max-height: min(24dvh, 184px) }
+}
+.landscape .stars { pointer-events: none }
+.landscape .birds { stroke: color-mix(in srgb, var(--near), #f7e5c9 calc(var(--night) * 86%)) }

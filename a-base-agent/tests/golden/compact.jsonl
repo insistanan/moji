@@ -1,0 +1,2 @@
+{"type":"model_attempt","model":"test-model","protocol":"chat","events":[{"type":"text_delta","delta":"约束：仅查询，禁止修改。"},{"type":"done","stopReason":"end_turn","usage":{"inputTokens":80,"outputTokens":12}}]}
+{"type":"model_attempt","model":"test-model","protocol":"chat","events":[{"type":"text_delta","delta":"查询完成"},{"type":"done","stopReason":"end_turn","usage":{"inputTokens":40,"outputTokens":5}}]}

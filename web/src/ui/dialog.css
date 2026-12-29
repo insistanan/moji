@@ -1,0 +1,76 @@
+dialog {
+  color: inherit;
+  border: 0;
+  background: transparent;
+  padding: 24px;
+  width: min(496px, 100%);
+  max-width: 100%;
+  max-height: 100dvh;
+  overflow: visible;
+}
+dialog::backdrop {
+  background: #242e2533;
+  backdrop-filter: blur(9px);
+  animation: veil 0.28s both;
+}
+dialog[data-leaving='true'] {
+  pointer-events: none;
+}
+dialog[data-leaving='true']::backdrop {
+  animation: unveil 0.19s both;
+}
+@keyframes veil {
+  from {
+    opacity: 0;
+    backdrop-filter: blur(0);
+  }
+}
+@keyframes unveil {
+  to {
+    opacity: 0;
+    backdrop-filter: blur(0);
+  }
+}
+.sheet {
+  background: var(--paper);
+  padding: 31px 32px;
+  position: relative;
+  border-radius: 27px;
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow:
+    0 34px 100px -21px #1f302b42,
+    0 4px 12px #1620190a,
+    inset 0 1px 0 #fff;
+  font-size: 14px;
+  scrollbar-width: thin;
+}
+.close {
+  position: absolute;
+  right: 16px;
+  top: 15px;
+  z-index: 1;
+}
+.eyebrow {
+  font: 600 10.5px / 1.5 system-ui;
+  color: var(--green);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  gap: 9px;
+  height: 18px;
+}
+.eyebrow button {
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+}
+.sheet h2 {
+  margin: 10px 0 23px;
+  font: 600 24px / 1.4 var(--serif);
+}
+.sheet summary {
+  font-size: 12px;
+  color: var(--dim);
+  cursor: pointer;
+}

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>墨叽 · 小基</title>
+  <defs>
+    <radialGradient id="down" cx=".56" cy=".39" r=".63">
+      <stop stop-color="#fffef7"/><stop offset=".66" stop-color="#fff9e9"/><stop offset="1" stop-color="#c7c6b9"/>
+    </radialGradient>
+    <linearGradient id="ink" x1=".12" y1="0" x2=".77" y2="1">
+      <stop stop-color="#142022"/><stop offset=".52" stop-color="#303536"/><stop offset="1" stop-color="#121c1a"/>
+    </linearGradient>
+    <filter id="brush" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".18 .42" numOctaves="3" seed="9" result="paper"/>
+      <feDisplacementMap in="SourceGraphic" in2="paper" scale="2.8" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </defs>
+  <g filter="url(#brush)">
+    <path fill="#db6939" d="M43 107l11 3-3 9q8 5-3 4l-15-2q-4-3 10-5zm34 2 10-2 2 8q17 6 6 6l-20 1 6-6Z"/>
+    <path fill="url(#ink)" d="M24 64Q7 63 4 48q-4 25 13 35L6 77q4 23 28 23Zm73 2q19-4 23-17 5 15-5 25l10-7q-1 24-25 30Z"/>
+    <path fill="url(#down)" stroke="#40423d" stroke-width="2.7" d="M20 62Q18 26 63 23c34-2 47 19 45 43q8 21-4 35c-14 19-65 20-81 1Q9 86 20 62Z"/>
+    <path fill="#272f2e" d="M24 95q40 11 80-2c-6 30-72 33-80 2Z"/>
+    <path fill="#353a38" d="M26 73q4 2 9 3l14 26-10 2Zm68 2 10-4-12 32-10-2Z"/>
+    <path fill="#fff9ec" d="M30 74q19 8 33 5t34-8Q85 91 66 91q-18 0-36-17Z"/>
+    <path fill="#b63725" d="M66 24C47 15 48 2 56 5l6 5C62-2 74-2 73 9c13-8 19 10-7 15Z"/>
+    <path fill="#242927" opacity=".25" d="M14 64Q1 11 64 18q58-10 50 47-12 1-25-4L64 35Q39 66 14 64Z"/>
+    <path fill="url(#ink)" d="M65 19C51 8 21 12 12 39Q8 54 1 55l9 3-5 4q28 6 49-14l-6 10q15-8 18-30c6 18 19 27 38 29l-8-4q12 6 26 0l-7-4 10 1c-16-7-8-29-36-36-10-3-19 0-24 5Z"/>
+    <path fill="#fffcef" opacity=".43" d="M15 50Q33 13 57 21 34 19 15 50Zm8 3q23-6 34-23-4 14-34 23ZM72 20q22-9 36 22-17-24-36-22Zm3 7q10 17 23 21-18-3-23-21Z"/>
+    <path d="M6 49q8-4 11-16m87-10q9 6 13 18M20 93q4 15 21 19m59-5-10 5" stroke="#172422" fill="none" opacity=".6"/>
+    <path fill="#da4932" d="M62 77q-5 14 4 13 10-2 4-13Z"/>
+  </g>
+  <g transform="rotate(-5 65 66)">
+    <g fill="#202321">
+      <ellipse cx="45" cy="65" rx="4.8" ry="5.5"/><ellipse cx="86" cy="65" rx="4.8" ry="5.5"/>
+      <path d="M37 59q9 5 18 1l-1 3q-13 3-17-4Zm40 1q10 2 18-2-4 6-17 5Z"/>
+    </g>
+    <path fill="#ed8435" d="M53 73q14-16 25 0l-13 9Z"/>
+    <path fill="#aa4823" d="m54 73 24-1-12 3Z"/>
+    <path d="m29 73 8-1m56 1 8-2" stroke-linecap="round" stroke="#e87859" stroke-width="5" opacity=".64"/>
+  </g>
+  <g fill="#d3b683"><circle cx="42" cy="100" r="2.5"/><circle cx="88" cy="99" r="2.5"/></g>
+</svg>

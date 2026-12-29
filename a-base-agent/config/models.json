@@ -1,0 +1,107 @@
+{
+  "defaultModelKey": "claude-messages",
+  "protocols": {
+    "messages": {
+      "label": "Messages",
+      "endpointHint": "/v1/messages",
+      "apiKeyEnv": "api_key"
+    },
+    "chat": {
+      "label": "Chat",
+      "endpointHint": "/v1/chat/completions",
+      "apiKeyEnv": "api_key"
+    },
+    "responses": {
+      "label": "Responses",
+      "endpointHint": "/v1/responses",
+      "apiKeyEnv": "api_key"
+    },
+    "gemini": {
+      "label": "Gemini 原生",
+      "endpointHint": "/v1beta/models",
+      "apiKeyEnv": "api_key"
+    }
+  },
+  "models": [
+    {
+      "key": "claude-messages",
+      "name": "Claude Sonnet 4.5",
+      "modelId": "claude-sonnet-4-5",
+      "protocol": "messages",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "off"
+    },
+    {
+      "key": "gemini-messages",
+      "name": "Gemini 2.5 Pro (Messages)",
+      "modelId": "gemini-2.5-pro",
+      "protocol": "messages",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "low"
+    },
+    {
+      "key": "deepseek-messages",
+      "name": "DeepSeek Chat (Messages)",
+      "modelId": "deepseek-chat",
+      "protocol": "messages",
+      "contextWindow": 128000,
+      "maxOutputTokens": 8192,
+      "thinkingLevels": ["off", "low"],
+      "defaultThinkingLevel": "off"
+    },
+    {
+      "key": "gpt4o-chat",
+      "name": "GPT-4o",
+      "modelId": "gpt-4o",
+      "protocol": "chat",
+      "contextWindow": 128000,
+      "maxOutputTokens": 16384,
+      "thinkingLevels": ["off"],
+      "defaultThinkingLevel": "off"
+    },
+    {
+      "key": "deepseek-reasoner-chat",
+      "name": "DeepSeek Reasoner (Chat)",
+      "modelId": "deepseek-reasoner",
+      "protocol": "chat",
+      "contextWindow": 128000,
+      "maxOutputTokens": 65536,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "key": "gpt5-responses",
+      "name": "GPT-5 (Responses)",
+      "modelId": "gpt-5",
+      "protocol": "responses",
+      "contextWindow": 400000,
+      "maxOutputTokens": 128000,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "medium"
+    },
+    {
+      "key": "gemini-pro-native",
+      "name": "Gemini 2.5 Pro",
+      "modelId": "gemini-2.5-pro",
+      "protocol": "gemini",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "low"
+    },
+    {
+      "key": "gemini-flash-native",
+      "name": "Gemini 2.5 Flash",
+      "modelId": "gemini-2.5-flash",
+      "protocol": "gemini",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "thinkingLevels": ["off", "low", "medium", "high"],
+      "defaultThinkingLevel": "off"
+    }
+  ]
+}

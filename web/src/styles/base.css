@@ -1,0 +1,172 @@
+:root {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: #f9f8f4;
+  --green: #376b54;
+  --paper: #fffefa;
+  --line: #e6e6df;
+  --wash: #ecefe8;
+  --ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --serif: 'Songti SC', 'Noto Serif CJK SC', STSong, SimSun, serif;
+  --mono: 'Cascadia Code', Consolas, monospace;
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2 {
+  margin: 0;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition:
+    background 0.2s,
+    color 0.2s,
+    opacity 0.2s,
+    transform 0.25s var(--ease);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:active:not(:disabled) {
+  transform: scale(0.965);
+}
+:is(button, summary, a):focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 1.7;
+}
+small {
+  color: var(--dim);
+  font-size: 13px;
+}
+::selection {
+  background: #dce8d8;
+  color: var(--ink);
+}
+.studio {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+}
+.blank {
+  overflow-y: auto;
+}
+header,
+nav,
+.tools,
+.row,
+.eyebrow {
+  display: flex;
+  align-items: center;
+}
+header {
+  padding: 20px clamp(16px, 3vw, 52px);
+  justify-content: space-between;
+  flex: none;
+}
+
+nav {
+  gap: 5px;
+}
+nav i {
+  width: 1px;
+  height: 17px;
+  background: #dcded6;
+  margin: 0 7px;
+}
+.icon {
+  height: 38px;
+  width: 38px;
+  border-radius: 50%;
+  color: #565d55;
+  flex: none;
+}
+.icon:not(:disabled):hover,
+.tools button:not(.send):hover,
+button.row:hover {
+  background: #405c4610;
+  color: var(--ink);
+}
+/* 图片和来源预览局部展开。正文切换不复用此动效。 */
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(4px) }
+}
+.workspace .tools button[aria-pressed='true'] {
+  background: #366f5014;
+  color: var(--accent-text);
+  box-shadow: inset 0 -2px #39725859;
+}
+.workspace .tools button[aria-pressed='true']:hover { background: #366f5021 }
+.workspace .tools button[aria-pressed='true'] .lucide-earth { transform: rotate(18deg) }
+[role='alert'] {
+  font-size: 14px;
+  color: #a0402a;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+[role='alert'] button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  margin-left: 5px;
+}
+/* 保留原生滚动和键盘操作。 */
+* {
+  scrollbar-color: #60746147 transparent;
+  scrollbar-width: thin;
+}
+.answer pre {
+  scrollbar-color: #adc2b85e transparent;
+}
+.primary,
+.pill {
+  color: white;
+  background: var(--ink);
+  border-radius: 13px;
+  height: 44px;
+  padding: 0 18px;
+}
+.primary {
+  width: 100%;
+  margin-top: 18px;
+  gap: 10px;
+}
+.pill {
+  height: 37px;
+  font-size: 13px;
+  border-radius: 20px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

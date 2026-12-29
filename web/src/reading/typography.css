@@ -1,0 +1,348 @@
+/* 字形决定字重，文字角色决定明度。普通段落始终用常规字重。 */
+:root {
+  --ink: #192922;
+  --text: #343b36;
+  --secondary: #515e55;
+  --dim: #657067;
+  --accent-text: #295c45;
+  --regular: 400;
+  --medium: 500;
+  --emphasis: 600;
+  --heading: 650;
+  --display: 600;
+  --reading-leading: 1.87;
+  color: var(--text);
+  font-weight: var(--regular);
+}
+:root[data-font='sans'] {
+  --heading: 650;
+  --display: 650;
+  --reading-leading: 1.84;
+}
+:root[data-font='serif'] {
+  --heading: 700;
+  --emphasis: 600;
+  --display: 600;
+  --reading-leading: 1.96;
+}
+:root[data-font='kai'] {
+  --heading: 600;
+  --emphasis: 550;
+  --display: 500;
+  --reading-leading: 1.93;
+}
+:root[data-font='mono'] {
+  --heading: 600;
+  --display: 600;
+  --reading-leading: 1.8;
+}
+:root[data-contrast='soft'] {
+  --ink: #293b31;
+  --text: #414c44;
+  --secondary: #58645b;
+  --dim: #697169;
+  --accent-text: #37654e;
+  --heading: 600;
+  --emphasis: 550;
+  --display: 500;
+}
+:root[data-contrast='crisp'] {
+  --ink: #101a15;
+  --text: #232b26;
+  --secondary: #36453b;
+  --dim: #505e54;
+  --green: #21553d;
+  --accent-text: #15472e;
+  --heading: 700;
+  --emphasis: 650;
+  --display: 700;
+}
+
+/* 正文与预览共用强调规则。标题、表头里的 Markdown 加粗不再叠加。 */
+.answer,
+.type-preview {
+  color: var(--text);
+  line-height: var(--reading-leading);
+  font-weight: var(--regular);
+}
+.answer :is(h1, h2, h3, h4, h5, h6),
+.type-preview h3 {
+  color: var(--ink);
+  font-weight: var(--heading);
+  letter-spacing: 0.005em;
+}
+.answer h1 {
+  font-weight: var(--display);
+  color: var(--ink);
+}
+.answer :is(h3, h4, h5, h6) {
+  font-weight: var(--emphasis);
+}
+.answer :is(h5, h6) {
+  color: var(--secondary);
+  font-size: 0.94em;
+}
+.answer :is(strong, b),
+.type-preview strong {
+  font-weight: var(--emphasis);
+  color: var(--ink);
+}
+.answer :is(h1, h2, h3, h4, h5, h6, th, strong, del, pre) :is(strong, b) {
+  font-weight: inherit;
+  color: inherit;
+}
+.answer a :is(strong, b) {
+  color: inherit;
+}
+.answer :is(p, li, td) > strong.extended-emphasis {
+  font-weight: var(--medium);
+  color: var(--ink);
+}
+.answer :is(p, li, td) > strong + strong {
+  margin-inline-start: 0.12em;
+}
+.answer li::marker {
+  color: var(--accent-text);
+  font-weight: var(--medium);
+}
+.answer li :is(ul, ol),
+.answer blockquote {
+  color: var(--secondary);
+}
+.answer blockquote {
+  font-weight: var(--regular);
+}
+.answer del,
+.answer small {
+  color: var(--dim);
+}
+.answer .checklist small[role='status'] {
+  color: #a0402a;
+}
+.answer a {
+  color: var(--accent-text);
+  transition:
+    color 0.18s,
+    text-decoration-color 0.18s;
+}
+.answer a:is(:hover, :focus-visible) {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+.answer :is(pre, code) {
+  font-weight: var(--regular);
+}
+.question {
+  font-weight: var(--regular);
+  color: var(--ink);
+}
+
+/* 同一行只强调需要扫读的部分：标签与描述退后，数值或名称突出。 */
+.grid-wrap table {
+  font-variant-numeric: tabular-nums;
+}
+.grid-wrap th {
+  color: var(--ink);
+  font-weight: var(--emphasis);
+}
+.grid-wrap td {
+  color: var(--text);
+  font-weight: var(--regular);
+}
+.grid-wrap td:first-child {
+  color: var(--ink);
+  font-weight: var(--medium);
+}
+.answer .metrics dt,
+.answer .timeline small,
+.answer .palette button {
+  color: var(--dim);
+  font-weight: var(--regular);
+}
+.answer .metrics dd {
+  color: var(--accent-text);
+  font-weight: var(--display);
+  letter-spacing: -0.015em;
+}
+.answer .bar > span,
+.answer .timeline li div,
+.answer .comparison p {
+  color: var(--secondary);
+}
+.answer .bar b {
+  color: var(--ink);
+  font-weight: var(--emphasis);
+}
+.answer .bars figcaption,
+.answer .block-title strong,
+.answer .timeline strong {
+  font-weight: var(--emphasis);
+  color: var(--ink);
+}
+.answer .comparison small,
+.answer .block-title small {
+  color: var(--accent-text);
+  font-weight: var(--medium);
+}
+.answer .palette strong {
+  font-weight: var(--medium);
+}
+.answer .checklist input:checked + span,
+.answer .checklist input:checked + span :is(strong, b) {
+  color: var(--dim);
+  font-weight: var(--regular);
+}
+.answer .palette button:is(:hover, :focus-visible) {
+  color: var(--accent-text);
+}
+
+/* 控件用颜色反馈悬停，选中才改变字重，避免光标经过时文字跳动。 */
+.rail-item,
+.message-link,
+.desk-tools button,
+.desk-tabs button {
+  color: var(--secondary);
+  font-weight: var(--regular);
+}
+.rail-item:is(:hover, :focus-visible),
+.message-link:is(:hover, :focus-visible),
+.desk-tabs button:is(:hover, :focus-visible) {
+  color: var(--ink);
+}
+:is(
+  .rail-item[aria-current='page'],
+  .message-link[aria-current='location'],
+  .desk-tabs button[aria-pressed='true'],
+  .desk-tools button[aria-expanded='true'],
+  .tools button[aria-pressed='true']
+) {
+  color: var(--accent-text);
+  font-weight: var(--emphasis);
+}
+.turn-number,
+.tools button:not(.send, [aria-pressed='true']),
+.copy-answer,
+.status,
+.typesetting {
+  color: var(--dim);
+}
+.message-link[aria-current='location'] .turn-number {
+  color: var(--accent-text);
+  font-weight: var(--emphasis);
+}
+.rail-item[aria-current='page'] svg {
+  color: var(--accent-text);
+}
+.rail-search input,
+.composer textarea {
+  color: var(--ink);
+  font-weight: var(--regular);
+}
+.composer textarea::placeholder,
+.sheet ::placeholder,
+.source-query input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+.primary,
+.pill,
+.new-chat,
+.approval-option span,
+.entry-mode button[aria-pressed='true'] {
+  font-weight: var(--emphasis);
+}
+.sheet h2,
+.source-top h2,
+.permission > strong {
+  font-weight: var(--heading);
+  color: var(--ink);
+}
+.sheet .row,
+.sheet form label,
+.sheet > div > label {
+  color: var(--text);
+  font-weight: var(--regular);
+}
+.sheet .row small,
+.approval-option small,
+.sheet .font-info,
+.sheet .privacy {
+  color: var(--dim);
+  font-weight: var(--regular);
+}
+.sheet .row:is(:hover, :focus-visible) small {
+  color: var(--secondary);
+}
+
+.card-caption strong,
+.result-main strong,
+.source-article h2,
+.source-top strong {
+  color: var(--ink);
+  font-weight: var(--emphasis);
+}
+.card-caption small,
+.result-main time,
+.source-summary {
+  color: var(--dim);
+  font-weight: var(--regular);
+}
+.result-main small,
+.source-summary strong {
+  color: var(--accent-text);
+  font-weight: var(--medium);
+}
+.result-main span,
+.source-page p,
+.search-trail p {
+  color: var(--secondary);
+  font-weight: var(--regular);
+}
+.result-main:is(:hover, :focus-visible) strong {
+  color: var(--accent-text);
+}
+
+.type-preview {
+  background: #f5f6f0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  margin: -6px 0 16px;
+  padding: 14px 18px;
+  font-size: 15px;
+}
+.type-preview small {
+  display: block;
+  font-size: 12px;
+  color: var(--dim);
+}
+.type-preview h3 {
+  font-size: 19px;
+  line-height: 1.45;
+  margin: 4px 0;
+  font-weight: var(--emphasis);
+}
+.type-preview p {
+  margin: 0;
+}
+.contrast-options {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.contrast-options .entry-mode {
+  grid-template-columns: repeat(3, 1fr);
+  flex: 1;
+  margin: 0;
+}
+.contrast-options button {
+  padding: 6px 2px;
+}
+@media (max-width: 360px) {
+  .contrast-options {
+    display: grid;
+    gap: 6px;
+  }
+}

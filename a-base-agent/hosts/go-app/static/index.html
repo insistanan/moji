@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Seed Desk · 智能工作台</title>
+  <link rel="stylesheet" href="/assets/conversation.css">
+  <link rel="stylesheet" href="/assets/dialogs.css">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/side-pane.css">
+  <link rel="stylesheet" href="/assets/rich-content.css">
+</head>
+<body>
+  <button id="shade" aria-label="收起面板"></button>
+  <aside class="left" aria-label="导航">
+    <header><strong class="brand" data-icon="sprout">Seed Desk</strong><button class="icon" data-icon="panel-left" id="hideLeft" title="收起导航"></button></header>
+    <nav>
+      <button data-icon="square-pen" id="btnNewSession">新对话 </button>
+      <label class="search" data-icon="search"><input id="sessionSearch" type="search" placeholder="搜索对话" aria-label="搜索对话"></label>
+      <button data-icon="library" id="skills">技能库</button>
+      <button data-icon="blocks" id="extensions">工具与扩展</button>
+    </nav>
+    <div class="row-between history-title">工作区<button class="icon" data-icon="folder-open" id="btnAddWorkspace" title="添加工作区"></button><button class="icon" data-icon="plus" id="resume" title="按 ID 进入或新建"></button></div>
+    <div class="scroll" id="sessionList"></div>
+    <footer><button id="btnOpenModelModal" data-icon="settings-2"><span class="truncate">模型设置</span></button><button class="icon" id="theme" title="切换明暗主题"></button></footer>
+  </aside>
+  <main class="welcome">
+    <header>
+      <button class="icon" data-icon="panel-left" id="showLeft" title="展开导航"></button>
+      <button id="activeSessionTitle" class="truncate" title="编辑对话设置">新对话</button>
+      <span id="mainLevelBadge" class="level-pill" hidden></span>
+      <span id="runStateBadge" class="state-ok">空闲</span>
+      <button class="ghost" id="btnOpenWorkspaceHeader" data-icon="folder-open"><span class="truncate" id="headerWorkspaceLabel">工作区</span></button>
+      <button class="icon" id="btnOpenTreeHeader" data-icon="git-branch" title="对话树 (/tree)"></button>
+      <button class="ghost side-toggle-btn" id="btnToggleSide" data-icon="panel-right" title="侧边对话 (/side, Ctrl+/)"><span id="sideToggleCount" class="count-pill" hidden></span></button>
+      <button class="icon" id="toggleRight" data-icon="sliders-horizontal" title="切换工作面板"></button>
+    </header>
+    <div id="mainDropHint" aria-hidden="true">松手设为中间主对话</div>
+    <div class="timeline-scroll" id="timelineScroll"><div class="timeline-inner" id="timeline"></div></div>
+    <section class="composer-shell">
+      <div class="composer-inner">
+        <div id="welcome"><div class="seed" data-icon="sprout"></div><h1>今天想完成什么？</h1></div>
+        <details id="conversationOverview" hidden>
+          <summary><strong>对话概要</strong><span id="overviewPreview" aria-hidden="true"></span></summary>
+          <div id="overviewText"></div>
+        </details>
+        <div id="approvalContainer"></div>
+        <section id="questionContainer" aria-label="等待回答" hidden></section>
+        <div id="steeringQueue" class="steering-queue" aria-label="插话队列" hidden></div>
+        <div class="composer-card">
+          <div id="commands" hidden></div>
+          <div id="attachments" class="chips-wrap" role="group" aria-label="附件和本次运行设置"></div>
+          <textarea rows="2" id="promptInput" aria-label="消息" placeholder="描述任务，输入 / 选择技能…"></textarea>
+          <button type="button" id="useSuggestion" aria-keyshortcuts="Tab" hidden>采用建议 <kbd>Tab</kbd></button>
+          <div class="composer-footer">
+            <input hidden type="file" id="upload" multiple accept="image/png,image/jpeg,image/webp,image/gif">
+            <button class="icon" id="attach" data-icon="paperclip" title="添加图片"></button>
+            <button class="icon" id="slash" data-icon="slash" title="技能与指令"></button>
+            <button class="icon" id="runSettings" data-icon="sliders-horizontal" title="本次参考资料与结构化输出"></button>
+            <button id="modelButton" title="模型设置"><span class="truncate" id="modelSummaryPrimary">选择模型</span><i data-icon="chevron-down"></i></button>
+            <select id="reasoning" title="推理强度" aria-label="推理强度"><option value="off">推理关</option><option value="low">推理低</option><option value="medium">推理中</option><option value="high">推理高</option></select>
+            <span class="spacer"></span>
+            <button id="btnSteer" title="排队，在下一轮插话" hidden>排队</button>
+            <button id="btnInterrupt" title="打断当前运行，立即发送新消息" hidden>打断发送</button>
+            <button class="icon danger" id="btnAbort" data-icon="square" title="停止运行" hidden></button>
+            <button class="icon primary" id="btnSend" data-icon="arrow-up" title="发送" disabled></button>
+          </div>
+        </div>
+        <div id="starters">
+          <button data-icon="code-xml" data-prompt="梳理当前目录，说明项目入口和主要文件的职责。">检查工作区</button>
+          <button data-icon="workflow" data-prompt="请委派只读子代理分别分析工作区的文档和脚本，再汇总发现。">委派分析</button>
+        </div>
+        <div id="statusLine" role="status"></div>
+      </div>
+    </section>
+  </main>
+  <div id="sideResizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边对话宽度" hidden></div>
+  <section class="side-pane" id="sidePane" aria-label="侧边对话" hidden>
+    <header class="side-header">
+      <div id="sideDragHandle" class="side-drag-handle truncate" title="拖动到中间主对话区可设为主对话">
+        <strong id="sideTitle" class="truncate">侧边对话</strong>
+        <span id="sideDepthBadge" class="level-pill"></span>
+        <span id="sideRunBadge" class="state-warn sm" hidden></span>
+      </div>
+      <div class="row side-header-actions">
+        <button class="icon" id="btnSideTree" data-icon="git-branch" title="侧边对话树 (/tree)"></button>
+        <button class="icon" id="btnSideNest" data-icon="plus" title="继续开启下一层侧边对话 (/side)"></button>
+        <button class="icon" id="btnSidePromote" data-icon="arrow-up-right" title="设为中间主对话"></button>
+        <button class="icon" id="btnSideSettings" data-icon="settings-2" title="分支与侧边设置"></button>
+        <button class="icon danger" id="btnSideDelete" data-icon="trash-2" title="删除此侧边对话"></button>
+        <button class="icon" id="btnSideClose" data-icon="x" title="收起侧边对话"></button>
+      </div>
+    </header>
+    <div id="sideTabs" class="side-tabs" role="tablist" aria-label="当前会话分支与侧边记录"></div>
+    <div class="timeline-scroll side-timeline-scroll" id="sideTimelineScroll"><div class="timeline-inner side-timeline-inner" id="sideTimeline"></div></div>
+    <div class="side-composer-shell">
+      <div id="sideApprovalContainer"></div>
+      <div id="sideQuestionContainer" hidden></div>
+      <div class="composer-card side-composer-card">
+        <div id="sideAttachments" class="chips-wrap"></div>
+        <textarea rows="2" id="sidePromptInput" aria-label="侧边消息" placeholder="在侧边对话中继续提问，支持 /tree、/side、/promote…"></textarea>
+        <div class="composer-footer">
+          <input hidden type="file" id="sideUpload" multiple accept="image/png,image/jpeg,image/webp,image/gif">
+          <button class="icon" id="btnSideAttach" data-icon="paperclip" title="添加图片"></button>
+          <span class="spacer"></span>
+          <button id="btnSideSteer" title="排队插话" hidden>排队</button>
+          <button class="icon danger" id="btnSideAbort" data-icon="square" title="停止运行" hidden></button>
+          <button class="icon primary" id="btnSideSend" data-icon="arrow-up" title="发送"></button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <aside class="right" aria-label="工作面板">
+    <header><strong>工作面板</strong><span class="spacer"></span><button class="icon" id="btnRefreshAll" data-icon="refresh-cw" title="刷新面板"></button><button class="icon" id="hideRight" data-icon="x" title="收起工作面板"></button></header>
+    <div class="tabs"><button data-tab="context">上下文</button><button data-tab="files">文件</button><button data-tab="tasks">任务</button><button data-tab="activity">运行</button></div>
+    <div class="scroll">
+      <section id="context">
+        <div class="inspector-block">
+          <div class="row-between"><h3 data-icon="layers">上下文</h3><span class="muted" id="contextPercent"></span></div>
+          <progress id="meter" value="0" max="100"></progress>
+          <div class="row-between"><span id="contextEstimateBadge"></span><span class="muted" id="windowSize"></span></div>
+          <div class="muted" id="contextLastCall" hidden></div>
+          <div class="muted" id="contextImages" hidden></div>
+          <div class="state-err" role="status" id="contextUsageWarning" hidden></div>
+          <div class="row"><button id="btnCompact">压缩上下文</button><button id="btnCancelCompact" hidden>取消压缩</button></div>
+        </div>
+        <div class="inspector-block">
+          <h3 data-icon="shield-check">模式与权限</h3>
+          <label class="row-between">当前模式<button id="modeButton" title="请求切换模式">读取中</button></label>
+          <label class="row-between">工具审批<select id="approvalMode"><option value="default">默认审批</option><option value="always_ask">每次询问</option><option value="read_only">只读</option><option value="auto_allow">自动允许</option></select></label>
+          <div id="grants"></div><button id="settings" class="ghost" data-icon="settings-2">对话设置</button>
+        </div>
+        <div class="inspector-block"><div class="row-between"><h3 data-icon="git-branch">对话分支</h3><span class="muted" id="messageCount"></span></div><div class="row branch-toolbar"><button id="btnInspectorTree" data-icon="git-branch">打开对话树</button><button id="btnInspectorBranchSettings" class="ghost" data-icon="settings-2">设置</button></div><div id="branches"></div><div id="sideFamilyList"></div></div>
+        <div class="inspector-block">
+          <h3 data-icon="blocks">技能与工具</h3>
+          <div id="loaded" class="muted"></div>
+        </div>
+      </section>
+      <section id="files" hidden>
+        <div class="inspector-block"><div class="row-between"><h3 data-icon="folder-open">工作区</h3><button id="btnOpenWorkspacePicker">更换</button></div><div id="workspaceDirLabel"></div><select id="recentWorkspaceSelect" aria-label="最近工作区"></select><div class="muted" id="hostEnvSummary"></div></div>
+        <div class="inspector-block"><h3>文件 <span id="filesCountLabel"></span></h3><input id="fileFilterInput" placeholder="过滤文件"><div id="workspaceFiles"></div></div>
+      </section>
+      <section id="tasks" hidden><div class="inspector-block"><h3 data-icon="list-checks">后台任务</h3><div id="tasksList" class="muted"></div></div><div class="inspector-block"><h3 data-icon="workflow">子代理</h3><div id="children"></div></div></section>
+      <section id="activity" hidden>
+        <div class="inspector-block"><label><input id="enableHints" type="checkbox" checked> 下一步建议与对话概要</label><div class="muted">回复后生成下一步建议，会话空闲 3 分钟后生成对话概要，均使用当前模型。</div></div>
+        <div class="inspector-block"><h3 data-icon="chart-no-axes-column">累计用量</h3><label><input type="checkbox" id="descendants">包含子代理</label><div id="usage"></div></div>
+        <div class="inspector-block"><h3 data-icon="activity">运行轨迹</h3><select id="runFilter" aria-label="选择运行"></select><div id="traces"></div><button id="more" hidden>加载更多</button></div>
+      </section>
+    </div>
+  </aside>
+  <dialog id="workspaceModal">
+    <header><strong>切换当前工作区</strong><button class="icon" data-close data-icon="x" title="关闭"></button></header>
+    <div class="modal-body"><label for="wsPathInput">目录路径</label><div class="row"><input id="wsPathInput"><button id="btnBrowsePath">浏览</button><button id="btnParentDir">上一级</button></div><div class="chips-wrap" id="wsRootsBar"></div><div class="dir-browser-list" id="wsDirList"></div><div id="wsRecentSection"><label>最近使用</label><div class="chips-wrap" id="wsRecentBar"></div></div></div>
+    <footer><button data-close>取消</button><button class="primary" id="btnApplyWorkspace">切换工作区</button></footer>
+  </dialog>
+  <dialog id="modelModal">
+    <header><strong>模型设置</strong><button class="icon" data-close data-icon="x" title="关闭"></button></header>
+    <form id="modelForm">
+      <div class="modal-body">
+        <div class="grid-2"><label>协议<select id="cfgProtocol" required><option value="">选择协议</option><option value="chat">Chat Completions</option><option value="responses">Responses</option><option value="messages">Messages</option><option value="gemini">Gemini</option></select></label><label>默认推理强度<select id="cfgReasoning"></select></label></div>
+        <div class="grid-2"><label>模型 ID<input id="cfgModel" required></label><label>备用模型<input id="cfgFallback" placeholder="可选"></label></div>
+        <label>服务地址<input id="cfgBaseUrl" type="url" placeholder="留空使用协议默认地址"></label>
+        <label>API Key<input id="cfgApiKey" type="password" autocomplete="off"></label>
+        <div class="grid-2"><label>备用协议<select id="cfgFallbackProtocol"><option value="">跟随主模型</option><option value="chat">Chat Completions</option><option value="responses">Responses</option><option value="messages">Messages</option><option value="gemini">Gemini</option></select></label><label>备用服务地址<input id="cfgFallbackBaseUrl" type="url" placeholder="留空跟随主模型"></label></div>
+        <label>备用 API Key<input id="cfgFallbackApiKey" type="password" autocomplete="off"></label>
+        <div class="grid-2"><label>上下文窗口<input id="cfgCtxWindow" type="number" min="1" placeholder="默认"></label><label>最大输出 token<input id="cfgMax" type="number" min="1" placeholder="默认"></label></div>
+        <label>自动压缩阈值 (%)<input id="cfgThreshold" type="number" min="10" max="99" step="any" placeholder="默认"></label>
+        <label>图片输入<select id="cfgImages"><option value="">默认支持</option><option value="yes">支持</option><option value="no">不支持</option></select></label>
+        <span id="modelConfigStatus" role="status"></span>
+      </div>
+      <footer><button type="button" data-close>取消</button><button class="primary" id="btnSaveModel">保存配置</button></footer>
+    </form>
+  </dialog>
+  <dialog id="branchTreeModal" class="tree-dialog">
+    <header>
+      <strong id="treeTitle">对话树</strong>
+      <span id="treeMeta" class="muted"></span>
+      <button class="icon" data-close data-icon="x" title="关闭"></button>
+    </header>
+    <div class="modal-body tree-modal-body">
+      <div class="row tree-controls">
+        <input id="treeSearchInput" type="search" placeholder="搜索历史消息或节点 ID…">
+        <div id="treeFilters" class="row tree-filters">
+          <button type="button" data-filter="default" class="active">默认</button>
+          <button type="button" data-filter="user-only">仅用户</button>
+          <button type="button" data-filter="all">全部</button>
+        </div>
+        <button type="button" id="treeResetRoot" class="ghost sm" title="从空白起点开启全新分支">新根分支</button>
+      </div>
+      <div id="treeList" class="tree-list" role="tree" aria-label="对话历史树"></div>
+      <div class="tree-selection-box">
+        <div id="treeSelectedPreview" class="tree-selected-preview"></div>
+        <div class="tree-summary-options">
+          <label class="row tree-summary-toggle"><input id="treeSummarizeCheck" type="checkbox"><span>切换分支时生成旧分支摘要（带入新分支）</span></label>
+          <div id="treeAbandonHint" class="muted"></div>
+          <div id="treeSummaryNoteWrap" hidden><input id="treeSummaryNote" placeholder="可选：指定摘要侧重点，例如“保留已验证的报错和结论”"></div>
+        </div>
+        <div id="treeStatus" class="muted" role="status"></div>
+      </div>
+    </div>
+    <footer class="tree-footer">
+      <div id="treeActions" class="row"></div>
+      <button type="button" data-close>取消</button>
+    </footer>
+  </dialog>
+  <dialog id="sheet"><header><strong id="sheetTitle"></strong><button class="icon" data-close data-icon="x" title="关闭"></button></header><div class="modal-body" id="sheetBody"></div></dialog>
+  <script defer src="/assets/state.js"></script>
+  <script defer src="/assets/vendor/marked.min.js"></script>
+  <script defer src="/assets/vendor/marked-cjk-friendly.min.js"></script>
+  <script defer src="/assets/markdown.js"></script>
+  <script defer src="/assets/media-viewer.js"></script>
+  <script defer src="/assets/mermaid-renderer.js"></script>
+  <script defer src="/assets/seed-view.js"></script>
+  <script defer src="/assets/choice-card.js"></script>
+  <script defer src="/assets/message-images.js"></script>
+  <script defer src="/assets/workspace.js"></script>
+  <script defer src="/assets/conversation-shared.js"></script>
+  <script defer src="/assets/branch-tree.js"></script>
+  <script defer src="/assets/side-pane.js"></script>
+  <script defer src="/assets/session-list.js"></script>
+  <script defer src="/assets/sessions.js"></script>
+  <script defer src="/assets/timeline.js"></script>
+  <script defer src="/assets/question.js"></script>
+  <script defer src="/assets/steering.js"></script>
+  <script defer src="/assets/inspector.js"></script>
+  <script defer src="/assets/composer.js"></script>
+  <script defer src="/assets/conversation-hints.js"></script>
+  <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/skills.js"></script>
+</body>
+</html>

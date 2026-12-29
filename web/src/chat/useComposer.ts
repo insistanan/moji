@@ -1,0 +1,177 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import {
+  imageId,
+  imageTypes,
+  maxImageBytes,
+  maxImages,
+  type Page,
+  type UserMessage,
+} from '../../../shared/contracts.ts';
+import { api, describe } from '../api.ts';
+
+export type DraftImage = string | File;
+export async function storeImages(images: DraftImage[]) {
+  const ids: string[] = [];
+  for (const image of images) {
+    if (typeof image === 'string') ids.push(image);
+    else ids.push((await api.upload(image)).blobId);
+  }
+  return ids;
+}
+const storedImages = z.array(z.string().regex(imageId)).default([]);
+const input = z.object({ text: z.string(), images: storedImages });
+const backup = z.object({
+  token: z.uuid(),
+  previousLeaf: z.string(),
+  before: input,
+  restoredText: z.string(),
+  restoredImages: storedImages,
+  edited: input.optional(),
+});
+type Input = { text: string; images: DraftImage[] };
+type Backup = z.infer<typeof backup>;
+const blank: Input = { text: '', images: [] };
+const key = (id: string) => `talk:rewind:${id}`;
+const pendingKey = (id: string) => `talk:rewind:pending:${id}`;
+function load(name: string) {
+  const value = localStorage.getItem(name);
+  return value === null ? undefined : backup.parse(JSON.parse(value));
+}
+
+export function useComposer(id: string, page?: Page) {
+  const [values, setValues] = useState<Record<string, Input>>({});
+  const [notice, setNotice] = useState('');
+  const tracking = useRef<{ id: string; backup: Backup } | null>(null);
+  const current = values[id] ?? blank;
+  const token = page?.recovery?.token;
+  const leaf = page?.leafId;
+
+  // 以服务端已提交的分支为准，HTTP 响应丢失或刷新后也能恢复。
+  useLayoutEffect(() => {
+    tracking.current = null;
+    setNotice('');
+    try {
+      if (history.state?.talkRewind && history.state.talkRewind !== id) {
+        history.replaceState({ ...history.state, talkRewind: undefined }, '');
+      }
+      if (leaf === undefined) return;
+      const pending = load(pendingKey(id));
+      const active = load(key(id));
+      const record = pending && pending.token === token ? pending : active;
+      // 其他标签页也会收到分支变更，不能用共享备份覆盖本页独立编写的内容。
+      if (
+        record &&
+        (current.text || current.images.length) &&
+        current.text !== record.before.text &&
+        current.text !== record.restoredText &&
+        current.text !== record.edited?.text
+      )
+        return;
+      if (record && record.token === token && page?.recovery) {
+        const restored = record.edited ?? { text: record.restoredText, images: record.restoredImages };
+        tracking.current = { id, backup: record };
+        setValues((prev) => ({ ...prev, [id]: restored }));
+        if (record === pending) {
+          localStorage.setItem(key(id), JSON.stringify(record));
+          localStorage.removeItem(pendingKey(id));
+        }
+        history.replaceState({ ...history.state, talkRewind: id }, '');
+      } else if (pending && pending.previousLeaf === leaf) {
+        // 刷新时撤回请求可能仍在途中，等确认切换后再消费备份。
+        setValues((prev) => (prev[id] ? prev : { ...prev, [id]: pending.before }));
+      } else {
+        if (record && leaf === record.previousLeaf) {
+          const edited = record.edited;
+          const restored =
+            edited && (edited.text !== record.restoredText || edited.images.join() !== record.restoredImages.join())
+              ? edited
+              : record.before;
+          setValues((prev) => ({ ...prev, [id]: restored }));
+        }
+        if (active) localStorage.removeItem(key(id));
+        if (pending) localStorage.removeItem(pendingKey(id));
+        if (history.state?.talkRewind === id) history.replaceState({ ...history.state, talkRewind: undefined }, '');
+      }
+    } catch (error) {
+      setNotice(`无法恢复撤回前的输入：${describe(error)}`);
+    }
+  }, [id, leaf, token]);
+
+  function change(next: Input) {
+    setValues((prev) => ({ ...prev, [id]: next }));
+    const tracked = tracking.current;
+    if (tracked?.id !== id) return;
+    try {
+      if (load(key(id))?.token !== tracked.backup.token) return;
+      localStorage.setItem(key(id), JSON.stringify({ ...tracked.backup, edited: input.parse(next) }));
+      setNotice('');
+    } catch (error) {
+      setNotice(`无法保存撤回后的修改：${describe(error)}`);
+    }
+  }
+  async function prepareRewind(message: UserMessage, previousLeaf: string) {
+    const before = { ...current, images: await storeImages(current.images) };
+    const record: Backup = {
+      token: crypto.randomUUID(),
+      previousLeaf,
+      before,
+      restoredText: [message.text, current.text].filter(Boolean).join('\n\n'),
+      restoredImages: [...message.images, ...before.images],
+    };
+    try {
+      localStorage.setItem(pendingKey(id), JSON.stringify(record));
+      history.replaceState({ ...history.state, talkRewind: id }, '');
+    } catch (error) {
+      throw new Error(`无法保存输入，未撤回消息：${describe(error)}`);
+    }
+    return record.token;
+  }
+  function rejectRewind(rejected: string) {
+    try {
+      if (load(pendingKey(id))?.token !== rejected) return;
+      localStorage.removeItem(pendingKey(id));
+      if (!token && history.state?.talkRewind === id)
+        history.replaceState({ ...history.state, talkRewind: undefined }, '');
+    } catch (error) {
+      setNotice(`无法清理撤回备份：${describe(error)}`);
+    }
+  }
+  function sent() {
+    setValues((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (tracking.current?.id === id) tracking.current = null;
+    if (!token) return;
+    try {
+      if (load(key(id))?.token === token) localStorage.removeItem(key(id));
+    } catch (error) {
+      setNotice(`无法清除已发送的输入备份：${describe(error)}`);
+    }
+  }
+  async function addImages(files: File[]) {
+    if (files.length + current.images.length > maxImages) throw new Error(`每条消息最多添加 ${maxImages} 张图片。`);
+    for (const file of files) {
+      if (!imageTypes.some((type) => type === file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
+      if (!file.size || file.size > maxImageBytes) throw new Error(`${file.name} 为空或超过 10 MB，请重新选择。`);
+    }
+    // 普通输入只在浏览器预览；需要持久化撤回备份时才提前保存原图。
+    const added = token ? await storeImages(files) : files;
+    change({ ...current, images: [...current.images, ...added] });
+  }
+  function removeImage(index: number) {
+    change({ ...current, images: current.images.filter((_, i) => i !== index) });
+  }
+  return {
+    ...current,
+    change: (text: string) => change({ ...current, text }),
+    addImages,
+    removeImage,
+    prepareRewind,
+    rejectRewind,
+    sent,
+    notice,
+  };
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>墨叽</title>
+  <path fill="#fff8e9" stroke="#242e2c" stroke-width="3" d="M5 35C5 7 57 4 59 32Q62 59 32 60 3 59 5 35Z"/>
+  <path fill="#d34529" d="M31 16C16 7 25-1 30 6c2-9 10-7 9 0 10-4 8 9-8 10Z"/>
+  <path fill="#1a2425" d="M32 12C11 3 6 23 0 31l6 1-4 4Q23 36 32 21q10 14 30 12l-6-4 8 1C56 25 53 3 32 12Z"/>
+  <path d="M8 27Q17 12 27 15M38 16Q46 15 53 23" stroke="#fff" opacity=".34" stroke-linecap="round" stroke-width="2" fill="none"/>
+  <g fill="#222623"><circle cx="20" cy="39" r="4.5"/><circle cx="45" cy="38" r="4.5"/></g>
+  <path fill="#e87622" d="M22 46q10-12 20 0L32 55Z"/>
+</svg>

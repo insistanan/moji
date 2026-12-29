@@ -1,0 +1,55 @@
+.brand {
+  gap: 9px;
+  min-height: 38px;
+  color: #1b322c;
+  border-radius: 8px;
+}
+.mark { display: block; flex: none; width: 42px; height: auto; transform-origin: center bottom }
+.eyebrow .mark { width: 20px }
+.brand:is(:hover, :focus-visible) .wordmark { transform: translateX(2px) }
+.brand .wordmark { transition: transform .36s var(--ease); width: 54px; color: #242c29; font: 700 23px/1 KaiTi, STKaiti, 'Kaiti SC', var(--serif); letter-spacing: .065em; white-space: nowrap }
+.brand .wordmark::after { content: ''; display: inline-block; width: 5px; height: 5px; background: #bb422b; transform: rotate(-8deg) }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .brand:is(:hover, :focus-visible) .mark { animation: bird-hop .62s var(--ease) both }
+}
+@keyframes bird-hop {
+  0% { transform: none }
+  17% { transform: scale(1.08, .88) }
+  46% { transform: translateY(-5px) rotate(-11deg) }
+  72% { transform: scale(1.05, .94) rotate(3deg) }
+  100% { transform: rotate(6deg) }
+}
+@media (max-width: 420px) {
+  .brand { gap: 5px }
+  .brand .mark { width: 31px }
+  .brand .wordmark { width: 42px; font-size: 18px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand:is(:hover, :focus-visible) :is(.mark, .wordmark) { transform: none }
+}
+@media (max-width: 370px) {
+  .workspace:has(.desk-tools) .brand .wordmark { display: none }
+}
+.studio .status .mark { width: 29px; animation: thinking-nod .9s ease-in-out infinite; transform-origin: center bottom }
+.studio .status:not(.opening)::after {
+  content: '';
+  width: 21px;
+  height: 17px;
+  background: linear-gradient(var(--ink) 0 0) 0 center, linear-gradient(#bd452b 0 0) 50% center, linear-gradient(var(--ink) 0 0) 100% center;
+  background-repeat: no-repeat;
+  background-size: 3px 35%, 3px 95%, 3px 60%;
+  animation: ink-bars .84s ease-in-out infinite;
+}
+@keyframes ink-bars {
+  22% { background-size: 3px 80%, 3px 25%, 3px 55% }
+  50% { background-size: 3px 37%, 3px 56%, 3px 94% }
+  75% { background-size: 3px 93%, 3px 60%, 3px 25% }
+}
+.ink-faint { position: relative; display: inline-block; width: 43px; height: 39px; vertical-align: middle }
+.ink-faint::before, .ink-faint::after {
+  content: ''; position: absolute; width: 28px; height: 28px; left: 6px; bottom: 0;
+  background: url('/moji.svg') center/contain no-repeat; transform: rotate(82deg);
+}
+.ink-faint::after { opacity: .48; transform: translate(5px,-15px) scale(.65); animation: ink-spirit 2s ease-in-out infinite alternate }
+@keyframes ink-spirit { to { opacity: .2; transform: translate(-2px,-20px) scale(.5) } }
+@keyframes thinking-nod { 35% { transform: rotate(-9deg) } 70% { transform: translateY(-2px) rotate(8deg) } }

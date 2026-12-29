@@ -1,0 +1,2 @@
+{"type":"model_attempt","model":"test","protocol":"chat","events":[{"type":"tool_call_done","id":"one","name":"lookup","input":{}},{"type":"done","stopReason":"tool_use","usage":{"inputTokens":4,"outputTokens":2}}]}
+{"type":"model_attempt","model":"test","protocol":"chat","events":[{"type":"tool_call_done","id":"two","name":"lookup","input":{}},{"type":"done","stopReason":"tool_use","usage":{"inputTokens":9,"outputTokens":2}}]}

@@ -1,0 +1,226 @@
+.dock {
+  width: min(740px, calc(100% - 36px));
+  position: relative;
+  margin: 0 auto;
+  padding: 10px 0 max(24px, env(safe-area-inset-bottom));
+  flex: none;
+}
+.composer {
+  position: relative;
+  background: var(--paper);
+  border: 1px solid #25423324;
+  border-radius: 18px;
+  padding: 19px 14px 12px;
+  box-shadow: 0 1px 2px #28382608, 0 12px 32px -20px #28382630;
+  transition: border-color .28s, box-shadow .36s;
+}
+.blank .composer {
+  border-radius: 3px 3px 16px 16px;
+  border-top-color: #22453952;
+  padding: clamp(17px, 3cqi, 26px) clamp(8px, 2cqi, 16px) 13px;
+}
+.blank .composer::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform .52s var(--ease);
+  background: var(--green);
+}
+.blank .composer:focus-within::before { transform: scaleX(1) }
+.composer:focus-within {
+  border-color: #668a7980;
+  box-shadow: 0 2px 5px #28382608, 0 16px 38px -20px #214b3836;
+}
+.blank .composer textarea { font-size: clamp(16px, 2.35cqi, 18px) }
+.composer .tools button:not(.send) { border-radius: 9px }
+.tools button[aria-pressed] svg { transition: color .2s, transform .36s var(--ease) }
+.tools button[aria-pressed='true'] svg { fill: #41886624; stroke-width: 2 }
+.tools button[aria-pressed='true'] svg.lucide-image { transform: rotate(-8deg) }
+.tools .send { overflow: hidden }
+.tools .send:not(:disabled):hover .lucide-arrow-up { animation: post .42s var(--ease) }
+@keyframes post {
+  42% { transform: translateY(-30px) }
+  43% { transform: translateY(30px) }
+}
+.tools .send .lucide-square { width: 14px; height: 14px; animation: ink-stop .24s var(--ease) }
+@keyframes ink-stop { from { transform: rotate(45deg) scale(.5) } }
+.dock .tobottom { z-index: 1; top: -40px; border: 1px solid var(--line); width: 34px; height: 34px }
+.tobottom svg { transition: transform .24s var(--ease) }
+.tobottom:hover svg { transform: translateY(2px) }
+textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  background: none;
+  border: none;
+  outline: none;
+}
+.composer textarea {
+  field-sizing: content;
+  font-size: 16px;
+  line-height: 1.65;
+  min-height: 43px;
+  max-height: min(32dvh, 260px);
+  padding: 0 10px;
+  caret-color: var(--green);
+  scrollbar-width: thin;
+}
+.blank .composer textarea {
+  min-height: 62px;
+}
+.writing .dock {
+  width: min(var(--composer-width), calc(100% - 32px));
+  padding-block: 6px max(14px, env(safe-area-inset-bottom));
+  container-type: inline-size;
+}
+.writing .composer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+  align-items: end;
+  column-gap: 3px;
+  padding: 8px 9px;
+  border-radius: 24px;
+}
+.writing .attachment-tray {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding-bottom: 10px;
+}
+.writing .tools {
+  display: contents;
+}
+.writing .tools button {
+  grid-row: 2;
+  min-height: 38px;
+  margin: 0;
+}
+.writing .tools .attach-button {
+  grid-column: 1;
+}
+.writing .tools .model {
+  max-width: min(150px, 18cqi);
+}
+.writing .tools .send {
+  margin-left: 4px;
+}
+.writing .composer textarea {
+  grid-area: 2 / 2;
+  align-self: center;
+  min-width: 0;
+  min-height: 38px;
+  max-height: min(27dvh, 220px);
+  line-height: 1.5;
+  padding: 7px 6px;
+}
+@container (max-width: 710px) {
+  .writing .tools button:not(.model) span {
+    display: none;
+  }
+  .writing .tools button {
+    padding-inline: 8px;
+  }
+}
+@container (max-width: 460px) {
+  .writing .tools .model span {
+    display: none;
+  }
+  .writing .tools button {
+    padding-inline: 6px;
+  }
+  .writing .composer {
+    column-gap: 0;
+    padding: 6px;
+  }
+  .writing .composer textarea {
+    padding-inline: 3px;
+  }
+  .writing .composer:has(textarea:not(:placeholder-shown)) {
+    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+  }
+  .writing .composer textarea:not(:placeholder-shown) {
+    grid-column: 1 / -1;
+    padding-inline: 9px;
+  }
+  .writing .composer:has(textarea:not(:placeholder-shown)) .tools button {
+    grid-row: 3;
+  }
+  .writing .composer:has(textarea:not(:placeholder-shown)) .tools .model {
+    max-width: 100%;
+    justify-self: end;
+  }
+  .writing .composer:has(textarea:not(:placeholder-shown)) .model span {
+    display: block;
+  }
+}
+::placeholder {
+  color: #858b83;
+}
+.tools {
+  gap: 3px;
+  margin-top: 8px;
+}
+.tools button {
+  font-size: 13px;
+  color: #666e66;
+  border-radius: 18px;
+  padding: 9px 11px;
+}
+.tools button[aria-pressed='true'],
+.tools button[aria-pressed='true']:hover {
+  color: #23573f;
+  background: #dfebdf;
+  box-shadow: inset 0 0 0 1px #356f5015;
+}
+.tools .model {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 40%;
+}
+.model span,
+.row small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.model svg {
+  width: 14px;
+}
+.tools .send {
+  width: 39px;
+  height: 39px;
+  flex-shrink: 0;
+  color: white;
+  background: var(--ink);
+  border-radius: 50%;
+  margin-left: 5px;
+}
+.tools .send:not(:disabled):hover,
+.primary:not(:disabled):hover,
+.pill:not(:disabled):hover {
+  background: var(--green);
+  transform: translateY(-1px);
+}
+.tools .send:disabled {
+  opacity: 1;
+  color: #89958b;
+  background: var(--wash);
+}
+.send svg {
+  stroke-width: 2.2;
+}
+.tobottom {
+  position: absolute;
+  top: -36px;
+  left: calc(50% - 18px);
+  background: var(--paper);
+  box-shadow: 0 2px 12px #0001;
+}
+.dock [role='alert'] {
+  text-align: center;
+  max-height: 15dvh;
+  overflow: auto;
+  margin: 0 0 10px;
+}

@@ -1,0 +1,83 @@
+/* 印章、球和船始终留在原位接收点击，动作只发生在内层。 */
+.ink-target { cursor: pointer; outline: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+.ink-target > :not(.ink-hit) { pointer-events: none }
+.ink-hit { pointer-events: all; stroke: transparent; stroke-width: 2 }
+.ink-target:focus-visible .ink-hit { stroke: #a13e25; stroke-dasharray: 4 4 }
+.ink-stage, .ink-scroll { font-family: KaiTi, STKaiti, 'Kaiti SC', var(--serif) }
+.ink-stage text { user-select: none; font-weight: 600; letter-spacing: .025em }
+.ink-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.ink-ball { transform: rotate(-24deg); transition: transform .68s var(--ease) }
+.ball-lines { opacity: .48; transition: opacity .35s }
+.ink-target:is(:hover, :focus-visible) .ink-ball { transform: rotate(68deg) scale(1.1) }
+.ink-target:is(:hover, :focus-visible) .ball-lines, .ink-stage[data-act] .ball-lines { opacity: .94 }
+.moon-chick { transition: opacity .2s }
+.ink-stage[data-act] .moon-chick, .ink-target:is(:hover, :focus-visible) .moon-chick { opacity: 0 }
+.ink-stage[data-act='ball'] .ink-bounce { animation: dribble 2.5s both }
+.ink-stage[data-act='ball'] .ink-ball { animation: spin-pass 2.5s both }
+@keyframes dribble {
+  0% { transform: none; animation-timing-function: ease-in }
+  22%, 51%, 74% { transform: translateY(var(--to-lake)) scale(.84,.68); animation-timing-function: ease-out }
+  36% { transform: translate(var(--to-wing), var(--wing-height)) scale(.62); animation-timing-function: ease-in }
+  62% { transform: translateY(calc(var(--to-lake) - 28px)) scale(.76); animation-timing-function: ease-in }
+  80% { transform: translateY(calc(var(--to-lake) - 8px)) scale(.74); animation-timing-function: ease-in-out }
+  87% { transform: translateY(var(--to-lake)) scale(.82,.68); animation-timing-function: ease-out }
+  100% { transform: none }
+}
+@keyframes spin-pass { from { transform: rotate(-24deg) } to { transform: rotate(696deg) } }
+.ink-splash { opacity: 0; fill: var(--near); animation: lake-spray .55s ease-out }
+@keyframes lake-spray {
+  0% { opacity: 0; transform: scale(.18) }
+  22% { opacity: .85 }
+  100% { opacity: 0; transform: scale(1.15,.85) }
+}
+.ink-caption { animation: say-ink 3.2s both }
+@keyframes say-ink { 0%, 100% { opacity: 0 } 8%, 84% { opacity: 1 } }
+.ink-seal { transform-origin: 0 0; transition: transform .36s var(--ease) }
+.ink-target:is(:hover, :focus-visible) .ink-seal { transform: rotate(4deg) scale(1.09) }
+.ink-target:active .ink-seal { transform: rotate(-5deg) scale(.85) }
+.boat { animation: float-boat 5s ease-in-out infinite alternate; transform-origin: 0 28px }
+.dancer { transform-origin: 0 24px; transition: transform .5s var(--ease) }
+.oar { transform-origin: -16px 6px; transition: transform 1s var(--ease) }
+.ink-shout { opacity: 0; transition: opacity .25s }
+.ink-target:is(:hover, :focus-visible) .dancer { transform: rotate(12deg) translateY(-5px) }
+.ink-target:is(:hover, :focus-visible) .ink-shout { opacity: 1 }
+.horizon:hover .oar { transform: rotate(-14deg) }
+.blank .dock:has(textarea:focus) .oar { transform: rotate(18deg) }
+@keyframes float-boat { from { transform: translate(-6px, 1px) rotate(-1deg) } to { transform: translate(6px,-1px) rotate(1.5deg) } }
+.ink-stage[data-act='ball'] .dancer { animation: catch-ball 2.5s var(--ease) }
+@keyframes catch-ball { 24%, 52% { transform: none } 36% { transform: translate(12px,-6px) rotate(19deg) } }
+.ink-stage:is([data-act='rap'],[data-act='encore']) .dancer { animation: shoulder .5s ease-in-out 6 }
+@keyframes shoulder {
+  0%, 100% { transform: rotate(-7deg) }
+  28% { transform: translate(-5px,3px) rotate(-15deg) scale(1.06,.85) }
+  60% { transform: translate(8px,-9px) rotate(15deg) }
+  82% { transform: translateY(1px) rotate(3deg) }
+}
+.ink-stage[data-act='encore'] .boat { animation: boat-flip 2.5s var(--ease) }
+@keyframes boat-flip {
+  18% { transform: rotate(-8deg) }
+  48%, 68% { transform: translateY(-28px) rotate(162deg) }
+  90% { transform: translateY(2px) rotate(365deg) }
+  100% { transform: rotate(360deg) }
+}
+.beat-mountains { opacity: 0; pointer-events: none }
+.ink-stage:is([data-act='rap'],[data-act='encore']) .beat-mountains { animation: say-ink 3s both }
+.ink-stage:is([data-act='rap'],[data-act='encore']) .beat-mountains path { animation: ink-level .49s ease-in-out 6 alternate }
+@keyframes ink-level { from { scale: 1 .14; opacity: .2 } to { scale: 1 1.15; opacity: .72 } }
+.ink-stage:is([data-act='rap'],[data-act='encore']) .ink-shout { animation: syllable .5s ease-out 6 }
+@keyframes syllable { 30% { opacity: 1; transform: translate(4px,-3px) } }
+.ink-scroll { text-align: center; color: #232a28 }
+.ink-scroll svg { display: block; width: 100%; height: auto; max-height: 48dvh; stroke-width: 1 }
+.ink-scroll .ink-ball { animation: spin-pass 4s linear infinite }
+.ink-scroll .master { transform-origin: 185px 247px; transition: transform .65s var(--ease) }
+.ink-scroll .soul { opacity: 0; transform: translateY(70px); transition: transform 1s var(--ease), opacity .6s }
+.ink-scroll[data-secret='true'] .master { transform: translate(82px,0) rotate(-71deg) scale(.75) }
+.ink-scroll[data-secret='true'] .soul { opacity: .62; transform: translateY(0) }
+.ink-scroll button { flex-direction: column; padding: 16px 0 0; width: 100% }
+.ink-scroll button strong { font-size: 22px; font-weight: 500; letter-spacing: .06em }
+.ink-scroll button:is(:hover,:focus-visible) strong { color: #ae3926 }
+.ink-scroll small { font: 13px/1.7 system-ui }
+@media (prefers-reduced-motion: reduce) {
+  .ink-target:is(:hover, :focus-visible) .ink-ball, .ink-target:is(:hover, :focus-visible) .dancer { transform: none }
+  .ink-stage[data-act] .ink-shout { opacity: 1 }
+}

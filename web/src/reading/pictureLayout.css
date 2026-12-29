@@ -1,0 +1,275 @@
+/* 正文中的独立插图按原比例收敛，只有以图为主的回答才使用大幅展示。 */
+.answer .prose-photos {
+  --photo-height: min(42dvh, 330px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  max-width: min(100%, 528px);
+  margin: 1.15em auto 1.15em 0;
+}
+.answer > .prose-photos:first-child:is(:last-child, :has(+ .copy-answer:last-child)) {
+  --photo-height: min(58dvh, 500px);
+  max-width: 100%;
+}
+.answer .prose-photos > .clip-image {
+  width: fit-content;
+  min-width: 0;
+  margin: 0;
+  border-radius: 15px;
+}
+.prose-photos .artwork {
+  border-radius: inherit;
+  line-height: 0;
+}
+.prose-photos .artwork img {
+  max-height: var(--photo-height);
+}
+.prose-photos .clip-image:has(.artwork[data-state='loading']) {
+  width: 100%;
+}
+.prose-photos .artwork[data-state='loading'] {
+  max-height: var(--photo-height);
+}
+
+/* 标题始终与图片顶边对齐，配图高度不参与标题与正文之间的留白。 */
+.answer .illustrated {
+  --side-width: min(26%, 174px);
+  --side-height: 124px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-width);
+  grid-template-rows: max-content 1fr;
+  align-items: start;
+  gap: 0.55em clamp(20px, 4cqi, 38px);
+  margin-block: 1.55em;
+  scroll-margin-block: 24px;
+}
+.illustrated:is(.medium, .long) {
+  --side-width: min(32%, 240px);
+  --side-height: 178px;
+}
+.answer .illustrated.detailed {
+  --side-width: min(36%, 286px);
+  --side-height: min(26cqi, 196px);
+}
+.illustrated.detailed:has(.illustration-copy li:nth-child(4)) {
+  --side-width: min(38%, 326px);
+  --side-height: min(28cqi, 228px);
+}
+.answer .illustrated:first-child {
+  margin-top: 0;
+}
+.answer .illustrated > :first-child {
+  margin: 0;
+  text-wrap: pretty;
+  line-height: 1.45;
+}
+.answer .illustrated > :is(h1, h2) {
+  font-size: clamp(18px, 3.1cqi, 22px);
+}
+.illustration-copy {
+  min-width: 0;
+  line-height: 1.78;
+  text-wrap: pretty;
+}
+.answer .illustration-copy > p {
+  margin: 0;
+}
+.answer .illustration-copy > :is(ol, ul) {
+  margin: 0.72em 0 0;
+  padding-left: 1.32em;
+  font-size: 0.95em;
+}
+.answer .illustration-copy > :is(ol, ul):first-child {
+  margin-top: 0;
+}
+.answer .illustration-copy > ul.icon-points {
+  padding-left: 0;
+  list-style: none;
+}
+.answer .illustration-copy :is(li, li > p) {
+  margin: 0;
+}
+.answer .illustration-copy li + li {
+  margin-top: 0.36em;
+}
+.illustration-media {
+  grid-area: 1 / 2 / 3 / 3;
+  min-width: 0;
+  margin-top: 3px;
+}
+.illustration-media .prose-photos {
+  --photo-height: var(--side-height);
+  justify-items: end;
+  margin: 0;
+}
+.illustration-media .artwork[data-state='loading'] {
+  aspect-ratio: 3 / 2;
+}
+.answer .illustration-media > p {
+  margin: 0.55em 0 0;
+  text-align: right;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dim);
+  text-wrap: pretty;
+}
+.answer .illustration-media > p a {
+  color: inherit;
+  text-decoration: none;
+}
+.answer .illustration-media > p a:hover {
+  text-decoration: underline;
+}
+.illustrated .photo-failed {
+  padding: 10px;
+  gap: 6px;
+  font-size: 12px;
+}
+.answer .illustrated + hr,
+.answer hr:has(+ .illustrated) {
+  margin-block: 1.45em;
+}
+.answer .illustrated + .illustrated {
+  margin-top: 1.6em;
+  padding-top: 1.6em;
+  border-top: 1px solid var(--line);
+}
+
+/* 连续图片共享一行或网格，打开预览后仍然是完整原图。 */
+.answer .prose-photos.grouped {
+  max-width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.answer .prose-photos:is([data-count='2'], [data-count='4']) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.answer .grouped > .clip-image {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--wash);
+}
+.prose-photos.grouped .artwork {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+}
+.prose-photos.grouped .artwork img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+}
+.prose-photos.grouped .photo-failed {
+  height: 100%;
+  padding: 6px;
+  gap: 6px;
+  font-size: 12px;
+  align-content: center;
+}
+
+/* 段内、列表与表格里的小图不撑开整行。 */
+.answer :is(p, blockquote):has(> .clip-image) {
+  display: flow-root;
+}
+.answer li:has(> .clip-image)::after {
+  content: '';
+  display: block;
+  clear: both;
+}
+.answer :is(p, li, td, th, blockquote) > .clip-image {
+  float: right;
+  width: fit-content;
+  max-width: min(34%, 160px);
+  margin: 4px 0 8px 16px;
+  border-radius: 10px;
+}
+.answer :is(p, li, td, th, blockquote) > .clip-image .artwork {
+  border-radius: inherit;
+}
+.answer :is(p, li, td, th, blockquote) > .clip-image img {
+  max-height: 128px;
+}
+.answer :is(td, th) > .clip-image {
+  float: none;
+  margin: 0;
+  max-width: 104px;
+}
+
+/* 长段落超过配图后恢复整行；窄屏让标题和要点占满一行。 */
+@container (min-width: 321px) {
+  .answer .illustrated.long {
+    display: flow-root;
+  }
+  .answer .illustrated.long > :first-child {
+    margin-bottom: 0.55em;
+  }
+  .illustrated.long .illustration-media {
+    float: right;
+    width: var(--side-width);
+    margin: 5px 0 10px clamp(14px, 3cqi, 24px);
+  }
+}
+@container (max-width: 550px) {
+  .answer .illustrated {
+    grid-template-columns: minmax(0, 1fr) 36%;
+    gap: 9px 14px;
+    margin-block: 1.3em;
+  }
+  .answer .illustrated > :first-child {
+    grid-column: 1 / -1;
+    font-size: 18px;
+  }
+  .illustrated:not(.long) :is(.illustration-media, .illustration-copy) {
+    display: contents;
+  }
+  .illustrated .prose-photos {
+    grid-area: 2 / 2;
+    --photo-height: 128px;
+    margin-top: 3px;
+  }
+  .illustrated:not(.long) .illustration-copy > :is(ol, ul) {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .illustrated:not(.long) .illustration-media > p {
+    grid-column: 1 / -1;
+    order: 1;
+    text-align: left;
+    margin: 0;
+  }
+  .answer .prose-photos > .clip-image {
+    border-radius: 11px;
+  }
+  .answer .prose-photos.grouped {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .answer .prose-photos .clip-actions {
+    top: 4px;
+    right: 4px;
+  }
+  .answer .prose-photos .clip-actions > :first-child {
+    display: none;
+  }
+  .answer .prose-photos[data-count='3'] > :first-child {
+    grid-column: 1 / -1;
+    aspect-ratio: 2 / 1;
+  }
+}
+@container (max-width: 320px) {
+  .answer .illustrated {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .illustrated .prose-photos {
+    margin: 0;
+    justify-items: start;
+    --photo-height: 175px;
+    width: 100%;
+  }
+}

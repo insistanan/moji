@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!dist",
+      "!data",
+      "!traces",
+      "!tmp",
+      "!**/*.md",
+      "!hosts/go-app/static/**/*.html",
+      "!!hosts/go-app/static/vendor",
+      "!!hosts/go-app/workspace",
+      "!!hosts/go-app/skills"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "javascript": {
+    "formatter": { "quoteStyle": "single", "semicolons": "always", "trailingCommas": "es5" }
+  },
+  "linter": {
+    "enabled": true,
+    "includes": ["**", "!hosts/go-app/static/**/*.css"],
+    "rules": {
+      "preset": "recommended",
+      "correctness": { "useImportExtensions": "error" },
+      "style": {
+        "useBlockStatements": "error",
+        "noNonNullAssertion": "off",
+        "useTemplate": "off",
+        "useExponentiationOperator": "off"
+      },
+      "suspicious": {
+        "noExplicitAny": "off",
+        "noConfusingVoidType": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["hosts/go-app/static/**/*.js"],
+      "linter": { "rules": { "preset": "none", "style": { "useBlockStatements": "error" } } }
+    }
+  ],
+  "assist": { "enabled": false }
+}

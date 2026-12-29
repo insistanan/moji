@@ -1,0 +1,2 @@
+{"type":"model_attempt","model":"test","protocol":"chat","events":[{"type":"error","error":{"code":"QUOTA","message":"insufficient_quota: billing limit reached","status":429,"retryable":false}}]}
+{"type":"model_attempt","model":"backup","protocol":"messages","events":[{"type":"text_delta","delta":"已切换"},{"type":"done","stopReason":"end_turn","usage":{"inputTokens":4,"outputTokens":3}}]}
