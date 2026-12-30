@@ -1,14 +1,19 @@
-import { Children, isValidElement, memo, useContext, type ComponentProps, type ReactNode } from 'react';
+import { Children, Component, isValidElement, memo, useContext, useId, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
 import gfm from 'remark-gfm';
+import { presentation } from '../../../shared/presentation.ts';
+import { AnswerContext, Clip } from './Clip.tsx';
+import { CodeBlock, Diagram, isDiagram } from './CodeBlock.tsx';
+import { Formula, InlineCode } from './Formula.tsx';
+import { mathSyntax } from './mathSyntax.ts';
+import { alignNumbers, chartOptions, DataTable, listView, readTable } from './DataTable.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { Block, Checklist } from './Block.tsx';
 import { MarkdownFigure, MarkdownImage, Photo } from './Pictures.tsx';
+import { chineseStrong } from './chineseStrong.ts';
 import { pictureLayout, textWidth } from './pictureLayout.ts';
-import { presentation } from '../../../shared/presentation.ts';
 import type { DisplayPart } from './searchGroups.ts';
 import { Citation, Sources } from './Sources.tsx';
-import { AnswerContext, Clip } from './Clip.tsx';
 
 const View = memo(function View({
   raw,
@@ -31,7 +36,7 @@ const View = memo(function View({
   if (result.success) {
     const block = result.data;
     return (
-      <Clip kind={block.type} offset={offset} title={'title' in block ? block.title : undefined}>
+      <Clip kind={block.type} source={'```view\n' + raw + '\n```'} offset={offset} title={'title' in block ? block.title : undefined}>
         <Block block={block} storageKey={storageKey} />
       </Clip>
     );
@@ -55,28 +60,43 @@ function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
   const code = node?.children[0];
   if (code?.type !== 'element') return <pre>{children}</pre>;
   const raw = code.children[0]?.type === 'text' ? code.children[0].value : '';
-  const language = String(code.properties.className ?? '').replace(/^language-/, '');
+  const language = String(code.properties.className ?? '').replace(/^language-/, '').toLowerCase();
   const offset = node?.position?.start.offset;
   if (language === 'view') {
     return <View raw={raw} live={live} storageKey={`talk:check:${identity}:${offset}`} offset={offset} />;
   }
+  if (!live && (language === 'mermaid' || (!language && isDiagram(raw)))) {
+    return (
+      <Clip kind="diagram" end={node?.position?.end.offset} offset={offset} keywords={raw}>
+        <Diagram key={raw} raw={raw} />
+      </Clip>
+    );
+  }
+  if (['math', 'latex', 'tex'].includes(language) && !live) {
+    const source = raw.trim();
+    const wrapped = (source.startsWith('$$') && source.endsWith('$$')) ||
+      (source.startsWith('\\[') && source.endsWith('\\]'));
+    return <Formula tex={wrapped ? source.slice(2, -2).trim() : source} display offset={offset} />;
+  }
   return (
-    <Clip kind="code" offset={offset}>
-      <div className="code-block">
-        <div>
-          <span>{language || 'text'}</span>
-          <CopyButton text={raw} />
-        </div>
-        <pre>{children}</pre>
-      </div>
+    <Clip kind="code" end={node?.position?.end.offset} offset={offset}>
+      <CodeBlock language={language} raw={raw} live={live} />
     </Clip>
   );
 }
 
 function List({ node, children, ...props }: ComponentProps<'ul'> & ExtraProps) {
-  const { identity } = useContext(AnswerContext);
+  const { identity, live } = useContext(AnswerContext);
   const list = <ul {...props}>{children}</ul>;
-  if (!props.className?.includes('contains-task-list')) return list;
+  if (!props.className?.includes('contains-task-list')) {
+    const chart = node && !live ? listView(node) : undefined;
+    if (!chart) return list;
+    return (
+      <Clip end={node?.position?.end.offset} kind={chart.options[0] === 'timeline' ? 'timeline' : 'diagram'} offset={node?.position?.start.offset}>
+        <DataTable data={chart} list>{list}</DataTable>
+      </Clip>
+    );
+  }
   const items: ReactNode[] = [];
   const initial: boolean[] = [];
   for (const child of Children.toArray(children)) {
@@ -89,72 +109,56 @@ function List({ node, children, ...props }: ComponentProps<'ul'> & ExtraProps) {
     const [box, ...content] = line;
     if (!isValidElement<ComponentProps<'input'>>(box) || box.type !== 'input' || box.props.type !== 'checkbox')
       return list;
-    if (content.some((v) => isValidElement(v) && typeof v.type !== 'string' && v.type !== Emphasis)) return list;
+    if (content.some((v) => isValidElement(v) && typeof v.type !== 'string' && v.type !== Emphasis && v.type !== InlineCode)) return list;
     initial.push(Boolean(box.props.checked));
     items.push(content);
   }
   const offset = node?.position?.start.offset;
   const key = `talk:tasks:${identity}:${offset}`;
   return (
-    <Clip kind="checklist" offset={offset}>
+    <Clip kind="checklist" end={node?.position?.end.offset} offset={offset}>
       <Checklist key={key} storageKey={key} title="待办事项" items={items} initial={initial} />
     </Clip>
   );
 }
 
-type ElementNode = NonNullable<ExtraProps['node']>;
-
 function Emphasis({ node, children }: ComponentProps<'strong'> & ExtraProps) {
   const long = node && textWidth(node) > 32;
   return <strong className={long ? 'extended-emphasis' : undefined}>{children}</strong>;
 }
-function elements(node: ElementNode) {
-  return node.children.filter((child) => child.type === 'element');
-}
-function cellText(cell: ElementNode): string {
-  if (cell.children.length !== 1) return '';
-  const child = cell.children[0];
-  if (child.type === 'text') return child.value.trim();
-  if (child.type === 'element' && ['code', 'strong', 'em'].includes(child.tagName)) return cellText(child);
-  return '';
-}
-function Table({ node, children }: ComponentProps<'table'> & ExtraProps) {
+
+function Table({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
   const { live } = useContext(AnswerContext);
   const offset = node?.position?.start.offset;
-  const table = (
-    <Clip kind="table" offset={offset}>
-      <div className="grid-wrap">
-        <table>{children}</table>
-      </div>
-    </Clip>
-  );
-  if (!node || live) return table;
-  const [head, body] = elements(node);
-  if (!head || !body) return table;
-  const headers = elements(head).flatMap(elements).map(cellText);
+  const data = node && !live ? readTable(node) : undefined;
   if (
-    headers.length !== 2 ||
-    !/^(颜色|色名|名称|颜色名称|色彩|色彩名称|name|colou?r( name)?)$/i.test(headers[0]) ||
-    !/(色值|色号|hex|颜色代码|颜色值|#rrggbb)/i.test(headers[1])
-  )
-    return table;
-  const items = elements(body).map((row) => {
-    const [label, value] = elements(row).map(cellText);
-    return { label, value };
-  });
-  const result = presentation.safeParse({ type: 'palette', items });
-  return result.success ? (
-    <Clip kind="palette" offset={offset}>
-      <Block block={result.data} />
+    data && data.headers.length === 2 &&
+    /^(颜色|色名|名称|颜色名称|色彩|色彩名称|name|colou?r( name)?)$/i.test(data.headers[0]) &&
+    /(色值|色号|hex|颜色代码|颜色值|#rrggbb)/i.test(data.headers[1])
+  ) {
+    const items = data.rows.map(([label, value]) => ({ label, value }));
+    const result = presentation.safeParse({ type: 'palette', items });
+    if (result.success) return <Clip kind="palette" end={node?.position?.end.offset} offset={offset}><Block block={result.data} /></Clip>;
+  }
+  const chart = data && chartOptions(data);
+  const table = <div className="grid-wrap"><table className={className}>{children}</table></div>;
+  const view = chart?.options[0];
+  const kind = view === 'steps' ? 'timeline' : view === 'timeline' || view === 'metrics' || view === 'bars' || view === 'diagram'
+    ? view : 'table';
+  return (
+    <Clip kind={kind} end={node?.position?.end.offset} offset={offset} keywords={chart ? '图表 表格 ' + chart.headers.join(' ') : undefined}>
+      {chart ? <DataTable data={chart}>{table}</DataTable> : table}
     </Clip>
-  ) : (
-    table
   );
 }
+
 const markdownComponents: Components = {
   strong: Emphasis,
-  a: ({ node, href, children }) =>
-    node && elements(node).some((child) => child.tagName === 'img') ? (
+  code: InlineCode,
+  a: ({ node, href, children, ...props }) =>
+    href?.startsWith('#') ? (
+      <a {...props} href={href}>{children}</a>
+    ) : node?.children.some((child) => child.type === 'element' && child.tagName === 'img') ? (
       <>
         {children}
         <Citation href={href}>查看来源</Citation>
@@ -169,6 +173,31 @@ const markdownComponents: Components = {
   pre: Fence,
 };
 
+class AnswerBoundary extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: Error) {
+    console.error('回答排版失败', error);
+  }
+
+  override render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <>
+        <p role="alert">
+          这条回答暂时无法排版，已显示原文。{' '}
+          <button type="button" onClick={() => this.setState({ failed: false })}>重新排版</button>
+        </p>
+        <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{this.props.text}</div>
+      </>
+    );
+  }
+}
+
 export const Answer = memo(
   function Answer({
     part,
@@ -179,25 +208,29 @@ export const Answer = memo(
     live: boolean;
     identity: string;
   }) {
+    const prefix = 'moji-' + useId().replace(/[^\w-]/g, '') + '-';
     if (part.type === 'error') return <p role="alert">{part.text}</p>;
     return (
-      <AnswerContext.Provider value={{ identity, live }}>
+      <AnswerContext.Provider value={{ identity, live, raw: part.type === 'assistant' ? part.text : undefined }}>
         {part.type === 'image' ? (
-          <Clip kind="image" title={part.alt}>
+          <Clip kind="image" title={part.alt} source={`![${part.alt}](${part.src})`}>
             <Photo key={part.src} item={part} caption />
           </Clip>
         ) : part.type === 'sources' ? (
           <Sources group={part} />
         ) : (
-          <article className="answer" data-committed={!live}>
-            <Markdown
-              skipHtml
-              remarkPlugins={[gfm]}
-              rehypePlugins={[[pictureLayout, { live }]]}
-              components={markdownComponents}
-            >
-              {part.text}
-            </Markdown>
+          <article className="answer" data-message={part.messageId} data-committed={!live}>
+            <AnswerBoundary key={live ? 'live' : identity} text={part.text}>
+              <Markdown
+                skipHtml
+                remarkPlugins={[gfm, mathSyntax]}
+                remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: '注释', footnoteBackLabel: '返回正文' }}
+                rehypePlugins={[chineseStrong, [alignNumbers, { prefix, live }], [pictureLayout, { live }]]}
+                components={markdownComponents}
+              >
+                {part.text}
+              </Markdown>
+            </AnswerBoundary>
             {!live && <CopyButton className="copy-answer" text={part.text} label="复制原文" />}
           </article>
         )}

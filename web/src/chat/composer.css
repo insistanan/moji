@@ -78,7 +78,7 @@ textarea {
 }
 .writing .composer {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto;
   align-items: end;
   column-gap: 3px;
   padding: 8px 9px;
@@ -138,7 +138,7 @@ textarea {
     padding-inline: 3px;
   }
   .writing .composer:has(textarea:not(:placeholder-shown)) {
-    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+    grid-template-columns: auto auto auto auto minmax(0, 1fr) auto;
   }
   .writing .composer textarea:not(:placeholder-shown) {
     grid-column: 1 / -1;

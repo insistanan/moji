@@ -56,6 +56,28 @@ async function render(
   return { ...result, imageNumber: images.length + 1, sourceImageId };
 }
 
+export function resolveModel(selection: Parameters<ReturnType<typeof createMemoryModelResolver>>[0]) {
+  const { chat, chatChannels } = connections();
+  const channelId = selection.modelKey === 'chat' ? chat?.channelId : selection.modelKey;
+  const c = chatChannels.find((entry) => entry.id === channelId);
+  const model = selection.model ?? chat?.model;
+  if (!selection.modelKey || !c || !model || !c.models.includes(model))
+    throw new AgentServiceError('CHAT_REQUIRED', '请先配置所选渠道和对话模型。');
+  return createMemoryModelResolver([
+    {
+      key: selection.modelKey,
+      protocol: c.protocol,
+      modelId: model,
+      apiKey: c.key,
+      baseUrl: c.url,
+      imageInput: true,
+      contextWindow: 200000,
+      defaultThinkingLevel: 'high',
+      thinkingLevels: ['high'],
+    },
+  ])(selection);
+}
+
 export type Kernel = AgentKernel<State>;
 export type Service = Kernel['service'];
 export async function startAgent(messages: MessageState): Promise<Kernel> {
@@ -125,38 +147,26 @@ export async function startAgent(messages: MessageState): Promise<Kernel> {
     blobStore: blobs,
     createInitialState: () => ({ images: [] }),
     baseSystemPrompt: prompt,
-    tools: [webSearch, webRead, generate, revise],
+    tools: [webSearch, webRead, generate, revise, messages.documents.read(() => kernel.service)],
     hooks: {
-      beforeModelRequest({ request, runId }) {
-        return { ...request, messages: projectToolContext(request.messages, runId) };
+      async beforeModelRequest({ request, runId, sessionId }) {
+        const projected = projectToolContext(request.messages, runId);
+        const files = await messages.documents.context(kernel.service, sessionId, runId);
+        if (!files) return { ...request, messages: projected, tools: request.tools.filter((t) => t.name !== 'read') };
+        const last = projected.findLastIndex((m) => m.role === 'user' && !m.reference);
+        if (last >= 0) {
+          const user = projected[last];
+          projected[last] = { ...user, content: [...user.content, { type: 'text', text: files }] };
+        }
+        return { ...request, messages: projected };
       },
     },
     autoCompact: { enabled: true },
-    models(selection) {
-      const { chat, chatChannels } = connections();
-      const channelId = selection.modelKey === 'chat' ? chat?.channelId : selection.modelKey;
-      const c = chatChannels.find((entry) => entry.id === channelId);
-      const model = selection.model ?? chat?.model;
-      if (!selection.modelKey || !c || !model || !c.models.includes(model))
-        throw new AgentServiceError('CHAT_REQUIRED', '请先配置所选渠道和对话模型。');
-      return createMemoryModelResolver([
-        {
-          key: selection.modelKey,
-          protocol: c.protocol,
-          modelId: model,
-          apiKey: c.key,
-          baseUrl: c.url,
-          imageInput: true,
-          contextWindow: 200000,
-          defaultThinkingLevel: 'high',
-          thinkingLevels: ['high'],
-        },
-      ])(selection);
-    },
+    models: resolveModel,
   });
   // 同一批工具会一起预检。前一个请求获批后，后续同类请求可能仍带着旧的审批标记。
   kernel.service.events.on('tool_approval_requested', (event) => {
-    if (allowed(event)) return kernel.service.approveTool(event.runId, event.toolCallId, true);
+    if (event.toolName === 'read' || allowed(event)) return kernel.service.approveTool(event.runId, event.toolCallId, true);
   });
   return kernel;
 }

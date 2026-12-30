@@ -43,16 +43,21 @@ export const maxImages = 6;
 export const imageId = /^[a-f0-9]{64}\.(png|jpg|webp|gif)$/;
 export const imageSrc = (id: string) => `/api/images/${id}`;
 export type WebImage = { src: string; alt: string; source?: string; thumbnail?: string };
-export type UserMessage = { type: 'user'; text: string; images: string[]; messageId?: string };
+export type UserMessage = {
+  type: 'user'; text: string; images: string[]; messageId?: string;
+  documents?: import('./documents.ts').DocumentHandle[];
+  locations?: import('./documents.ts').DocumentLocation[];
+};
 export function messageLabel(message: Pick<UserMessage, 'text' | 'images'>) {
   return message.text || `图片 · ${message.images.length} 张`;
 }
-export type Part =
+export type Reading = { title: string; url: string; content: string; truncated: boolean; node: string };
+export type Part = { readings?: Reading[]; messageId?: string; createdAt?: number } & (
   | UserMessage
   | { type: 'error'; text: string }
   | { type: 'assistant'; text: string; searchStep?: boolean }
   | { type: 'sources'; items: Source[]; query?: string; images?: WebImage[] }
-  | { type: 'image'; src: string; alt: string };
+  | { type: 'image'; src: string; alt: string });
 export type Approval = {
   runId: string;
   toolCallId: string;

@@ -1,0 +1,183 @@
+.pane-head .split-toggle:is([aria-pressed='true'], [aria-expanded='true']) {
+  background: #dfeade;
+  color: var(--green);
+}
+.pane-head .split-toggle:disabled { opacity: .4 }
+.split-picker {
+  position: fixed;
+  z-index: 2147483646;
+  max-width: calc(100vw - 16px);
+  max-height: min(360px, 100dvh - 16px);
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid #465b4724;
+  border-radius: 17px;
+  background: var(--paper);
+  box-shadow: 0 14px 44px -10px #1c342a38, 0 2px 8px #1c342a0b;
+  color: var(--ink);
+  font: 13px/1.5 system-ui, sans-serif;
+  animation: arrive .16s var(--ease);
+}
+.split-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 28px;
+  margin: 0 5px 6px;
+  color: var(--secondary);
+  font-weight: 550;
+}
+.split-caption button { color: var(--green); font-size: 12px; padding: 4px }
+.split-sizes {
+  display: flex;
+  border-radius: 9px;
+  padding: 3px;
+  margin: 0 2px 8px;
+  background: var(--wash);
+}
+.split-sizes button {
+  flex: 1;
+  min-height: 28px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.split-sizes [aria-pressed='true'] {
+  color: var(--green);
+  background: var(--paper);
+  box-shadow: 0 1px 3px #263b2a15;
+}
+.split-options { display: grid; gap: 4px }
+.split-options button {
+  flex-direction: column;
+  border-radius: 10px;
+  padding: 9px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.split-options button:is(:hover, :focus-visible, [aria-pressed='true']),
+.split-branches > button:is(:hover, :focus-visible) {
+  color: var(--green);
+  background: #54795a12;
+}
+.split-options [aria-pressed='true'] { box-shadow: inset 0 0 0 1px #59886b66 }
+.split-preview {
+  width: min(72px, 21vw);
+  aspect-ratio: 1.6;
+  display: grid;
+  gap: 3px;
+}
+.split-preview i {
+  background: #e6ebe3;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #475f4b38;
+  transition: background .16s;
+}
+.split-options button:is(:hover, :focus-visible, [aria-pressed='true']) i { background: #b5d0b9 }
+.split-options button:is(:hover, :focus-visible, [aria-pressed='true']) i:first-child { background: #618e73 }
+.split-branches { width: min(298px, 100vw - 16px) }
+.split-branches > button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-radius: 9px;
+  text-align: left;
+}
+.split-branches > button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.split-branches small { flex: none; font-size: 11px; color: var(--green) }
+.split-branches p { text-align: center; color: var(--dim) }
+.split-branches input {
+  width: 100%;
+  padding: 7px 10px;
+  background: var(--wash);
+  border-radius: 9px;
+  border: 0;
+  margin-bottom: 5px;
+}
+
+.workspace .canvas[data-split] {
+  display: grid;
+  gap: 1px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--line);
+}
+:is(.canvas[data-split], .split-preview) > [data-tile='0'] { grid-area: a }
+:is(.canvas[data-split], .split-preview) > [data-tile='1'] { grid-area: b }
+:is(.canvas[data-split], .split-preview) > [data-tile='2'] { grid-area: c }
+:is(.canvas[data-split], .split-preview) > [data-tile='3'] { grid-area: d }
+:is(.canvas[data-split], .split-preview) > [data-tile='4'] { grid-area: e }
+.canvas[data-split] > [data-tile] {
+  background: var(--paper);
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+.canvas[data-split] > .split-empty {
+  display: grid;
+  place-items: center;
+  position: relative;
+  background: #f7f8f4;
+  container-type: inline-size;
+}
+.split-empty > .pane-head { position: absolute; top: 5px; right: 5px }
+.split-add {
+  width: clamp(48px, 10cqi, 68px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #537c5909;
+  color: #7e9882;
+  border: 1px dashed #73917b80;
+}
+.canvas[data-split] > .work-pane[data-place='detached'] {
+  position: absolute;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: clip;
+  border-radius: 19px;
+  border: 1px solid #425c4b26;
+  background: var(--paper);
+  box-shadow: 0 22px 80px -25px #1a352f4d, 0 3px 12px #2335270e;
+}
+.canvas[data-split] > :is([data-tile], [data-place='detached']) .pane-head {
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.canvas[data-split] .pane-head .branch-title { cursor: grab }
+.canvas[data-split] > .work-pane.lifting { align-self: start; justify-self: start }
+.canvas[data-split] > .work-pane.lifting * { pointer-events: none }
+.canvas[data-split] > [data-tile] .pane-head .pane-grip { min-width: 21px; padding-inline: 2px }
+.split-add svg { width: 45%; height: 45%; stroke-width: 1.5; pointer-events: none }
+.split-add:is(:hover, :focus-visible, [aria-expanded='true']),
+.split-empty[data-over] .split-add {
+  transform: scale(1.06);
+  background: #dfebdd;
+  color: var(--green);
+  border-color: #618469;
+}
+.canvas[data-split] > .split-empty[data-over] { box-shadow: inset 0 0 0 2px #67987577 }
+.canvas[data-split] > .work-pane[data-tile] .pane-head {
+  background: #57745808;
+  padding: 4px 6px;
+  cursor: grab;
+  touch-action: none;
+}
+.canvas[data-split] > [data-tile] .pane-head:has(.split-toggle) { background: #57745812 }
+.canvas[data-split] > [data-tile] .writing .dock {
+  padding-block: 5px 9px;
+  width: min(var(--composer-width), 100% - 18px);
+}
+.canvas[data-split] > [data-tile] .composer textarea { max-height: min(13dvh, 116px) }
+.canvas[data-split] > [data-tile] .quoted-items { max-height: max(46px, 10dvh) }
+.canvas[data-split] > [data-tile] .branch-pop { max-height: min(32dvh, 300px); cursor: auto }
+.canvas[data-split] > .work-pane:not([data-tile]) { z-index: 5 }
+.canvas[data-split] > .work-pane.lifting { opacity: .86 !important; pointer-events: none }
+@media (pointer: coarse) {
+  .split-sizes button, .split-branches > button { min-height: 40px }
+  .split-branches input { font-size: 16px }
+}

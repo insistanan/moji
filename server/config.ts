@@ -67,12 +67,9 @@ export function publicSettings(): Settings {
 
 // 多个标签页共用配置，避免把正文交给另一个页面刚切换的渠道。
 export function selectedChat(selected: ChatChoice) {
-  const active = current.chat;
-  if (!active) throw new AgentServiceError('CHAT_REQUIRED', '请先连接对话模型。', 409);
-  if (selected.channelId !== active.channelId || selected.model !== active.model) {
-    throw new AgentServiceError('MODEL_CHANGED', '模型已切换，请刷新页面确认后重试。', 409);
-  }
-  return active;
+  if (!current.chatChannels.some((c) => c.id === selected.channelId && c.models.includes(selected.model)))
+    throw new AgentServiceError('MODEL_CHANGED', '所选模型已移除，请重新选择。', 409);
+  return selected;
 }
 
 export function chatCredentials(info: Credentials) {

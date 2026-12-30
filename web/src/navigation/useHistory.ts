@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Conversation, HistoryEvent } from '../../../shared/contracts.ts';
+import { useArchive } from './useArchive.ts';
 import { api } from '../api.ts';
 
 export function useHistory() {
@@ -26,5 +27,6 @@ export function useHistory() {
     return () => events.close();
   }, [revision]);
 
-  return { items, error, reload: () => setRevision((n) => n + 1) };
+  const archive = useArchive();
+  return { items, error, archive, reload: () => setRevision((n) => n + 1) };
 }

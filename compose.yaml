@@ -8,6 +8,14 @@ services:
       - "127.0.0.1:${MOJI_PORT:-9882}:9882"
     environment:
       MOJI_PUBLIC_PORT: "${MOJI_PORT:-9882}"
+      MOJI_ORIGIN: "${MOJI_ORIGIN:-}"
+      MOJI_PROXY_SECRET: "${MOJI_PROXY_SECRET:-}"
+      MOJI_FILE_MIB: "${MOJI_FILE_MIB:-256}"
+      MOJI_BUNDLE_MIB: "${MOJI_BUNDLE_MIB:-1024}"
+      MOJI_EXPANDED_MIB: "${MOJI_EXPANDED_MIB:-2048}"
+      MOJI_FILES: "${MOJI_FILES:-5000}"
+      MOJI_ATTACHMENTS: "${MOJI_ATTACHMENTS:-25}"
+      MOJI_PDF_PAGES: "${MOJI_PDF_PAGES:-2500}"
     volumes:
       - type: bind
         source: ./data

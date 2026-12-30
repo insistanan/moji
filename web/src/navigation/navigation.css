@@ -173,27 +173,40 @@
 .rail-row:is(:hover, :focus-within) .rail-item:not([aria-current]) {
   background: #354b360d;
 }
-.rail-archive {
+.rail-row {
+  --action-size: 30px;
+  --action-space: calc(var(--action-size) + 8px);
+}
+.rail-row:has(.rail-actions button + button) {
+  --action-space: calc(2 * var(--action-size) + 8px);
+}
+.rail-actions {
+  display: flex;
   position: absolute;
-  inset: 0 5px 0 auto;
-  margin-block: auto;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  inset: 0 4px 0 auto;
+  align-items: center;
   color: #526457;
   opacity: 0;
   pointer-events: none;
   transform: translateX(3px);
+  transition: opacity .14s, transform .22s var(--ease);
+}
+.rail-actions button {
+  width: var(--action-size);
+  height: var(--action-size);
+  border-radius: 9px;
   outline-offset: 0;
 }
-.rail-archive svg, .rail-switch svg { width: 16px; height: 16px }
-.rail-row:is(:hover, :focus-within) .rail-archive {
+.rail-actions svg, .rail-switch svg { width: 16px; height: 16px }
+.rail-row:is(:hover, :focus-within) .rail-actions {
   opacity: 1;
   pointer-events: auto;
   transform: none;
 }
-.rail-row:is(:hover, :focus-within):has(.rail-archive) .rail-item { padding-right: 40px }
-.rail-archive:is(:hover, :focus-visible) {
+.rail-row:is(:hover, :focus-within):has(.rail-actions button) .rail-item {
+  padding-right: var(--action-space);
+}
+.rail-actions button:is(:hover, :focus-visible) {
   background: var(--paper);
   color: var(--green);
   box-shadow: 0 1px 4px #223d2c14;
@@ -215,15 +228,14 @@
   font-variant-numeric: tabular-nums;
 }
 @media (hover: none), (any-pointer: coarse), (max-width: 900px) {
-  .rail-archive {
+  .rail-row { --action-size: 38px }
+  .rail-actions {
     inset-inline-end: 0;
-    width: 40px;
-    height: 100%;
     opacity: 1;
     pointer-events: auto;
     transform: none;
   }
-  .rail-row:has(.rail-archive) .rail-item { padding-right: 40px }
+  .rail-row:has(.rail-actions button) .rail-item { padding-right: var(--action-space) }
 }
 .rail-item svg {
   width: 15px;
@@ -281,9 +293,8 @@
 }
 .rail-item[aria-current] .lucide-message-circle { fill: var(--green); opacity: 1 }
 .rail-item span { min-width: 0 }
-.rail-archive { transition: opacity .14s, transform .22s var(--ease), background .2s }
-.rail-archive svg { transition: transform .22s var(--ease) }
-.rail-archive:is(:hover, :focus-visible) svg { transform: translateY(1px) }
+.rail-actions svg { transition: transform .22s var(--ease) }
+.rail-actions button:is(:hover, :focus-visible) svg { transform: translateY(1px) }
 .rail-switch { border-radius: 8px }
 .rail-switch span { font-family: var(--mono) }
 .rail .rail-item:active:not(:disabled) { transform: none }
@@ -294,19 +305,19 @@
 .workspace .desk-tools button { border-radius: 8px }
 .workspace .desk-tools button[aria-expanded='true'] { background: #3056420d }
 .workspace .desk-tools button:not(.board-trigger) b { background: none; padding-inline: 0 }
-@media (hover: hover) and (pointer: fine) {
-  .rail-row:has(.rail-archive) .rail-item {
-    padding-right: 12px;
-    mask-image: linear-gradient(to left, transparent 0 32px, black 54px);
-    mask-size: calc(100% + 54px) 100%;
+@media (hover: hover) and (pointer: fine) and (min-width: 901px) and (not (any-pointer: coarse)) {
+  .rail-row:has(.rail-actions button) .rail-item {
+    --fade: calc(var(--action-space) + 14px);
+    mask-image: linear-gradient(to left, transparent var(--action-space), black var(--fade));
+    mask-size: calc(100% + var(--fade)) 100%;
     mask-position: left;
     transition: mask-position .23s var(--ease), background .2s, color .2s;
   }
-  .rail-row:is(:hover, :focus-within):has(.rail-archive) .rail-item {
+  .rail-row:is(:hover, :focus-within):has(.rail-actions button) .rail-item:not(:focus-visible) {
     padding-right: 12px;
     mask-position: right;
   }
-  .rail-row:has(.rail-archive) .rail-item:focus-visible { mask-image: none; padding-right: 40px }
+  .rail-row:has(.rail-actions button) .rail-item:focus-visible { mask-image: none }
 }
 .rail-empty,
 .rail [role='alert'] {

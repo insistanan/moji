@@ -6,9 +6,9 @@ import { openEvents } from '../http/events.ts';
 import type { MessageState } from './messageState.ts';
 import { parts } from './parts.ts';
 
-function page(s: SessionState, access: Page['access']): Page {
+function page(s: SessionState, access: Page['access'], documents: MessageState['documents']): Page {
   const p = s.pendingApproval;
-  const { result, images } = parts(s.activeBranch);
+  const { result, images } = parts(s.activeBranch, documents.handle);
   return {
     id: s.session.id,
     access,
@@ -17,7 +17,7 @@ function page(s: SessionState, access: Page['access']): Page {
     run: s.activeRunId,
     text: s.streamingDraft?.text ?? '',
     tool: s.streamingDraft?.activeTools.find((t) => t.status === 'running')?.name,
-    pending: p && {
+    pending: p?.toolName === 'read' ? null : p && {
       runId: p.runId,
       toolCallId: p.toolCallId,
       toolName: p.toolName,
@@ -28,8 +28,15 @@ function page(s: SessionState, access: Page['access']): Page {
 }
 
 // 只在会话状态变化和重连时读取分支。逐字输出走增量，不重复查询历史。
-export function stream(service: Service, messages: MessageState, id: string, res: Response) {
-  const write = openEvents<PageEvent>(res);
+export function stream(
+  service: Service,
+  messages: MessageState,
+  id: string,
+  res: Response,
+  write = openEvents<PageEvent>(res)
+) {
+  let stopped = false;
+  const closed = () => stopped || res.destroyed;
   let dirty = false;
   let loading = false;
   let version = 0;
@@ -38,33 +45,33 @@ export function stream(service: Service, messages: MessageState, id: string, res
     if (loading) return;
     loading = true;
     try {
-      while (dirty && !res.destroyed) {
+      while (dirty && !closed()) {
         dirty = false;
         const before = version;
         const state = await service.getSessionState(id);
-        if (dirty || res.destroyed) continue;
-        const snapshot = page(state, messages.access(id));
+        if (dirty || closed()) continue;
+        const snapshot = page(state, messages.access(id), messages.documents);
         snapshot.recovery = messages.recovery(id, state.session.activeLeafId);
         const lastId = state.activeBranch.at(-1)?.runId;
         if (!snapshot.run && lastId) {
           const { run } = await service.getRunState(lastId);
           if (run.status === 'failed') snapshot.error = run.error?.message ?? '这次回复未完成，请重试。';
         }
-        if (!dirty && !res.destroyed) write({ page: snapshot });
+        if (!dirty && !closed()) write({ page: snapshot });
         if (before !== version) dirty = true;
       }
     } catch (error) {
       console.error('读取对话失败', error);
-      if (!res.destroyed) {
+      if (!closed()) {
         write({ error: '无法读取此对话' });
-        res.end();
+        // 多个对话共用连接，单个快照失败不关闭其他窗口。
       }
     } finally {
       loading = false;
     }
   };
   const unsubscribe = service.events.onAny((event) => {
-    if (event.sessionId !== id || res.destroyed) return;
+    if (event.sessionId !== id || closed()) return;
     if (event.type === 'model_stream') {
       if (event.event.type !== 'text_delta') return;
       version++;
@@ -86,11 +93,15 @@ export function stream(service: Service, messages: MessageState, id: string, res
       void refresh();
   });
   const stopAccess = messages.onAccessChange((session) => {
-    if (session === id && !res.destroyed) void refresh();
+    if (session === id && !closed()) void refresh();
   });
-  res.once('close', () => {
+  function stop() {
+    stopped = true;
+    res.off('close', stop);
     unsubscribe();
     stopAccess();
-  });
+  }
+  res.once('close', stop);
   void refresh();
+  return stop;
 }

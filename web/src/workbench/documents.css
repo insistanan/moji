@@ -1,0 +1,70 @@
+.document-tray, .document-row, .document-draft, .document-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.document-tray {
+  max-height: 21dvh;
+  overflow: auto;
+  padding: 4px 6px 10px;
+  color: var(--green);
+}
+.document-tray > small { width: 100%; line-height: 1.6; font-size: 12px }
+.document-draft { max-width: 100%; gap: 2px }
+.document-draft > button + button { padding: 6px }
+.document-draft input[type='password'] { width: 9em; max-width: 100%; border: 1px solid var(--line); background: transparent; font: inherit; font-size: 12px; padding: 6px; border-radius: 8px }
+.document-draft > small { color: #93512a }
+.document-row { justify-content: flex-end; margin: 6px 0 12px }
+.document-sources { font-size: 13px; margin-block: 8px; color: var(--green) }
+.document-sources summary { cursor: pointer; padding-block: 5px }
+.document-sources .document-link { margin: 3px 5px 3px 0 }
+button.document-link {
+  display: inline-flex;
+  justify-content: start;
+  align-items: center;
+  max-width: min(100%, 30rem);
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--paper);
+  color: var(--green);
+  gap: 6px;
+}
+.document-draft .document-link { max-width: min(23rem, calc(100% - 38px)) }
+.document-link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.document-link > :is(small,svg) { flex: none }
+dialog:has(.document-reader) { width: min(940px, 100%); max-width: 100% }
+.sheet:has(.document-reader) { width: 100%; max-width: none }
+.document-reader { display: flex; gap: 10px; flex-direction: column; overflow-wrap: anywhere; max-height: 82dvh }
+.document-reader h2 { margin: 0 32px 0 0; font-size: 18px; max-height: 3em; overflow: auto }
+.document-reader details { max-height: 15dvh; overflow: auto; font-size: 13px; flex: none }
+.document-reader details p { margin: 3px 0 }
+.sheet .document-bar :is(input[type='search'],select) {
+  margin: 0;
+  padding: 6px;
+  font-size: 14px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 8rem;
+}
+.document-bar button { padding: 7px; color: var(--green); font-size: 14px }
+.document-bar small { color: var(--green); padding: 7px }
+.document-body { height: 58dvh; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--line); padding: 12px 0; user-select: text }
+.document-body pre { font: 15px/1.85 ui-monospace, monospace; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4 }
+.document-body img { display: block; max-width: 100%; margin: 12px auto }
+.document-hit { display: grid; gap: 5px; padding: 10px; width: 100%; justify-content: start; text-align: left; font-size: 14px }
+.writing .composer:has(.document-tray) .document-tray { grid-area: 1 / 1 / 2 / -1 }
+.writing .composer:has(.document-tray) .attachment-tray { grid-area: 1 / 1 / 2 / -1 }
+.writing .composer:has(.document-tray):has(.attachment-tray) .document-tray { grid-row: 1; grid-column: 1 / 5 }
+.writing .composer:has(.document-tray) .attachment-tray { grid-column: 5 / -1; overflow-x: auto }
+@media (max-width: 540px) {
+  .document-reader { max-height: 84dvh; gap: 5px }
+  .document-bar { gap: 3px }
+  .document-bar button { font-size: 13px; padding: 6px }
+  .document-body pre { font-size: 14px }
+  .blank .tools button:not(.send) { padding-inline: 6px }
+}

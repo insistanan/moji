@@ -1,7 +1,9 @@
 import { useRef, useState, type RefObject } from 'react';
 import { motion } from 'motion/react';
-import { ArrowUp, Globe2, Image, Paperclip, Square } from 'lucide-react';
-import { imageTypes, type ApprovalKind, type ChatChoice, type Page, type Settings } from '../../../shared/contracts.ts';
+import { ArrowUp, Globe2, Image, Paperclip, Square, FolderPlus, X } from 'lucide-react';
+import { type ApprovalKind, type ChatChoice, type Page, type Settings } from '../../../shared/contracts.ts';
+import { directory, dropped, type InputFile } from '../workbench/documents.ts';
+import { DocumentButton, Password } from '../workbench/DocumentReader.tsx';
 import { AttachmentTray } from './AttachmentTray.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
 import type { useComposer } from './useComposer.ts';
@@ -16,7 +18,7 @@ interface Props {
   busy: boolean;
   canSend: boolean;
   active: Record<ApprovalKind, boolean>;
-  attach: (files: File[]) => void;
+  attach: (files: () => InputFile[] | Promise<InputFile[]>) => void;
   choose: (kind: ApprovalKind) => void;
   connect: () => void;
   select: (choice: ChatChoice) => void;
@@ -45,6 +47,7 @@ export function Composer({
   const pending = page?.pending;
   const running = page?.run;
   const inputLocked = busy || (!!id && !page);
+  const folder = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   return (
@@ -52,13 +55,13 @@ export function Composer({
       className="composer"
       layout="position"
       layoutDependency={!!id}
-      transition={{ layout: { type: 'spring', stiffness: 235, damping: 31, mass: .95 } }}
+      transition={{ layout: { type: 'spring', stiffness: 235, damping: 31, mass: 0.95 } }}
       data-dragging={dragging}
       onPaste={(e) => {
         const files = Array.from(e.clipboardData.files);
         if (!files.length) return;
         e.preventDefault();
-        attach(files);
+        attach(() => files);
       }}
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
@@ -73,7 +76,7 @@ export function Composer({
         setDragging(false);
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        attach(Array.from(e.dataTransfer.files));
+        attach(() => dropped(e.dataTransfer));
       }}
     >
       <input
@@ -81,12 +84,40 @@ export function Composer({
         type="file"
         ref={picker}
         multiple
-        accept={imageTypes.join(',')}
+        title="支持文档、图片、压缩包和分卷"
         onChange={(e) => {
-          attach(Array.from(e.currentTarget.files ?? []));
+          const files = Array.from(e.currentTarget.files ?? []);
+          if (files.length) attach(() => files);
           e.currentTarget.value = '';
         }}
       />
+      <input
+        hidden
+        type="file"
+        multiple
+        ref={folder}
+        {...{ webkitdirectory: '' }}
+        onChange={(e) => {
+          const files = Array.from(e.currentTarget.files ?? []);
+          if (files.length) attach(() => [directory(files)]);
+          e.currentTarget.value = '';
+        }}
+      />
+      {composer.documents.length > 0 && (
+        <div className="document-tray">
+          {composer.documents.map((doc, i) => (
+            <div className="document-draft" key={i}>
+              <DocumentButton doc={doc} />
+              {'snapshot' in doc && !doc.saved && <Password doc={doc} />}
+              <button disabled={inputLocked} aria-label="移除附件" onClick={() => composer.removeDocument(i)}>
+                <X />
+              </button>
+              {'snapshot' in doc && !!doc.snapshot.warnings.length && <small>部分内容未读取，点击查看</small>}
+            </div>
+          ))}
+          <small>发送、预览或备份撤回草稿时，原件会上传到当前服务。发送后模型可按需读取。</small>
+        </div>
+      )}
       <AttachmentTray images={images} remove={composer.removeImage} disabled={inputLocked} />
       <textarea
         rows={1}
@@ -96,30 +127,32 @@ export function Composer({
         onChange={(e) => change(e.target.value)}
         readOnly={inputLocked}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey && !running) {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.shiftKey && (!running || canSend)) {
             e.preventDefault();
             void send();
           }
         }}
         placeholder={
-          dragging
-            ? '松开添加图片'
-            : images.length
-              ? '想了解这些图片的什么？'
-              : id
-                ? '接着说…'
-                : '今天想聊什么？'
+          dragging ? '松开添加附件' : images.length ? '想了解这些图片的什么？' : id ? '接着说…' : '今天想聊什么？'
         }
       />
       <div className="tools">
         <button
           className="attach-button"
-          aria-label="添加图片"
-          title="添加图片，也可以粘贴或拖入图片"
+          aria-label="添加图片或文件"
+          title="添加图片、文档、代码、ZIP、7Z、RAR 或分卷"
           disabled={inputLocked}
           onClick={() => picker.current?.click()}
         >
           <Paperclip />
+        </button>
+        <button
+          aria-label="添加文件夹"
+          title="添加文件夹快照"
+          disabled={inputLocked}
+          onClick={() => folder.current?.click()}
+        >
+          <FolderPlus />
         </button>
         <button
           aria-label="本对话自动搜索与读取网页"
@@ -142,7 +175,7 @@ export function Composer({
           <span>生图</span>
         </button>
         <ModelPicker key={id} settings={settings} disabled={!settings || busy} connect={connect} select={select} />
-        {running ? (
+        {running && !canSend ? (
           <button className="send" aria-label="停止" disabled={busy} onClick={() => stop(running)}>
             <Square fill="currentColor" />
           </button>

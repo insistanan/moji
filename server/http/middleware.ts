@@ -4,13 +4,38 @@ import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
 import { ImageSourceError } from '../../a-base-agent/src/agent/runtime/context/model-images.ts';
 import { imageTypes } from '../../shared/contracts.ts';
 
-export function localOnly(port: number): RequestHandler {
+export function requestBoundary(port: number): RequestHandler {
+  const external = process.env.MOJI_ORIGIN;
+  const secret = process.env.MOJI_PROXY_SECRET;
+  if (external || secret) {
+    if (process.argv.includes('--dev')) throw new Error('开发模式不提供远程访问。');
+    if (!external || !external.startsWith('https://') || new URL(external).origin !== external)
+      throw new Error('MOJI_ORIGIN 必须是完整的 HTTPS 来源，不含路径或末尾斜杠。');
+    if (!secret || !/^[A-Za-z0-9_-]{32,128}$/.test(secret))
+      throw new Error('远程访问需要 32 至 128 位的 MOJI_PROXY_SECRET。');
+  }
+  const authority = external && new URL(external).host;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   return (req, res, next) => {
     const { host, origin } = req.headers;
-    if (!host || !hosts.has(host) || (origin && origin !== `http://${host}`)) return res.sendStatus(403);
+    if (external) {
+      if (
+        host !== authority ||
+        req.headers['x-moji-proxy'] !== secret ||
+        (origin !== undefined && origin !== external) ||
+        (req.method === 'POST' && origin !== external)
+      )
+        return res.sendStatus(403);
+    } else if (!host || !hosts.has(host) || (origin !== undefined && origin !== `http://${host}`)) {
+      return res.sendStatus(403);
+    }
+    res.set('Content-Security-Policy', "frame-ancestors 'self'");
     const upload = req.method === 'POST' && req.path === '/api/images' && req.is([...imageTypes]);
-    if (req.method !== 'GET' && !upload && !req.is('application/json')) return res.sendStatus(415);
+    const document =
+      req.method === 'POST' &&
+      ['/api/originals', '/api/documents/chunk'].includes(req.path) &&
+      req.is('application/octet-stream');
+    if (req.method !== 'GET' && !upload && !document && !req.is('application/json')) return res.sendStatus(415);
     next();
   };
 }

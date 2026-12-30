@@ -14,7 +14,7 @@ const allowed = new Set(
     ' '
   )
 );
-const omit = '.clip-actions,.copy-answer,.more-photos,.typesetting,svg,dialog,progress,.checklist small,[role=alert]';
+const omit = '.turn-extras,.relay-list,.plot-tools,.data-plot output,.clip-actions,.copy-answer,.more-photos,.typesetting,svg,dialog,progress,.checklist small,[role=alert]';
 export const localImage = (src: string) =>
   src.startsWith('/api/images/') && imageId.test(src.slice('/api/images/'.length));
 
@@ -38,7 +38,36 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
       if (text) into.append(text);
       continue;
     }
+    if (child instanceof SVGSVGElement && child.matches('.plot-scroll > svg')) {
+      if (range && (child.contains(range.startContainer) || child.contains(range.endContainer))) continue;
+      const plot = child.cloneNode(true) as SVGSVGElement;
+      plot.querySelector('.plot-cursor')?.remove();
+      const image = doc.createElement('img');
+      image.alt = child.getAttribute('aria-label') ?? '数据图表';
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(plot));
+      into.append(image);
+      continue;
+    }
     if (!(child instanceof HTMLElement) || child.matches(omit)) continue;
+    if (range && child.matches('.plot-original[hidden],.diagram details:not([open])')) continue;
+    if (child.matches('.formula[data-tex]')) {
+      // KaTeX 以 trust:false 输出的 MathML 是一个整体，不复制页面上的任意 HTML。
+      const math = child.querySelector('math');
+      if (math) {
+        const span = doc.createElement('span');
+        span.className = 'formula';
+        span.append(doc.importNode(math, true));
+        into.append(span);
+      }
+      continue;
+    }
+    if (child.matches('.diagram-scroll > img') && child.getAttribute('src')?.startsWith('data:image/svg+xml;')) {
+      const image = doc.createElement('img');
+      image.src = child.getAttribute('src')!;
+      image.alt = 'Mermaid 图表';
+      into.append(image);
+      continue;
+    }
     if (range && child.matches('.photo-grid[data-collapsed=true] > .clip:nth-child(n+5)')) continue;
     if (child instanceof HTMLImageElement || child.matches('.photo-failed[data-original]')) {
       const src = child.getAttribute('src') || child.dataset.original || '';
@@ -73,13 +102,24 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
     }
     if (!allowed.has(child.localName)) continue;
     const href = child.localName === 'a' ? webUrl(child.getAttribute('href') ?? '') : undefined;
-    const el = href ? link(doc, href.href) : doc.createElement(child.localName === 'a' ? 'span' : child.localName);
+    const note = child.matches('a[data-footnote-ref],a[data-footnote-backref]') && child.getAttribute('href')?.startsWith('#moji-');
+    const el = href ? link(doc, href.href) : doc.createElement(child.localName === 'a' && !note ? 'span' : child.localName);
+    if (note) el.setAttribute('href', child.getAttribute('href')!);
+    if (child.id.startsWith('moji-')) el.id = child.id;
     if (child.className) el.className = child.className;
     if (child.matches('.color')) el.style.backgroundColor = child.style.backgroundColor;
     if (child.matches('.bar i')) el.style.width = child.style.width;
     if (child.matches('.prose-photos,.photo-grid')) el.dataset.count = child.dataset.count;
-    if (child.matches('td,th')) el.style.textAlign = child.style.textAlign;
+    if (child.matches('td,th')) el.style.textAlign = child.style.textAlign || child.getAttribute('align') || '';
     copyContents(child, el, range);
+    if (child.matches('.plot-original[hidden]') && !range) {
+      const details = doc.createElement('details');
+      const summary = doc.createElement('summary');
+      summary.textContent = '查看原始数据';
+      details.append(summary, el);
+      into.append(details);
+      continue;
+    }
     if (child instanceof HTMLOListElement) {
       const first = range ? Array.from(child.children).findIndex((row) => range.intersectsNode(row)) : 0;
       el.setAttribute('start', String(child.start + Math.max(first, 0)));
@@ -143,6 +183,15 @@ export function captureConversation(
         copyContents(node, grid, part);
         body.append(grid);
       } else copyContents(node, body, part);
+      if (!part && role === '提问') {
+        const row = node.parentElement?.nextElementSibling;
+        if (row?.matches('.document-row')) {
+          const names = Array.from(row.querySelectorAll('.document-link > span'), (s) => s.textContent);
+          const label = doc.createElement('small');
+          label.textContent = '附件：' + names.join('、');
+          body.append(doc.createElement('br'), label);
+        }
+      }
       const text = body.textContent?.trim().replace(/\s+/g, ' ') ?? '';
       const photos = body.querySelectorAll('img').length;
       if (!text && !photos && !body.querySelector('input')) return;

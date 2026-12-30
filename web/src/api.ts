@@ -13,7 +13,7 @@ export function describe(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const options: RequestInit = { signal };
   if (body) {
     options.method = 'POST';

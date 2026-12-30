@@ -8,6 +8,7 @@ import {
   GitFork,
   List,
   LoaderCircle,
+  Maximize2,
   MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
@@ -19,10 +20,13 @@ import {
 } from 'lucide-react';
 import { useDialog } from '../ui/useDialog.ts';
 import { Mark, Wordmark } from '../ui/Mark.tsx';
-import { useHistory } from './useHistory.ts';
-import { useArchive } from './useArchive.ts';
+import type { useHistory } from './useHistory.ts';
 
 interface NavigationProps {
+  split: boolean;
+  feed: ReturnType<typeof useHistory>;
+  parents: Map<string, string>;
+  extras: ReactNode;
   id?: string;
   disabled: boolean;
   questions: string[];
@@ -61,19 +65,26 @@ function Drawer({ name, children, close }: { name: DrawerName; children: ReactNo
   );
 }
 
-function MessageIndex({ questions, current, jump }: Pick<NavigationProps, 'questions' | 'current' | 'jump'>) {
+export function MessageIndex({ questions, current, jump, label = '我的消息' }: Pick<NavigationProps, 'questions' | 'current' | 'jump'> & { label?: string }) {
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = list.current;
     const row = box?.children[current];
     if (!box || !row) return;
-    const bounds = box.getBoundingClientRect();
-    const rect = row.getBoundingClientRect();
-    if (rect.top < bounds.top) box.scrollTop += rect.top - bounds.top;
-    else if (rect.bottom > bounds.bottom) box.scrollTop += rect.bottom - bounds.bottom;
+    function reveal() {
+      if (!box || !row) return;
+      const bounds = box.getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      if (rect.top < bounds.top) box.scrollTop += rect.top - bounds.top;
+      else if (rect.bottom > bounds.bottom) box.scrollTop += rect.bottom - bounds.bottom;
+    }
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(box);
+    return () => observer.disconnect();
   }, [current, questions.length]);
   return (
-    <nav className="message-index" aria-label="我的消息">
+    <nav className="message-index" aria-label={label}>
       <div className="message-list" ref={list}>
         {questions.map((text, i) => (
           <button
@@ -95,14 +106,32 @@ function MessageIndex({ questions, current, jump }: Pick<NavigationProps, 'quest
 
 const narrow = matchMedia('(max-width: 900px)');
 
-export function Navigation({ id, disabled, questions, current, open, jump, settings }: NavigationProps) {
+export function Navigation({
+  feed,
+  parents,
+  extras,
+  id,
+  disabled,
+  questions,
+  current,
+  open,
+  jump,
+  settings,
+  split,
+}: NavigationProps) {
   const [mobile, setMobile] = useState(narrow.matches);
-  const [expanded, setExpanded] = useState(true);
+  const normalRail = useState(true);
+  const splitRail = useState(false);
+  const [expanded, setExpanded] = split ? splitRail : normalRail;
+  const resetSplitRail = splitRail[1];
+  useLayoutEffect(() => {
+    if (!split) resetSplitRail(false);
+  }, [split, resetSplitRail]);
   const [drawer, setDrawer] = useState<DrawerName>();
   const [query, setQuery] = useState('');
   const [inArchive, setInArchive] = useState(false);
-  const { items, error, reload } = useHistory();
-  const { archive, isArchived, archiveError } = useArchive();
+  const { items, error, reload } = feed;
+  const { archive, isArchived, archiveError } = feed.archive;
   const history = useRef<HTMLDivElement>(null);
   const archiveSwitch = useRef<HTMLButtonElement>(null);
   const visible = mobile ? drawer === 'history' : expanded;
@@ -112,9 +141,38 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
   useEffect(() => {
     if (active?.runId) setInArchive(false);
   }, [active?.runId]);
-  const results = items?.filter((item) =>
-    isArchived(item) === inArchive && (item.title || '未命名对话').toLowerCase().includes(term)
-  );
+  const [expandedTrees, setExpandedTrees] = useState(new Set<string>());
+  const eligible = items?.filter((item) => isArchived(item) === inArchive);
+  const ids = new Set(eligible?.map((item) => item.id));
+  const children = new Map<string, NonNullable<typeof eligible>>();
+  for (const item of eligible ?? []) {
+    const parent = parents.get(item.id);
+    if (parent && ids.has(parent)) {
+      const group = children.get(parent) ?? [];
+      group.push(item);
+      children.set(parent, group);
+    }
+  }
+  const reveal = new Set(expandedTrees);
+  for (const item of eligible ?? []) {
+    if (item.id !== id && item.status === 'idle') continue;
+    let parent = parents.get(item.id);
+    while (parent && !reveal.has(parent)) {
+      reveal.add(parent);
+      parent = parents.get(parent);
+    }
+  }
+  const depth = new Map<string, number>();
+  const results: NonNullable<typeof eligible> = [];
+  function append(item: NonNullable<typeof eligible>[number], level: number) {
+    results.push(item);
+    depth.set(item.id, level);
+    if (!term && reveal.has(item.id)) for (const child of children.get(item.id) ?? []) append(child, level + 1);
+  }
+  for (const item of eligible ?? []) {
+    if (term ? (item.title || '未命名对话').toLowerCase().includes(term) : !ids.has(parents.get(item.id) ?? ''))
+      append(item, 0);
+  }
   useEffect(() => {
     function resize() {
       setMobile(narrow.matches);
@@ -155,6 +213,9 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
         <Plus />
         新对话
       </button>
+      <div className="rail-extras" onClick={() => setDrawer(undefined)}>
+        {extras}
+      </div>
       <label className="rail-search">
         <Search />
         <input
@@ -178,8 +239,28 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
             const status = item.status === 'waiting' ? '待确认' : item.status === 'running' ? '进行中' : '';
             const name = [item.forked && '分支', title, status].filter(Boolean).join(' · ');
             return (
-              <motion.div key={item.id} className="rail-row" layout="position" transition={{ duration: .2 }}>
+              <motion.div key={item.id} className="rail-row" layout="position" transition={{ duration: 0.2 }}>
+                {!term && children.has(item.id) && (
+                  <button
+                    className="tree-toggle"
+                    aria-label="展开或收起分支"
+                    aria-expanded={reveal.has(item.id)}
+                    onClick={() =>
+                      setExpandedTrees((old) => {
+                        const next = new Set(old);
+                        if (!next.delete(item.id)) next.add(item.id);
+                        return next;
+                      })
+                    }
+                  >
+                    {reveal.has(item.id) ? '−' : '+'}
+                  </button>
+                )}
                 <button
+                  style={{
+                    paddingLeft:
+                      10 + Math.min(4, depth.get(item.id) ?? 0) * 10 + (!term && children.has(item.id) ? 20 : 0),
+                  }}
                   className="rail-item"
                   disabled={disabled}
                   title={name}
@@ -198,25 +279,37 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
                   )}
                   <span>{title}</span>
                 </button>
-                {item.status === 'idle' && (
-                  <button
-                    className="rail-archive"
-                    title={action}
-                    aria-label={`${action}：${title}`}
-                    disabled={disabled}
-                    onClick={(e) => {
-                      if (!archive(item, !inArchive)) return;
-                      if (e.detail === 0) {
-                        const row = e.currentTarget.parentElement!;
-                        const neighbor = row.nextElementSibling ?? row.previousElementSibling;
-                        const target = neighbor?.querySelector<HTMLButtonElement>('.rail-item') ?? archiveSwitch.current;
-                        target?.focus({ preventScroll: true });
-                      }
-                    }}
-                  >
-                    {inArchive ? <ArchiveRestore /> : <Archive />}
-                  </button>
-                )}
+                <div className="rail-actions">
+                  {item.id !== id && (
+                    <button
+                      title="设为主对话"
+                      aria-label={`设为主对话：${title}`}
+                      disabled={disabled}
+                      onClick={() => select(item.id)}
+                    >
+                      <Maximize2 />
+                    </button>
+                  )}
+                  {item.status === 'idle' && (
+                    <button
+                      title={action}
+                      aria-label={`${action}：${title}`}
+                      disabled={disabled}
+                      onClick={(e) => {
+                        if (!archive(item, !inArchive)) return;
+                        if (e.detail === 0) {
+                          const row = e.currentTarget.closest('.rail-row')!;
+                          const neighbor = row.nextElementSibling ?? row.previousElementSibling;
+                          const target =
+                            neighbor?.querySelector<HTMLButtonElement>('.rail-item') ?? archiveSwitch.current;
+                          target?.focus({ preventScroll: true });
+                        }
+                      }}
+                    >
+                      {inArchive ? <ArchiveRestore /> : <Archive />}
+                    </button>
+                  )}
+                </div>
               </motion.div>
             );
           })}
@@ -235,7 +328,17 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
           setQuery('');
         }}
       >
-        {inArchive ? <><ArrowLeft />返回对话列表</> : <><Archive />已归档{!!archivedCount && <span>{archivedCount}</span>}</>}
+        {inArchive ? (
+          <>
+            <ArrowLeft />
+            返回对话列表
+          </>
+        ) : (
+          <>
+            <Archive />
+            已归档{!!archivedCount && <span>{archivedCount}</span>}
+          </>
+        )}
       </button>
     </aside>
   );
@@ -244,7 +347,8 @@ export function Navigation({ id, disabled, questions, current, open, jump, setti
       <header>
         <div className="brand-group">
           <button className="brand" aria-label="墨叽 · 新对话" disabled={disabled} onClick={() => select()}>
-            <Mark /><Wordmark />
+            <Mark />
+            <Wordmark />
           </button>
           <button
             className="icon"

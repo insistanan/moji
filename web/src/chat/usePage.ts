@@ -1,34 +1,75 @@
 import { useEffect, useState } from 'react';
 import type { Page, PageEvent, ToolAccess } from '../../../shared/contracts.ts';
-import { api, describe } from '../api.ts';
+import { describe, request } from '../api.ts';
 import { upgradeMessageKeys } from '../reading/messageKeys.ts';
 
-export function usePage(id?: string) {
+type Listener = (event: PageEvent) => void;
+const subscriptions = new Map<string, Set<Listener>>();
+let source: EventSource | undefined;
+let connection: string | undefined;
+const epochs = new Map<string, string>();
+let version = 0;
+let scheduled = false;
+function notify(error: string) {
+  subscriptions.forEach((set) => set.forEach((fn) => fn({ error })));
+}
+function reconnect() {
+  source?.close();
+  source = undefined;
+  connection = undefined;
+  if (!subscriptions.size) return;
+  const events = new EventSource('/api/pages');
+  source = events;
+  events.onerror = () => {
+    if (source !== events) return;
+    connection = undefined;
+    notify(events.readyState === EventSource.CLOSED ? '无法连接到对话。' : '连接中断，正在重连…');
+  };
+  events.onmessage = (e) => {
+    if (source !== events) return;
+    const msg: { connection: string } | { id: string; event: PageEvent; epoch: string } = JSON.parse(e.data);
+    if ('connection' in msg) {
+      connection = msg.connection;
+      sync();
+    } else if (epochs.get(msg.id) === msg.epoch) subscriptions.get(msg.id)?.forEach((fn) => fn(msg.event));
+  };
+}
+function sync() {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    if (!subscriptions.size || !source) return reconnect();
+    if (!connection) return;
+    const update = { connection, ids: [...epochs].map(([id, epoch]) => ({ id, epoch })), version: ++version };
+    request('pages', update).catch((e) => {
+      if (connection === update.connection && version === update.version) notify(describe(e));
+    });
+  });
+}
+
+export function usePage(id?: string, visible = true) {
   const [page, setPage] = useState<Page>();
+  const [syncing, setSyncing] = useState(!!id);
   const [problem, setProblem] = useState('');
-  const [attempt, setAttempt] = useState(0);
   const [storageNotice, setStorageNotice] = useState('');
   useEffect(() => {
     setProblem('');
     setStorageNotice('');
-    if (!id) return;
-    const events = api.page(id);
+    setSyncing(!!id);
+    if (!visible) setPage(undefined);
+    if (!id || !visible) return;
     let frame = 0;
     let buffer = '';
     function flush() {
       const chunk = buffer;
       buffer = '';
       frame = 0;
-      setPage((prev) => (prev && prev.id === id ? { ...prev, text: prev.text + chunk } : prev));
+      setPage((prev) => (prev?.id === id ? { ...prev, text: prev.text + chunk } : prev));
     }
-    events.onerror = () =>
-      setProblem(events.readyState === EventSource.CLOSED ? '无法连接到此对话。' : '连接中断，正在重连…');
-    events.onmessage = (event) => {
-      const msg: PageEvent = JSON.parse(event.data);
-      if ('error' in msg) {
-        setProblem(msg.error);
-        events.close();
-      } else if ('delta' in msg) {
+    function receive(msg: PageEvent) {
+      if ('error' in msg) setProblem(msg.error);
+      else if ('delta' in msg) {
         buffer += msg.delta;
         if (!frame) frame = requestAnimationFrame(flush);
       } else {
@@ -44,23 +85,34 @@ export function usePage(id?: string) {
         }
         setProblem('');
         setPage(msg.page);
+        setSyncing(false);
       }
-    };
+    }
+    const listeners = subscriptions.get(id) ?? new Set<Listener>();
+    if (!listeners.size) epochs.set(id, crypto.randomUUID());
+    listeners.add(receive);
+    subscriptions.set(id, listeners);
+    sync();
     return () => {
       cancelAnimationFrame(frame);
-      events.close();
+      listeners.delete(receive);
+      if (!listeners.size) {
+        subscriptions.delete(id);
+        epochs.delete(id);
+      }
+      sync();
     };
-  }, [id, attempt]);
-
+  }, [id, visible]);
   function updateAccess(access: ToolAccess) {
     setPage((prev) => (prev && prev.id === id ? { ...prev, access } : prev));
   }
   return {
+    syncing,
     page: page?.id === id ? page : undefined,
     setPage,
     updateAccess,
     storageNotice,
     problem: id ? problem : '',
-    retry: () => setAttempt((n) => n + 1),
+    retry: reconnect,
   };
 }

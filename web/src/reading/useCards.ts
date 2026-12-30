@@ -10,6 +10,7 @@ function indexCards(root: HTMLElement, entries: Map<string, Entry>) {
   for (const node of root.querySelectorAll<HTMLElement>(
     '.question, .answer > :is(h1,h2,h3,h4,h5,h6), .answer > .illustrated > :first-child, [data-clip]'
   )) {
+    if (node.closest('.turn-extras')) continue;
     if (node.matches('.question')) {
       turn++;
       question = node.textContent ?? '';
@@ -62,9 +63,9 @@ export function useCards(session: string, aliases: Map<string, string>) {
     };
   }, []);
   useLayoutEffect(() => {
-    const root = document.querySelector<HTMLElement>('.studio main');
+    const root = document.querySelector<HTMLElement>(`[data-session="${CSS.escape(session)}"] main`);
     if (root) setCards(indexCards(root, entries.current));
-  }, [revision]);
+  }, [revision, session]);
   const byId = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards]);
   const pinned = pins.flatMap((id) => byId.get(id) ?? []);
   function save(next: string[]) {

@@ -5,6 +5,8 @@ import { messageKeys } from './messageKeys.ts';
 export type SearchGroup = {
   type: 'sources';
   first: number;
+  messageId?: string;
+  nodes: string[];
   items: Source[];
   images: WebImage[];
   rounds: { query?: string; note?: string; urls: string[] }[];
@@ -49,10 +51,21 @@ export function groupSearch(parts: Part[], session: string) {
       display.pop();
     }
     if (!group) {
-      group = { type: 'sources', first: index, items: [], images: [], rounds: [] };
+      group = {
+        type: 'sources',
+        first: index,
+        messageId: part.messageId,
+        nodes: [],
+        items: [],
+        images: [],
+        rounds: [],
+      };
       groups.set(index, group);
       display.push({ part: group, index });
     } else aliases.set(`${keys[index]}:0`, `${keys[group.first]}:0`);
+    group.messageId = part.messageId;
+    if (part.messageId) group.nodes.push(part.messageId);
+    if (note && previous?.messageId) group.nodes.push(previous.messageId);
     for (const image of part.images ?? []) {
       if (!webUrl(image.src) || group.images.some((v) => v.src === image.src)) continue;
       group.images.push(image);

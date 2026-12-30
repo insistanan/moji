@@ -24,11 +24,14 @@ const Reader = createContext<{
   open: (target: Selection) => void;
 } | null>(null);
 
+type SourceActions = (group: SearchGroup, item: Source) => ReactNode;
 export function SourceReader({
+  actions,
   groups,
   links,
   children,
 }: {
+  actions: SourceActions;
   groups: Map<number, SearchGroup>;
   links: Map<string, number>;
   children: ReactNode;
@@ -41,7 +44,7 @@ export function SourceReader({
       {children}
       {createPortal(
         <AnimatePresence>
-          {group && <Drawer key={group.first} group={group} initial={selection?.url} close={() => open(undefined)} />}
+          {group && <Drawer actions={actions} key={group.first} group={group} initial={selection?.url} close={() => open(undefined)} />}
         </AnimatePresence>,
         document.body
       )}
@@ -270,7 +273,7 @@ function SourceFrame({ url, title }: { url: string; title: string }) {
   );
 }
 
-function Drawer({ group, initial, close }: { group: SearchGroup; initial?: string; close: () => void }) {
+function Drawer({ actions, group, initial, close }: { actions: SourceActions; group: SearchGroup; initial?: string; close: () => void }) {
   const dialog = useDialog();
   const present = useIsPresent();
   const [round, setRound] = useState(-1);
@@ -390,6 +393,7 @@ function Drawer({ group, initial, close }: { group: SearchGroup; initial?: strin
             />
           </div>
         </div>
+        {source && <div className="paper-commands">{actions(group,source)} 使用此来源</div>}
         {page && <SourcePage key={page.href} page={page} source={source} />}
       </section>
     </motion.dialog>

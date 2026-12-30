@@ -3,13 +3,21 @@ import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
 import { imageSrc, type Source, type WebImage } from '../../shared/contracts.ts';
 
 const searchResult = z.object({
-  results: z.array(z.object({
-    title: z.string(), url: z.string(), snippet: z.string().optional(), publishedAt: z.string().optional(),
-  })),
+  results: z.array(
+    z.object({
+      title: z.string(),
+      url: z.string(),
+      snippet: z.string().optional(),
+      publishedAt: z.string().optional(),
+    })
+  ),
   images: z.array(z.object({ src: z.string(), alt: z.string(), source: z.string().optional() })).optional(),
 });
 const pageResult = z.object({
-  url: z.string(), title: z.string().nullish(), content: z.string(), truncated: z.boolean(),
+  url: z.string(),
+  title: z.string().nullish(),
+  content: z.string(),
+  truncated: z.boolean(),
 });
 const historyBudget = 12000;
 
@@ -17,7 +25,7 @@ function excerpt(text: string, limit: number) {
   if (text.length <= limit) return text;
   const head = text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '');
   const end = Math.max(head.lastIndexOf('。'), head.lastIndexOf('\n'), head.lastIndexOf('. '));
-  return (end >= limit * .7 ? head.slice(0, end + 1) : head).trimEnd() + '…';
+  return (end >= limit * 0.7 ? head.slice(0, end + 1) : head).trimEnd() + '…';
 }
 
 // 同一网址可能按不同搜索词返回不同段落，只有内容也相同时才省略。
@@ -71,8 +79,14 @@ function compact(name: string, text: string, current: boolean, seen: Set<string>
     return key;
   }
   if (name === 'image_generate' || name === 'image_edit') {
-    if (data && typeof data === 'object' && 'imageId' in data && typeof data.imageId === 'string' &&
-      'src' in data && data.src === imageSrc(data.imageId)) {
+    if (
+      data &&
+      typeof data === 'object' &&
+      'imageId' in data &&
+      typeof data.imageId === 'string' &&
+      'src' in data &&
+      data.src === imageSrc(data.imageId)
+    ) {
       return JSON.stringify({ ...data, src: undefined });
     }
   }
@@ -85,10 +99,24 @@ export function projectToolContext(messages: InternalMessage[], runId: string): 
   const currentSeen = new Set<string>();
   let historySeen = new Set<string>();
   let remaining = historyBudget;
+  let reading = 48000,
+    pictures = 6;
+  const excerpts = new Set<string>();
   function project(index: number, current: boolean) {
     const message = messages[index];
     const content = message.content.map((block) => {
-      if (block.type !== 'tool_result' || block.isError || block.content.length !== 1) return block;
+      if (block.type !== 'tool_result' || block.isError) return block;
+      if (block.toolName === 'read') {
+        const text = block.content.map((p) => (p.type === 'text' ? p.text : '')).join('');
+        const photos = block.content.filter((p) => p.type === 'image').length;
+        if (!current || text.length > reading || photos > pictures || excerpts.has(text))
+          return { ...block, content: [{ type: 'text' as const, text: '此前的附件内容已省略，需要时可重新读取。' }] };
+        excerpts.add(text);
+        reading -= text.length;
+        pictures -= photos;
+        return block;
+      }
+      if (block.content.length !== 1) return block;
       const part = block.content[0];
       if (part.type !== 'text') return block;
       const historicalWeb = !current && (block.toolName === 'web_search' || block.toolName === 'web_read');
@@ -114,7 +142,8 @@ export function projectToolContext(messages: InternalMessage[], runId: string): 
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'tool' && messages[i].runId !== runId) project(i, false);
   }
-  for (let i = 0; i < messages.length; i++) {
+  // 当前运行的附件优先保留最近结果，不让早期的长摘录挤掉最新一页。
+  for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'tool' && messages[i].runId === runId) project(i, true);
   }
   return projected;

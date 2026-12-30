@@ -1,3 +1,4 @@
+import { createDocuments } from './documents.ts';
 import { DatabaseSync } from 'node:sqlite';
 import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
 import type { Recovery, ToolAccess } from '../../shared/contracts.ts';
@@ -11,6 +12,8 @@ export function createMessageState() {
       target TEXT, source TEXT NOT NULL, expires INTEGER NOT NULL
     );
   `);
+  const documents = createDocuments(db);
+  let cleanup: NodeJS.Timeout | undefined;
   // 未单独设置的工具跟随默认值。旧版逐条消息的工具意图不代表授权。
   const getAccess = db.prepare('SELECT search, image FROM tool_access WHERE session = ?');
   const setAccess = db.prepare(`INSERT INTO tool_access (session, search, image) VALUES (?, ?, ?)
@@ -41,6 +44,13 @@ export function createMessageState() {
     if (row) return { token: String(row.token), expiresAt: Number(row.expires) };
   }
   return {
+    db,
+    documents,
+    startCleanup() {
+      const clean = () => void documents.sweep().catch((error) => console.error('临时附件清理失败', error));
+      clean();
+      cleanup = setInterval(clean, 3600000).unref();
+    },
     access,
     grant,
     recovery,
@@ -48,9 +58,9 @@ export function createMessageState() {
       listeners.add(notify);
       return () => listeners.delete(notify);
     },
-    prepare(id: string, token: string, leaf: string, message: InternalMessage) {
+    prepare(id: string, token: string, leaf: string, message: InternalMessage, target: string | null) {
       const prior = lookup.get(id, leaf);
-      save.run(id, token, leaf, message.parentId, message.runId ?? message.id, Date.now() + 30_000);
+      save.run(id, token, leaf, target, message.runId ?? message.id, Date.now() + 30_000);
       return () => {
         if (prior) save.run(id, prior.token, prior.previous, prior.target, prior.source, prior.expires);
         else remove.run(id, token);
@@ -64,6 +74,8 @@ export function createMessageState() {
       remove.run(id, token);
     },
     close() {
+      clearInterval(cleanup);
+      void documents.close();
       db.close();
     },
   };

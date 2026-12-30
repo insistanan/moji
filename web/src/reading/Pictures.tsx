@@ -1,9 +1,10 @@
+import { createContext, useContext } from 'react';
 import { memo, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import type { ExtraProps } from 'react-markdown';
 import type { Element } from 'hast';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Expand, ImageOff, RotateCw, X } from 'lucide-react';
-import { imageSrc, type WebImage } from '../../../shared/contracts.ts';
+import { imageId, imageSrc, type WebImage } from '../../../shared/contracts.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { webUrl } from '../../../shared/urls.ts';
 import { useDialog } from '../ui/useDialog.ts';
@@ -127,6 +128,7 @@ function Viewer({ items, initial, close }: { items: WebImage[]; initial: number;
   );
 }
 
+export const RemotePictures = createContext(true);
 export function Photo({
   item,
   items,
@@ -142,6 +144,15 @@ export function Photo({
   const [state, setState] = useState<'loading' | 'ready' | 'broken'>('loading');
   const [useOriginal, setOriginal] = useState(false);
   const src = useOriginal ? item.src : item.thumbnail || item.src;
+  const showRemote = useContext(RemotePictures);
+  if (!showRemote && !item.src.startsWith('/api/images/'))
+    return (
+      <span className="photo-failed" data-original={item.src} data-source={item.source} data-alt={item.alt}>
+        <a href={item.src} target="_blank" rel="noreferrer">
+          {item.alt} · 网络图片
+        </a>
+      </span>
+    );
   if (state === 'broken')
     return (
       <span className="photo-failed" data-original={item.src} data-source={item.source} data-alt={item.alt}>
@@ -201,6 +212,9 @@ function thumbnailFor(url: URL) {
   if (file) return `https://upload.wikimedia.org/wikipedia/commons/thumb/${file[1]}/960px-${file[3]}`;
 }
 function markdownPhoto(src: unknown, alt: unknown, href?: unknown) {
+  if (typeof src === 'string' && src.startsWith('/api/images/') && imageId.test(src.slice(12))) {
+    return { src, alt: (typeof alt === 'string' && alt) || '图片', thumbnail: undefined, source: undefined };
+  }
   const url = typeof src === 'string' && webUrl(src.startsWith('//') ? `https:${src}` : src);
   if (!url) return;
   const source = typeof href === 'string' ? webUrl(href)?.href : undefined;
@@ -220,9 +234,10 @@ export function MarkdownImage({ src, alt, node }: ComponentProps<'img'> & ExtraP
     <Clip
       inline
       kind="image"
+      source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
       offset={node?.position?.start.offset}
       title={item.alt}
-      keywords={new URL(item.src).hostname}
+      keywords={new URL(item.src, location.href).hostname}
     >
       <Photo key={item.src} item={item} />
     </Clip>
@@ -245,10 +260,11 @@ export function MarkdownFigure({ node, children }: ComponentProps<'figure'> & Ex
         <Clip
           inline
           kind="image"
+          source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
           key={`${item.offset}:${item.src}`}
           offset={item.offset}
           title={item.alt}
-          keywords={new URL(item.src).hostname}
+          keywords={new URL(item.src, location.href).hostname}
         >
           <Photo item={item} items={items} index={index} />
         </Clip>
@@ -270,6 +286,7 @@ export function Gallery({ items, uploads = false }: { items: WebImage[]; uploads
         <Clip
           inline
           kind="image"
+          source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
           offset={index + 1}
           key={`${index}:${item.src}`}
           title={item.alt}

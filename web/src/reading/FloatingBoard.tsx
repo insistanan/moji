@@ -60,7 +60,7 @@ function useBounds() {
   const [bounds, setBounds] = useState<Bounds>();
   useLayoutEffect(() => {
     const node = layer.current!;
-    const dock = document.querySelector<HTMLElement>('.studio .dock');
+    const dock = document.querySelector<HTMLElement>('[data-place=center] .studio .dock');
     function measure() {
       const width = node.clientWidth;
       const height = node.clientHeight - (dock?.offsetHeight ?? 0);

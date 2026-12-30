@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import { GitFork, Undo2 } from 'lucide-react';
 import { toolKind, type Page, type Settings, type UserMessage } from '../../../shared/contracts.ts';
+import { DocumentButton } from '../workbench/DocumentReader.tsx';
 import { Mark } from '../ui/Mark.tsx';
 import { Answer } from '../reading/Answer.tsx';
 import { CopyButton } from '../reading/CopyButton.tsx';
@@ -8,9 +9,13 @@ import { UserPictures } from '../reading/Pictures.tsx';
 import { ContentDesk } from '../reading/ContentDesk.tsx';
 import { SourceReader } from '../reading/Sources.tsx';
 import { groupSearch } from '../reading/searchGroups.ts';
+import { ObjectAction, kinds } from '../reading/Clip.tsx';
+import { ObjectGrip, asMaterial } from '../workbench/References.tsx';
+import type { SearchGroup } from '../reading/searchGroups.ts';
 import { HtmlExport } from '../export/HtmlExport.tsx';
 
 const labels: Record<string, string> = {
+  read: '阅读附件',
   web_search: '搜索网页',
   web_read: '读取网页',
   image_generate: '生成图片',
@@ -24,6 +29,11 @@ export interface RewindTarget {
 }
 interface Props {
   page: Page;
+  central: boolean;
+  main: HTMLElement | null;
+  explore: (quote: string) => void;
+  relay: (node: string, selection: string) => void;
+  actions: (index: number, group?: SearchGroup) => ReactNode;
   settings?: Settings;
   busy: boolean;
   disconnected: boolean;
@@ -33,58 +43,123 @@ interface Props {
   approve: (allow: boolean) => void;
 }
 
-export function Conversation({ page, settings, busy, disconnected, needsSetup, rewind, fork, approve }: Props) {
+export function Conversation({
+  page,
+  central,
+  main,
+  actions,
+  explore,
+  relay,
+  settings,
+  busy,
+  disconnected,
+  needsSetup,
+  rewind,
+  fork,
+  approve,
+}: Props) {
   const { id, parts, run: running, pending } = page;
   const imageApproval = pending && toolKind(pending.toolName) === 'image';
   const content = useMemo(() => groupSearch(parts, id), [parts, id]);
+  const documents = useMemo(() => new Map(parts.flatMap((p) => p.type === 'user'
+    ? (p.documents ?? []).map((doc) => [doc.id, doc] as const) : [])), [parts]);
+  function objectActions(index: number) {
+    const part = page.parts[index];
+    return (kind: keyof typeof kinds, body: string, title?: string) => (
+      <ObjectGrip
+        explore={explore}
+        value={{
+          body,
+          session: id,
+          node: part.messageId,
+          created: part.createdAt,
+          category: kinds[kind][0],
+          title: title || kinds[kind][0],
+        }}
+      />
+    );
+  }
   return (
     <>
-      <SourceReader groups={content.groups} links={content.links}>
+      <SourceReader
+        actions={(group, item) => (
+          <ObjectGrip
+            explore={explore}
+            value={{
+              ...asMaterial(id, { type: 'sources', messageId: group.messageId, items: [item] }),
+              title: item.title,
+            }}
+          />
+        )}
+        groups={content.groups}
+        links={content.links}
+      >
         <ContentDesk
+          central={central}
           session={id}
           aliases={content.aliases}
-          exportTool={<HtmlExport groups={content.groups} chat={settings?.chat} />}
+          exportTool={<HtmlExport main={main} groups={content.groups} chat={settings?.chat} />}
         >
           {content.display.map(({ part, index }) =>
             part.type === 'user' ? (
-              <div key={part.messageId ?? index} className="question-wrap" tabIndex={0}>
-                <div className="question-anchor">
-                  <div className="question-actions" role="group" aria-label="消息操作">
-                    <CopyButton text={part.text} images={part.images} compact />
-                    <button
-                      className="rewind"
-                      disabled={busy || !!running || !part.messageId || !page.leafId || disconnected}
-                      title={running ? '请先停止当前回复' : '撤回到此处'}
-                      onClick={() =>
-                        part.messageId &&
-                        page.leafId &&
-                        rewind({ message: part, messageId: part.messageId, leafId: page.leafId })
-                      }
-                    >
-                      <Undo2 />
-                      撤回到此处
-                    </button>
-                    <button
-                      disabled={busy || !part.messageId || disconnected}
-                      title="复制到这条消息，在新对话中继续"
-                      onClick={() => part.messageId && fork(part.messageId)}
-                    >
-                      <GitFork />
-                      Fork
-                    </button>
+              <Fragment key={part.messageId ?? index}>
+                <div data-message={part.messageId} className="question-wrap" tabIndex={0}>
+                  <div className="question-anchor">
+                    <div className="question-actions" role="group" aria-label="消息操作">
+                      <CopyButton text={part.text} images={part.images} compact />
+                      <button
+                        className="rewind"
+                        disabled={busy || !!running || !part.messageId || !page.leafId || disconnected}
+                        title={running ? '请先停止当前回复' : '撤回到此处'}
+                        onClick={() =>
+                          part.messageId &&
+                          page.leafId &&
+                          rewind({ message: part, messageId: part.messageId, leafId: page.leafId })
+                        }
+                      >
+                        <Undo2 />
+                        撤回到此处
+                      </button>
+                      <button
+                        disabled={busy || !part.messageId || disconnected}
+                        title="从此处分支"
+                        onClick={() => part.messageId && fork(part.messageId)}
+                      >
+                        <GitFork />
+                        从此处分支
+                      </button>
+                    </div>
                   </div>
+                  {part.images.length ? (
+                    <div className="question with-images">
+                      <ObjectAction.Provider value={objectActions(index)}>
+                        <UserPictures images={part.images} identity={content.keys[index]} />
+                      </ObjectAction.Provider>
+                      {part.text && <span className="question-text">{part.text}</span>}
+                    </div>
+                  ) : (
+                    <div className="question">{part.text}</div>
+                  )}
                 </div>
-                {part.images.length ? (
-                  <div className="question with-images">
-                    <UserPictures images={part.images} identity={content.keys[index]} />
-                    {part.text && <span className="question-text">{part.text}</span>}
-                  </div>
-                ) : (
-                  <div className="question">{part.text}</div>
-                )}
-              </div>
+                {!!part.documents?.length && <div className="document-row">
+                  {part.documents.map((doc) => <DocumentButton key={doc.id} doc={doc} relay={relay} session={id} node={part.messageId} explore={explore} />)}
+                </div>}
+                {!!part.locations?.length && <details className="document-sources">
+                  <summary>已查阅原文 · {part.locations.length} 处</summary>
+                  {part.locations.map((location, i) => {
+                    const doc = documents.get(location.id);
+                    return doc && <DocumentButton key={i} doc={doc} relay={relay} location={location} session={id} node={part.messageId} explore={explore} />;
+                  })}
+                </details>}
+                {actions(index)}
+              </Fragment>
             ) : (
-              <Answer key={content.keys[index]} identity={content.keys[index]} live={false} part={part} />
+              <Fragment key={content.keys[index]}>
+                <ObjectAction.Provider value={objectActions(index)}>
+                  <Answer identity={content.keys[index]} live={false} part={part} />
+                </ObjectAction.Provider>
+                {actions(index, content.groups.get(index))}
+              </Fragment>
             )
           )}
           {page.text && (
@@ -126,11 +201,7 @@ export function Conversation({ page, settings, busy, disconnected, needsSetup, r
               <p role="alert">未找到对应原图，请跳过并重新指定图片。</p>
             ))}
           <p>{pending.summary}</p>
-          <small>
-            {imageApproval
-              ? '开启后，本对话可自动生图和改图。'
-              : '开启后，本对话可自动搜索和读取网页。'}
-          </small>
+          <small>{imageApproval ? '开启后，本对话可自动生图和改图。' : '开启后，本对话可自动搜索和读取网页。'}</small>
           <button type="button" disabled={busy} onClick={() => approve(false)}>
             跳过
           </button>
@@ -143,7 +214,12 @@ export function Conversation({ page, settings, busy, disconnected, needsSetup, r
           </button>
         </form>
       )}
-      {page.error && <p role="alert"><span className="ink-faint" aria-hidden="true" />{page.error}</p>}
+      {page.error && (
+        <p role="alert">
+          <span className="ink-faint" aria-hidden="true" />
+          {page.error}
+        </p>
+      )}
     </>
   );
 }

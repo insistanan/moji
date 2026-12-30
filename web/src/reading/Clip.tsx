@@ -5,6 +5,8 @@ import {
   CheckCheck,
   CodeXml,
   Expand,
+  Network,
+  Sigma,
   GitCompareArrows,
   Image,
   Palette,
@@ -15,9 +17,11 @@ import {
 } from 'lucide-react';
 import type { Presentation } from '../../../shared/presentation.ts';
 
-export type Kind = Presentation['type'] | 'table' | 'image' | 'code' | 'sources';
+export type Kind = Presentation['type'] | 'table' | 'image' | 'code' | 'sources' | 'formula' | 'diagram';
 export const kinds: Record<Kind, [string, LucideIcon]> = {
   table: ['表格', Table2],
+  formula: ['公式', Sigma],
+  diagram: ['图解', Network],
   image: ['图片', Image],
   bars: ['条形图', ChartBar],
   metrics: ['指标', ChartBar],
@@ -31,6 +35,8 @@ export const kinds: Record<Kind, [string, LucideIcon]> = {
 interface ClipProps {
   kind: Kind;
   offset?: number;
+  end?: number;
+  source?: string;
   title?: string;
   keywords?: string;
   children: ReactNode;
@@ -46,7 +52,8 @@ export interface Card extends Entry {
   search: string;
 }
 export type Register = (entry: Entry) => () => void;
-export const AnswerContext = createContext({ identity: '', live: false });
+export const AnswerContext = createContext<{ identity: string; live: boolean; raw?: string }>({ identity: '', live: false });
+export const ObjectAction = createContext<((kind: Kind, source: string, title?: string) => ReactNode) | null>(null);
 export const RegisterContext = createContext<Register | null>(null);
 export const Controls = createContext<{
   pins: string[];
@@ -98,10 +105,11 @@ export function PinButton({ id }: { id: string }) {
     </button>
   );
 }
-function InlineActions({ id }: { id: string }) {
+function InlineActions({ id, children }: { id: string; children?: ReactNode }) {
   const { preview } = useContext(Controls)!;
   return (
     <span className="clip-actions">
+      {children}
       <Action label="放大查看" icon={Expand} onClick={() => preview(id)} />
       <PinButton id={id} />
     </span>
@@ -109,21 +117,23 @@ function InlineActions({ id }: { id: string }) {
 }
 
 // 只登记正文中已经提交的内容。对照板和预览不在登记范围内。
-export function Clip({ kind, offset = 0, title, keywords, children, inline }: ClipProps) {
-  const { identity, live } = useContext(AnswerContext);
+export function Clip({ kind, offset = 0, source: original, end, title, keywords, children, inline }: ClipProps) {
+  const { identity, live, raw } = useContext(AnswerContext);
+  const action = useContext(ObjectAction);
+  const source = original ?? (end !== undefined ? raw?.slice(offset, end) : undefined);
   const register = useContext(RegisterContext);
   const ref = useRef<HTMLDivElement>(null);
   const id = `${identity}:${offset}`;
   useLayoutEffect(() => {
     if (!register || live || !ref.current) return;
-    return register({ id, node: ref.current, kind, title, keywords, children, inline });
-  }, [register, live, id, kind, title, keywords, children, inline]);
+    return register({ id, node: ref.current, kind, title, source, keywords, children, inline });
+  }, [register, live, id, kind, title, source, keywords, children, inline]);
   if (!register) return <>{children}</>;
   const Tag = inline ? 'span' : 'div';
   return (
     <Tag ref={ref} className={`clip clip-${kind}`} data-clip={id} tabIndex={-1}>
       {children}
-      {!live && <InlineActions id={id} />}
+      {!live && <InlineActions id={id}>{source && action?.(kind,source,title)}</InlineActions>}
     </Tag>
   );
 }

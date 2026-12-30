@@ -11,8 +11,15 @@ import { useExportSelection } from './useExportSelection.ts';
 
 type ExportSnapshot = Snapshot & { chat?: ChatChoice };
 
-export function HtmlExport({ groups, chat }: { groups: Map<number, SearchGroup>; chat?: ChatChoice }) {
-  const main = document.querySelector<HTMLElement>('.studio .scroll > main');
+export function HtmlExport({
+  main,
+  groups,
+  chat,
+}: {
+  main: HTMLElement | null;
+  groups: Map<number, SearchGroup>;
+  chat?: ChatChoice;
+}) {
   const studio = main?.closest<HTMLElement>('.studio');
   const { picked, setPicked } = useExportSelection(main, groups);
   const [snapshot, setSnapshot] = useState<ExportSnapshot>();
@@ -99,6 +106,7 @@ function ExportSheet({
   const [excerpt, setExcerpt] = useState(!!selection.length);
   const last = messages.at(-1)?.turn;
   const [chosen, setChosen] = useState(() => new Set(messages.filter((m) => m.turn === last && m.role !== '来源')));
+  const [autoTitle, setAutoTitle] = useState(false);
   const [name, setName] = useState('');
   const [showRemote, setShowRemote] = useState(remote);
   const [preview, setPreview] = useState(quick && !!messages.length);
@@ -119,7 +127,7 @@ function ExportSheet({
         <ExportPreview
           chat={snapshot.chat}
           entries={selected}
-          custom={name.trim()}
+          custom={name.trim() || (autoTitle ? '' : selected[0]?.label.slice(0, 48) || '对话摘录')}
           remote={showRemote}
           back={() => (quick ? close() : setPreview(false))}
         />
@@ -131,11 +139,17 @@ function ExportSheet({
               网页标题
               <input
                 value={name}
-                placeholder="留空，由当前模型根据所选内容拟题"
+                placeholder="留空使用首条摘录"
                 maxLength={100}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
+            {!name.trim() && (
+              <label className="export-remote">
+                <input type="checkbox" checked={autoTitle} onChange={(e) => setAutoTitle(e.target.checked)} />
+                预览时由 AI 拟题
+              </label>
+            )}
             {!!selection.length && (
               <div className="entry-mode">
                 <button aria-pressed={excerpt} onClick={() => setExcerpt(true)}>

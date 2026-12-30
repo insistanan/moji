@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { startAgent } from './agent.ts';
 import { createMessageState } from './chat/messageState.ts';
 import { createApi } from './http/api.ts';
-import { localOnly } from './http/middleware.ts';
+import { requestBoundary } from './http/middleware.ts';
 
 const portNumber = z.coerce.number().int().min(1).max(65535);
 const container = process.env.MOJI_CONTAINER === '1';
@@ -55,11 +55,11 @@ const vite = dev
 
 const boundPort = await listen(server);
 app.disable('x-powered-by');
-app.use(localOnly(publicPort ?? boundPort));
+app.use(requestBoundary(publicPort ?? boundPort));
 app.use('/api', api);
 // 生产入口位于 server/dist；便携版的工作目录用来存放 data，而非静态资源。
 app.use(vite ? vite.middlewares : express.static(resolve(import.meta.dirname, '../../web/dist')));
-export const url = `http://127.0.0.1:${publicPort ?? boundPort}`;
+export const url = process.env.MOJI_ORIGIN || `http://127.0.0.1:${publicPort ?? boundPort}`;
 console.log(`墨叽   ${url}`);
 if (boundPort !== port) console.log(`端口 ${port} 已占用，已改用 ${boundPort}。`);
 

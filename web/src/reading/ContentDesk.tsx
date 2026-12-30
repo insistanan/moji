@@ -79,7 +79,8 @@ function Preview({ card, close, locate }: { card: Card; close: () => void; locat
   );
 }
 
-export function ContentDesk({ session, aliases, children, exportTool }: {
+export function ContentDesk({ session, central, aliases, children, exportTool }: {
+  central: boolean;
   session: string;
   aliases: Map<string, string>;
   children: ReactNode;
@@ -103,8 +104,14 @@ export function ContentDesk({ session, aliases, children, exportTool }: {
   const shelf = mode === 'library' || overview;
   const full = wide || overview;
   useLayoutEffect(() => {
+    if (!central) {
+      setHosts(undefined);
+      setMode(null);
+      setPreview(undefined);
+      return;
+    }
     setHosts({ tools: document.getElementById('desk-tools')!, panel: document.getElementById('desk-slot')! });
-  }, []);
+  }, [central]);
   const selected = preview && byId.get(preview);
   const term = query.trim().toLowerCase();
   const filtered = cards.filter(card => (!kind || card.kind === kind) && card.search.includes(term));
@@ -129,7 +136,7 @@ export function ContentDesk({ session, aliases, children, exportTool }: {
     togglePin(id);
     if (!adding) return;
     if (mode === 'library') returnToBoard.current = true;
-    else if (!overview) setMode('board');
+    else if (!overview && central) setMode('board');
   }
   function showLibrary() {
     returnToBoard.current = board || overview;
@@ -161,7 +168,7 @@ export function ContentDesk({ session, aliases, children, exportTool }: {
   }
   useLayoutEffect(() => {
     if (!shelf || !hosts) return;
-    const covered = document.querySelectorAll<HTMLElement>('.workspace > .studio, .workspace > .message-index');
+    const covered = document.querySelectorAll<HTMLElement>('.workspace > .canvas, .workspace > .message-index');
     function syncFocus() {
       const overlay = full || narrow.matches;
       covered.forEach(node => { node.inert = overlay; });
@@ -190,7 +197,8 @@ export function ContentDesk({ session, aliases, children, exportTool }: {
   return (
     <Controls.Provider value={{ pins, toggle, preview: setPreview }}>
       <RegisterContext.Provider value={register}>{children}</RegisterContext.Provider>
-      {hosts && createPortal(
+      {!central && selected && createPortal(<Preview card={selected} close={() => setPreview(undefined)} locate={() => locate(selected)} />, document.body)}
+      {central && hosts && createPortal(
         <div className="desk-tools">
           <button type="button" title="内容库" aria-label={`内容库，${cards.length} 项`} aria-expanded={mode === 'library'}
             onClick={() => mode === 'library' ? close() : showLibrary()}>
@@ -212,7 +220,7 @@ export function ContentDesk({ session, aliases, children, exportTool }: {
           {exportTool}
         </div>, hosts.tools
       )}
-      {hosts && createPortal(
+      {central && hosts && createPortal(
         <>
           <AnimatePresence onExitComplete={() => requestAnimationFrame(finishJump)}>
             {board && <FloatingBoard key="board" session={session} pinned={pinned} locate={locate}

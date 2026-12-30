@@ -15,7 +15,7 @@ const external = ['vite', ...new Set(['.', 'server', 'a-base-agent'].flatMap(dir
 await Promise.all([
   buildWeb({ root: resolve('web') }),
   bundle({
-    entryPoints: ['server/main.ts'], outfile: 'server/dist/main.mjs',
+    entryPoints: ['server/main.ts', 'server/chat/reader.ts'], outdir: 'server/dist', entryNames: '[name]', outExtension: { '.js': '.mjs' },
     bundle: true, platform: 'node', format: 'esm', target: 'node24', external,
     logLevel: 'info',
   }),
@@ -46,7 +46,12 @@ function stage(dest, { platform, arch }) {
   }
   cpSync('web/dist', join(dest, 'web/dist'), { recursive: true });
   mkdirSync(join(dest, 'server/dist'), { recursive: true });
-  copyFileSync('server/dist/main.mjs', join(dest, 'server/dist/main.mjs'));
+  for (const name of ['main.mjs', 'reader.mjs']) copyFileSync(join('server/dist',name), join(dest,'server/dist',name));
+  const binaries = join(dest,'node_modules/7zip-bin-full',platform === 'win32' ? 'win' : platform === 'darwin' ? 'mac' : 'linux', arch);
+  if (platform !== 'win32') chmodSync(join(binaries,'7zz'),0o755);
+  copyFileSync(join(binaries,'License.txt'),join(dest,'7-Zip-License.txt'));
+  writeFileSync(join(dest,'7-Zip-Source.txt'),'7-Zip 26.06 by Igor Pavlov. Source: https://github.com/ip7z/7zip/releases/tag/26.06 and https://www.7-zip.org/\n');
+  if (!existsSync(join(binaries,platform==='win32'?'7z.exe':'7zz'))) throw new Error('缺少目标平台解码器');
 }
 
 function localRuntime() {

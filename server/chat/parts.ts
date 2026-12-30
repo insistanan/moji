@@ -1,3 +1,5 @@
+import { attached } from './documents.ts';
+import type { DocumentHandle } from '../../shared/documents.ts';
 import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
 import { imageSrc, type Part } from '../../shared/contracts.ts';
 
@@ -15,28 +17,39 @@ export function userContent(message: InternalMessage) {
   return { text, images };
 }
 
-export function parts(messages: InternalMessage[]) {
+export function parts(messages: InternalMessage[], handle?: (id: string) => DocumentHandle) {
+  let documents: DocumentHandle[] = [];
   const result: Part[] = [];
   const imageIds: string[] = [];
   const images = new Map<string, { src: string; alt: string }>();
   const queries = new Map<string, string>();
+  let question: Part | undefined;
   let number = 0;
   for (const m of messages) {
-    if (m.reference) continue;
+    if (m.reference) {
+      const doc = attached(m);
+      if (doc && handle) documents.push(handle(doc.id));
+      continue;
+    }
+    const append = (part: Part) => result.push({ ...part, messageId: m.id, createdAt: m.createdAt });
     if (m.role === 'user') {
       const { text, images: uploads } = userContent(m);
       for (const id of uploads) {
         imageIds.push(id);
         images.set(id, { src: imageSrc(id), alt: `图 ${++number} · 上传` });
       }
-      if (text || uploads.length) result.push({ type: 'user', text, messageId: m.id, images: uploads });
+      if (text || uploads.length) {
+        append({ type: 'user', text, images: uploads, documents: documents.length ? documents : undefined });
+        documents = [];
+        question = result.at(-1);
+      }
       continue;
     }
     const searching =
       m.role === 'assistant' && m.content.some((b) => b.type === 'tool_call' && b.name === 'web_search');
     for (const block of m.content) {
       if (block.type === 'text' && m.role === 'assistant' && block.text) {
-        result.push({ type: 'assistant', text: block.text, searchStep: searching });
+        append({ type: 'assistant', text: block.text, searchStep: searching });
       }
       if (block.type === 'tool_call' && block.name === 'web_search' && typeof block.input.query === 'string') {
         queries.set(block.id, block.input.query);
@@ -48,14 +61,37 @@ export function parts(messages: InternalMessage[]) {
         .join('');
       if (block.isError) {
         if (text.startsWith(`Tool "${block.toolName}" execution was denied by user.`)) continue;
-        result.push({ type: 'error', text: text.slice(0, 240) });
+        append({ type: 'error', text: text.slice(0, 240) });
         continue;
       }
-      if (block.toolName === 'web_read') continue;
       try {
         const data = JSON.parse(text);
+        if (block.toolName === 'read' && question?.type === 'user' && Array.isArray(data?.results)) {
+          for (const result of data.results) {
+            if (typeof result?.id !== 'string' || typeof result.path !== 'string' || !Number.isInteger(result.page)) continue;
+            const { id, path, page, line } = result;
+            const locations = question.locations ??= [];
+            const source = result.view === 'source';
+            if (!locations.some((l) => l.id === id && l.path === path && l.page === page && l.line === line && l.source === source))
+              locations.push({ id, path, page, line, source });
+          }
+        }
+        if (
+          block.toolName === 'web_read' &&
+          question &&
+          typeof data?.url === 'string' &&
+          typeof data.content === 'string'
+        ) {
+          (question.readings ??= []).push({
+            node: m.id,
+            url: data.url,
+            content: data.content,
+            title: data.title || data.url,
+            truncated: !!data.truncated,
+          });
+        }
         if (block.toolName === 'web_search' && Array.isArray(data.results)) {
-          result.push({
+          append({
             type: 'sources',
             items: data.results,
             query: queries.get(block.toolCallId),
@@ -64,7 +100,7 @@ export function parts(messages: InternalMessage[]) {
         }
         if (block.toolName.startsWith('image_') && data.src) {
           if (!data.imageId) {
-            result.push({ type: 'image', src: data.src, alt: '仅供查看' });
+            append({ type: 'image', src: data.src, alt: '仅供查看' });
             continue;
           }
           number = data.imageNumber ?? number + 1;
@@ -72,11 +108,11 @@ export function parts(messages: InternalMessage[]) {
           const source = images.get(data.sourceImageId);
           imageIds.push(data.imageId);
           images.set(data.imageId, image);
-          result.push({ type: 'image', ...image, alt: source ? `${image.alt} · 基于${source.alt}修改` : image.alt });
+          append({ type: 'image', ...image, alt: source ? `${image.alt} · 基于${source.alt}修改` : image.alt });
         }
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        result.push({ type: 'error', text: '工具结果不完整，无法展示。' });
+        append({ type: 'error', text: '工具结果不完整，无法展示。' });
       }
     }
   }

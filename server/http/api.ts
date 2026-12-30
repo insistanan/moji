@@ -1,4 +1,7 @@
 import express from 'express';
+import { library } from '../chat/library.ts';
+import { writing } from '../chat/writing.ts';
+import { exploration } from '../chat/exploration.ts';
 import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
 import { validateImageBytes } from '../../a-base-agent/src/agent/runtime/context/model-images.ts';
 import { imageTypes, maxImageBytes } from '../../shared/contracts.ts';
@@ -29,7 +32,13 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
     res.set('Cache-Control', 'no-store');
     next();
   });
-  router.use(express.json({ limit: '128kb' }));
+  router.use(messages.documents.router);
+  router.use(express.json({ limit: '2mb' }));
+  router.use(library(kernel, messages));
+  await messages.documents.connect(service);
+  messages.startCleanup();
+  router.use(writing(kernel, messages));
+  router.use(exploration(service, messages, actions));
   router.get('/settings', (_req, res) => res.json(publicSettings()));
   router.post('/models', async (req, res) => res.json(await chatModels(chatCredentials(credentials.parse(req.body)))));
   router.post('/settings', (req, res) => res.json(changeSettings(req.body)));
@@ -83,7 +92,9 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
   });
   router.get('/drafts', (_req, res) => res.json(conversations.list()));
   router.get('/drafts/events', (_req, res) => conversations.subscribe(res));
-  router.get('/drafts/:id/events', (req, res) => stream(service, messages, req.params.id, res));
+  router.get('/drafts/:id/events', (req, res) => {
+    stream(service, messages, req.params.id, res);
+  });
   router.post('/drafts/:id/message', async (req, res) => {
     res.json(await actions.message(req.params.id, messageAction.parse(req.body)));
   });

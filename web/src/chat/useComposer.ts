@@ -10,6 +10,9 @@ import {
 } from '../../../shared/contracts.ts';
 import { api, describe } from '../api.ts';
 
+import { documentHandle, type DocumentHandle } from '../../../shared/documents.ts';
+import { attachmentLimit, saveDocument, type LocalDocument } from '../workbench/documents.ts';
+
 export type DraftImage = string | File;
 export async function storeImages(images: DraftImage[]) {
   const ids: string[] = [];
@@ -19,19 +22,28 @@ export async function storeImages(images: DraftImage[]) {
   }
   return ids;
 }
+
+type DraftDocument = DocumentHandle | LocalDocument;
+export async function storeDocuments(docs: DraftDocument[]) {
+  const result: DocumentHandle[] = [];
+  for (const doc of docs) result.push('snapshot' in doc ? await saveDocument(doc) : doc);
+  return result;
+}
+const storedDocuments = z.array(documentHandle).default([]);
 const storedImages = z.array(z.string().regex(imageId)).default([]);
-const input = z.object({ text: z.string(), images: storedImages });
+const input = z.object({ text: z.string(), images: storedImages, documents: storedDocuments });
 const backup = z.object({
   token: z.uuid(),
   previousLeaf: z.string(),
   before: input,
   restoredText: z.string(),
   restoredImages: storedImages,
+  restoredDocuments: storedDocuments,
   edited: input.optional(),
 });
-type Input = { text: string; images: DraftImage[] };
+type Input = { text: string; images: DraftImage[]; documents: DraftDocument[] };
 type Backup = z.infer<typeof backup>;
-const blank: Input = { text: '', images: [] };
+const blank: Input = { text: '', images: [], documents: [] };
 const key = (id: string) => `talk:rewind:${id}`;
 const pendingKey = (id: string) => `talk:rewind:pending:${id}`;
 function load(name: string) {
@@ -52,24 +64,26 @@ export function useComposer(id: string, page?: Page) {
     tracking.current = null;
     setNotice('');
     try {
-      if (history.state?.talkRewind && history.state.talkRewind !== id) {
-        history.replaceState({ ...history.state, talkRewind: undefined }, '');
-      }
       if (leaf === undefined) return;
       const pending = load(pendingKey(id));
       const active = load(key(id));
       const record = pending && pending.token === token ? pending : active;
+      if (record && current.documents.some((d) => 'snapshot' in d && !d.saved)) return;
       // 其他标签页也会收到分支变更，不能用共享备份覆盖本页独立编写的内容。
       if (
         record &&
-        (current.text || current.images.length) &&
+        (current.text || current.images.length || current.documents.length) &&
         current.text !== record.before.text &&
         current.text !== record.restoredText &&
         current.text !== record.edited?.text
       )
         return;
       if (record && record.token === token && page?.recovery) {
-        const restored = record.edited ?? { text: record.restoredText, images: record.restoredImages };
+        const restored = record.edited ?? {
+          text: record.restoredText,
+          images: record.restoredImages,
+          documents: record.restoredDocuments,
+        };
         tracking.current = { id, backup: record };
         setValues((prev) => ({ ...prev, [id]: restored }));
         if (record === pending) {
@@ -84,7 +98,10 @@ export function useComposer(id: string, page?: Page) {
         if (record && leaf === record.previousLeaf) {
           const edited = record.edited;
           const restored =
-            edited && (edited.text !== record.restoredText || edited.images.join() !== record.restoredImages.join())
+            edited &&
+            (edited.text !== record.restoredText ||
+              edited.images.join() !== record.restoredImages.join() ||
+              edited.documents.map((d) => d.id).join() !== record.restoredDocuments.map((d) => d.id).join())
               ? edited
               : record.before;
           setValues((prev) => ({ ...prev, [id]: restored }));
@@ -111,13 +128,18 @@ export function useComposer(id: string, page?: Page) {
     }
   }
   async function prepareRewind(message: UserMessage, previousLeaf: string) {
-    const before = { ...current, images: await storeImages(current.images) };
+    const before = {
+      ...current,
+      images: await storeImages(current.images),
+      documents: await storeDocuments(current.documents),
+    };
     const record: Backup = {
       token: crypto.randomUUID(),
       previousLeaf,
       before,
       restoredText: [message.text, current.text].filter(Boolean).join('\n\n'),
       restoredImages: [...message.images, ...before.images],
+      restoredDocuments: [...(message.documents ?? []), ...before.documents],
     };
     try {
       localStorage.setItem(pendingKey(id), JSON.stringify(record));
@@ -151,7 +173,9 @@ export function useComposer(id: string, page?: Page) {
       setNotice(`无法清除已发送的输入备份：${describe(error)}`);
     }
   }
-  async function addImages(files: File[]) {
+  async function addAttachments(files: File[], docs: LocalDocument[]) {
+    if (docs.length + current.documents.length > attachmentLimit())
+      throw new Error(`每条消息最多添加 ${attachmentLimit()} 份资料。`);
     if (files.length + current.images.length > maxImages) throw new Error(`每条消息最多添加 ${maxImages} 张图片。`);
     for (const file of files) {
       if (!imageTypes.some((type) => type === file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
@@ -159,7 +183,8 @@ export function useComposer(id: string, page?: Page) {
     }
     // 普通输入只在浏览器预览；需要持久化撤回备份时才提前保存原图。
     const added = token ? await storeImages(files) : files;
-    change({ ...current, images: [...current.images, ...added] });
+    const documents = token ? await storeDocuments(docs) : docs;
+    change({ ...current, images: [...current.images, ...added], documents: [...current.documents, ...documents] });
   }
   function removeImage(index: number) {
     change({ ...current, images: current.images.filter((_, i) => i !== index) });
@@ -167,7 +192,20 @@ export function useComposer(id: string, page?: Page) {
   return {
     ...current,
     change: (text: string) => change({ ...current, text }),
-    addImages,
+    clearCommand(command: string) {
+      setValues((prev) => (prev[id]?.text === command ? { ...prev, [id]: { ...prev[id], text: '' } } : prev));
+    },
+    moveTo(target: string) {
+      setValues((prev) => {
+        const next = { ...prev, [target]: prev[id] ?? blank };
+        delete next[id];
+        return next;
+      });
+    },
+    addAttachments,
+    removeDocument(index: number) {
+      change({ ...current, documents: current.documents.filter((_, i) => i !== index) });
+    },
     removeImage,
     prepareRewind,
     rejectRewind,

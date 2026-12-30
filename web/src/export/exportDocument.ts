@@ -1,5 +1,6 @@
 import layout from '../reading/pictureLayout.css?inline';
 import paper from './exportDocument.css?inline';
+import technical from '../reading/technical.css?inline';
 import { localImage, type Excerpt } from './captureConversation.ts';
 
 async function embed(src: string, signal: AbortSignal) {
@@ -20,6 +21,7 @@ export function titleMaterial(entries: Excerpt[]) {
   const text = entries
     .map(({ role, body }) => {
       const copy = body.cloneNode(true) as HTMLElement;
+      for (const formula of copy.querySelectorAll('math')) formula.replaceWith(formula.querySelector('annotation')?.textContent ?? formula.textContent ?? '');
       for (const image of copy.querySelectorAll('img')) image.replaceWith(` ${image.alt} `);
       for (const block of copy.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,td,th,div,dt,dd,label')) block.append(' ');
       return `${role}：${copy.textContent?.trim().replace(/\s+/g, ' ')}`;
@@ -65,7 +67,7 @@ export async function composeDocument(entries: Excerpt[], title: string, showRem
   const doc = document.implementation.createHTMLDocument(title);
   doc.documentElement.lang = 'zh-CN';
   const style = doc.createElement('style');
-  style.textContent = `${layout}\n${paper}`;
+  style.textContent = `${layout}\n${paper}\n${technical}`;
   doc.head.append(style);
   const header = doc.createElement('header');
   const imprint = doc.createElement('div');
@@ -95,6 +97,7 @@ export async function composeDocument(entries: Excerpt[], title: string, showRem
   const cache = new Map<string, string>();
   for (const image of Array.from(doc.images)) {
     const src = image.getAttribute('src')!;
+    if (src.startsWith('data:image/svg+xml;')) continue;
     if (localImage(src)) {
       if (!cache.has(src)) cache.set(src, await embed(src, signal));
       image.src = cache.get(src)!;

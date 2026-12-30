@@ -7,6 +7,7 @@ import { blobs, type Service } from '../agent.ts';
 import { connections, selectedChat } from '../config.ts';
 import type { Conversations } from './conversations.ts';
 import type { MessageState } from './messageState.ts';
+import { beforeAttachments } from './documents.ts';
 import { userContent } from './parts.ts';
 
 const titleOf = (text: string) => Array.from(text.trim().replace(/\s+/g, ' ')).slice(0, 32).join('');
@@ -57,13 +58,15 @@ export function createChatActions(service: Service, messages: MessageState, conv
           kind: 'standalone',
           leafMessageId: message.id,
         });
+        messages.documents.remember(session.id, (await service.getSessionState(session.id)).activeBranch);
         return { id: session.id };
       }
       if (leaf !== input.leafId)
         throw new AgentServiceError('STALE_BRANCH', '对话已更新，请重新选择要撤回的消息。', 409);
-      const rollback = messages.prepare(id, input.token, leaf, message);
+      const target = beforeAttachments(state.activeBranch, message);
+      const rollback = messages.prepare(id, input.token, leaf, message, target);
       try {
-        await service.switchBranch(id, message.parentId);
+        await service.switchBranch(id, target);
       } catch (error) {
         rollback();
         throw error;
@@ -82,8 +85,10 @@ export function createChatActions(service: Service, messages: MessageState, conv
     return messages.access(id);
   }
 
-  async function send({ id, leafId, text, access, images, chat: choice }: SendRequest): Promise<SendResult> {
+  async function send({ id, leafId, text: question, access, images, documents, chat: choice }: SendRequest): Promise<SendResult> {
     const chat = selectedChat(choice);
+    const references = messages.documents.references(documents);
+    const text = question || (references.length ? '请阅读附件。' : '');
     const attachments = images.map((blobId) => {
       const mimeType = mimeForExt(blobId.split('.')[1]);
       if (!mimeType || !blobs.has(blobId)) throw new AgentServiceError('IMAGE_MISSING', '未找到图片，请重新添加。');
@@ -102,6 +107,7 @@ export function createChatActions(service: Service, messages: MessageState, conv
       if (!id && access && Object.keys(access).length) messages.grant(sessionId, access);
       const run = await service.startRun(sessionId, {
         input: text,
+        references,
         attachments,
         context,
         modelKey: chat.channelId,
@@ -119,6 +125,7 @@ export function createChatActions(service: Service, messages: MessageState, conv
     if (!pendingApproval || pendingApproval.toolCallId !== toolCallId) {
       throw new AgentServiceError('APPROVAL_CHANGED', '这项请求已处理或已过期。', 409);
     }
+    if (pendingApproval.toolName === 'read') throw new AgentServiceError('READ_ONLY', '附件阅读无需单独授权。', 409);
     const tool = toolKind(pendingApproval.toolName);
     if (allow && needsSetup(pendingApproval.toolName, connections())) {
       throw new AgentServiceError('SETUP_REQUIRED', '请先配置对应服务。', 409);
