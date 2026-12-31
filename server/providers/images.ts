@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { BlobStore } from '../../a-base-agent/src/agent/index.ts';
-import { imageSrc } from '../../shared/contracts.ts';
+import type { BlobStore } from '@agent/index.ts';
+import { imageSrc } from '@shared/contracts.ts';
 import { connections } from '../config.ts';
 import { isWebUrl, request } from './http.ts';
 

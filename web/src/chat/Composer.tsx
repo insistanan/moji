@@ -1,7 +1,7 @@
 import { useRef, useState, type RefObject } from 'react';
 import { motion } from 'motion/react';
 import { ArrowUp, Globe2, Image, Paperclip, Square, FolderPlus, X } from 'lucide-react';
-import { type ApprovalKind, type ChatChoice, type Page, type Settings } from '../../../shared/contracts.ts';
+import { type ApprovalKind, type ChatChoice, type Page, type Settings } from '@shared/contracts.ts';
 import { directory, dropped, type InputFile } from '../workbench/documents.ts';
 import { DocumentButton, Password } from '../workbench/DocumentReader.tsx';
 import { AttachmentTray } from './AttachmentTray.tsx';

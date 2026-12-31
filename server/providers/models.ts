@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { normalizeProtocolBaseURL } from '../../a-base-agent/src/agent/model/url-utils.ts';
-import type { Protocol } from '../../shared/contracts.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { normalizeProtocolBaseURL } from '@agent/model/url-utils.ts';
+import type { Protocol } from '@shared/contracts.ts';
 import { ProviderHttpError, request } from './http.ts';
 
 type Credentials = { url: string; protocol: Protocol; key: string };

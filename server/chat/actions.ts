@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { mimeForExt } from '../../a-base-agent/src/agent/storage/media-codec.ts';
-import { messageLabel, needsSetup, toolKind, type ApprovalKind, type SendResult } from '../../shared/contracts.ts';
-import type { ApprovalRequest, MessageAction, SendRequest } from '../../shared/requests.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { mimeForExt } from '@agent/storage/media-codec.ts';
+import { messageLabel, needsSetup, toolKind, type ApprovalKind, type SendResult } from '@shared/contracts.ts';
+import type { ApprovalRequest, MessageAction, SendRequest } from '@shared/requests.ts';
 import { blobs, type Service } from '../agent.ts';
 import { connections, selectedChat } from '../config.ts';
 import type { Conversations } from './conversations.ts';
@@ -127,6 +127,7 @@ export function createChatActions(service: Service, messages: MessageState, conv
     }
     if (pendingApproval.toolName === 'read') throw new AgentServiceError('READ_ONLY', '附件阅读无需单独授权。', 409);
     const tool = toolKind(pendingApproval.toolName);
+    if (tool !== 'search' && tool !== 'image') throw new AgentServiceError('READ_ONLY', '这项操作不需要单独授权。', 409);
     if (allow && needsSetup(pendingApproval.toolName, connections())) {
       throw new AgentServiceError('SETUP_REQUIRED', '请先配置对应服务。', 409);
     }

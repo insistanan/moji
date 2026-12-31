@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router, json, raw } from 'express';
 import { z } from 'zod';
-import { AgentServiceError, defineTool, type InternalMessage } from '../../a-base-agent/src/agent/index.ts';
+import { AgentServiceError, defineTool, type InternalMessage } from '@agent/index.ts';
 import {
   defaults,
   documentRef,
@@ -16,7 +16,7 @@ import {
   validatePlan,
   type DocumentHandle,
   type DocumentRef,
-} from '../../shared/documents.ts';
+} from '@shared/documents.ts';
 import type { Service } from '../agent.ts';
 import type { ReaderCommands } from './reader.ts';
 import { stage, objectPath } from './archive.ts';

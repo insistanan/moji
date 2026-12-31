@@ -4,9 +4,9 @@ import { createPortal } from 'react-dom';
 import type { ExtraProps } from 'react-markdown';
 import type { Element } from 'hast';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Expand, ImageOff, RotateCw, X } from 'lucide-react';
-import { imageId, imageSrc, type WebImage } from '../../../shared/contracts.ts';
+import { imageId, imageSrc, type WebImage } from '@shared/contracts.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
-import { webUrl } from '../../../shared/urls.ts';
+import { webUrl } from '@shared/urls.ts';
 import { useDialog } from '../ui/useDialog.ts';
 
 // 系统剪贴板通常只支持一个位图，纯图片消息有多张时按顺序合并。

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { SearchChannel } from '../config.ts';
-import type { WebImage } from '../../shared/contracts.ts';
+import type { WebImage } from '@shared/contracts.ts';
 import { isWebUrl, request } from './http.ts';
 
 const domain = z.string().regex(/^[a-z0-9.-]+$/i);

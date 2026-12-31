@@ -1,5 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import type { ChatChoice, Conversation } from '../../../shared/contracts.ts';
+import type { ChatChoice, Conversation } from '@shared/contracts.ts';
 import { box, type Box, type Branch, type Pane } from './Desktop.tsx';
 
 const limit = 5;

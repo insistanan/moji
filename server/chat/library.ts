@@ -1,11 +1,11 @@
-import { documentHandle } from '../../shared/documents.ts';
+import { documentHandle } from '@shared/documents.ts';
 import { randomUUID } from 'node:crypto';
 import { raw, Router } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
+import { AgentServiceError } from '@agent/index.ts';
 import type { Kernel } from '../agent.ts';
 import type { MessageState } from './messageState.ts';
-import { choice } from '../../shared/requests.ts';
+import { choice } from '@shared/requests.ts';
 import { organize } from './writing.ts';
 
 const source = z.object({ session: z.string().regex(/^[\w-]{1,128}$/), node: z.string().max(128).optional() });

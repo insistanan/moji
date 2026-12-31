@@ -9,7 +9,7 @@ import {
   type DocumentLocation,
   type Excerpt,
   type Matches,
-} from '../../../shared/documents.ts';
+} from '@shared/documents.ts';
 import { describe, request } from '../api.ts';
 import { Dialog } from '../ui/Dialog.tsx';
 import { TransferContext, type Material } from './References.tsx';

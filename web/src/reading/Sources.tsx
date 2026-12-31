@@ -11,10 +11,10 @@ import {
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { ArrowLeft, ArrowUpRight, ChevronRight, Globe2, Search, X } from 'lucide-react';
-import type { Source } from '../../../shared/contracts.ts';
+import type { Source } from '@shared/contracts.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { Gallery } from './Pictures.tsx';
-import { webUrl } from '../../../shared/urls.ts';
+import { webUrl } from '@shared/urls.ts';
 import { useDialog } from '../ui/useDialog.ts';
 import { pageKey, type SearchGroup } from './searchGroups.ts';
 

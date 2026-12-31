@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { AgentServiceError } from '../a-base-agent/src/agent/index.ts';
-import { providers, type Settings, type ChatChoice } from '../shared/contracts.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { providers, type Settings, type ChatChoice } from '@shared/contracts.ts';
 import {
   channel,
   chatChannel,
@@ -11,7 +11,7 @@ import {
   credentials,
   settingsEdit,
   type Credentials,
-} from '../shared/requests.ts';
+} from '@shared/requests.ts';
 
 export type SearchChannel = z.infer<typeof channel>;
 const config = z

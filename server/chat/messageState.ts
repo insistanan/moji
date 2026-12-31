@@ -1,7 +1,7 @@
 import { createDocuments } from './documents.ts';
 import { DatabaseSync } from 'node:sqlite';
-import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
-import type { Recovery, ToolAccess } from '../../shared/contracts.ts';
+import type { InternalMessage } from '@agent/index.ts';
+import type { Recovery, ToolAccess } from '@shared/contracts.ts';
 
 export function createMessageState() {
   const db = new DatabaseSync('data/message-state.db');

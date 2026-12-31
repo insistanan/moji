@@ -1,5 +1,5 @@
-import { imageTypes, maxImageBytes } from '../../../shared/contracts.ts';
-import { webUrl } from '../../../shared/urls.ts';
+import { imageTypes, maxImageBytes } from '@shared/contracts.ts';
+import { webUrl } from '@shared/urls.ts';
 import { api, request } from '../api.ts';
 import type { Material } from './References.tsx';
 

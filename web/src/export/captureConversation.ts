@@ -1,5 +1,5 @@
-import { imageId } from '../../../shared/contracts.ts';
-import { webUrl } from '../../../shared/urls.ts';
+import { imageId } from '@shared/contracts.ts';
+import { webUrl } from '@shared/urls.ts';
 import type { SearchGroup } from '../reading/searchGroups.ts';
 
 export type Excerpt = {
@@ -7,6 +7,7 @@ export type Excerpt = {
   turn: number;
   label: string;
   body: HTMLElement;
+  messageId?: string;
 };
 export type Snapshot = { messages: Excerpt[]; selection: Excerpt[] };
 const allowed = new Set(
@@ -188,6 +189,7 @@ export function captureConversation(
         if (row?.matches('.document-row')) {
           const names = Array.from(row.querySelectorAll('.document-link > span'), (s) => s.textContent);
           const label = doc.createElement('small');
+          label.dataset.attachmentNames = '';
           label.textContent = '附件：' + names.join('、');
           body.append(doc.createElement('br'), label);
         }
@@ -196,7 +198,7 @@ export function captureConversation(
       const photos = body.querySelectorAll('img').length;
       if (!text && !photos && !body.querySelector('input')) return;
       const label = role === '来源' ? `${body.querySelectorAll('a').length} 个网页来源` : text || `${photos} 张图片`;
-      target.push({ role, turn, label: label.slice(0, 130), body });
+      target.push({ role, turn, label: label.slice(0, 130), body, messageId: node.closest<HTMLElement>('[data-message]')?.dataset.message });
     }
     add(messages);
     if (!picked && range?.intersectsNode(node) && role !== '来源') add(selection, range);

@@ -1,7 +1,7 @@
 import { Children, Component, isValidElement, memo, useContext, useId, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
 import gfm from 'remark-gfm';
-import { presentation } from '../../../shared/presentation.ts';
+import { presentation } from '@shared/presentation.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { CodeBlock, Diagram, isDiagram } from './CodeBlock.tsx';
 import { Formula, InlineCode } from './Formula.tsx';
@@ -210,6 +210,7 @@ export const Answer = memo(
   }) {
     const prefix = 'moji-' + useId().replace(/[^\w-]/g, '') + '-';
     if (part.type === 'error') return <p role="alert">{part.text}</p>;
+    if (part.type === 'export') return null;
     return (
       <AnswerContext.Provider value={{ identity, live, raw: part.type === 'assistant' ? part.text : undefined }}>
         {part.type === 'image' ? (

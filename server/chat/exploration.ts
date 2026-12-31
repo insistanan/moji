@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { buildPathToMessage } from '../../a-base-agent/src/agent/runtime/context/branch-navigation.ts';
-import type { PageEvent } from '../../shared/contracts.ts';
-import { sendRequest } from '../../shared/requests.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { buildPathToMessage } from '@agent/runtime/context/branch-navigation.ts';
+import type { PageEvent } from '@shared/contracts.ts';
+import { sendRequest } from '@shared/requests.ts';
 import type { Service } from '../agent.ts';
 import { selectedChat } from '../config.ts';
 import { openEvents } from '../http/events.ts';
@@ -22,7 +22,15 @@ const subscription = z.object({
 });
 type Targets = z.infer<typeof subscription>['ids'];
 
-export function exploration(service: Service, messages: MessageState, actions: ReturnType<typeof createChatActions>) {
+export function exploration(
+  service: Service,
+  messages: MessageState,
+  actions: ReturnType<typeof createChatActions>,
+  exports?: {
+    cardForTool: (sessionId: string, runId: string, toolCallId: string) => import('@shared/export/protocol.ts').ExportCard | undefined;
+    onSessionChange: (sessionId: string, refresh: () => void) => () => void;
+  }
+) {
   const router = Router();
   const { db } = messages;
   db.exec(`CREATE TABLE IF NOT EXISTS forks (
@@ -124,7 +132,15 @@ export function exploration(service: Service, messages: MessageState, actions: R
         if (!live.has(key))
           live.set(key, {
             epoch,
-            stop: stream(service, messages, key, res, (event) => emit({ id: key, event, epoch })),
+            stop: stream(
+              service,
+              messages,
+              key,
+              res,
+              (event) => emit({ id: key, event, epoch }),
+              exports?.cardForTool,
+              exports?.onSessionChange
+            ),
           });
       }
     }

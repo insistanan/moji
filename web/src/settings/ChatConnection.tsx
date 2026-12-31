@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Plus, RefreshCw, X } from 'lucide-react';
-import { protocols, type ChatChannel, type Protocol } from '../../../shared/contracts.ts';
+import { protocols, type ChatChannel, type Protocol } from '@shared/contracts.ts';
 import { api, describe } from '../api.ts';
 import { recognize } from './recognize.ts';
-import type { ChatInput } from '../../../shared/requests.ts';
+import type { ChatInput } from '@shared/requests.ts';
 import { ConnectionSubmit, EntryMode, parseAddress, PasteField } from './ConnectionFields.tsx';
 
 interface Props {

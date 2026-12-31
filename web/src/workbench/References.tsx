@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, GripVertical, X, BookMarked } from 'lucide-react';
-import type { ChatChoice, Page, Part } from '../../../shared/contracts.ts';
+import type { ChatChoice, Page, Part } from '@shared/contracts.ts';
 import { describe, request } from '../api.ts';
 import { RemotePictures } from '../reading/Pictures.tsx';
 import { Answer } from '../reading/Answer.tsx';
@@ -13,7 +13,7 @@ import type { Place } from './Desktop.tsx';
 
 export type Material = {
   file?: File;
-  original?: { id: string; name: string; document?: import('../../../shared/documents.ts').DocumentHandle };
+  original?: { id: string; name: string; document?: import('@shared/documents.ts').DocumentHandle };
   sources?: { session: string; node?: string }[];
   title: string;
   body: string;
@@ -226,7 +226,7 @@ export function RichText({ value, identity }: { value: string; identity: string 
     </RegisterContext.Provider>
   );
 }
-export function asMaterial(session: string, part: Part): Material {
+export function asMaterial(session: string, part: Exclude<Part, { type: 'export' }>): Material {
   const origin = { session, node: part.messageId, created: part.createdAt };
   if (part.type === 'sources')
     return {
@@ -490,7 +490,7 @@ export function useRelays(id: string | undefined, chat: ChatChoice | undefined, 
   ) {
     const part = page.parts[index],
       node = group?.messageId ?? part.messageId;
-    if (!node || part.type === 'error') return null;
+    if (!node || part.type === 'error' || part.type === 'export') return null;
     const source = asMaterial(
       page.id,
       group && part.type === 'sources' ? { ...part, items: group.items, images: group.images, messageId: node } : part

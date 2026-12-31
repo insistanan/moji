@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
-import { imageSrc, type Source, type WebImage } from '../../shared/contracts.ts';
+import type { InternalMessage } from '@agent/index.ts';
+import { imageSrc, type Source, type WebImage } from '@shared/contracts.ts';
 
 const searchResult = z.object({
   results: z.array(
@@ -53,10 +53,12 @@ function searchContext(data: z.infer<typeof searchResult>, current: boolean, see
 }
 
 function compact(name: string, text: string, current: boolean, seen: Set<string>) {
+  if (name === 'export_html' && current) return text;
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch (error) {
+    if (name === 'export_html' && error instanceof SyntaxError) return '{"export":"历史材料已省略"}';
     // 底座截断提示和旧版非 JSON 结果要原样传递，不能误报为无搜索结果。
     if (error instanceof SyntaxError) return text;
     throw error;
@@ -77,6 +79,14 @@ function compact(name: string, text: string, current: boolean, seen: Set<string>
     if (seen.has(key)) return JSON.stringify({ url: page.url, repeated: true });
     seen.add(key);
     return key;
+  }
+  if (name === 'export_html') {
+    if (!data || typeof data !== 'object') return '{}';
+    const summary: Record<string, unknown> = {};
+    for (const key of ['exportId', 'version', 'state', 'points', 'sourceSet', 'nextCursor', 'total']) {
+      if (key in data) summary[key] = (data as Record<string, unknown>)[key];
+    }
+    return JSON.stringify(summary);
   }
   if (name === 'image_generate' || name === 'image_edit') {
     if (

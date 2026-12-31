@@ -1,4 +1,4 @@
-import { webUrl } from '../../shared/urls.ts';
+import { webUrl } from '@shared/urls.ts';
 
 export class ProviderHttpError extends Error {}
 

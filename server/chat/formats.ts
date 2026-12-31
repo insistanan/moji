@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { DOMParser, type Element as XmlElement, type Document as XmlDocument } from '@xmldom/xmldom';
 import { parseHTML } from 'linkedom';
 import sharp from 'sharp';
-import { MB, validPath, raster } from '../../shared/documents.ts';
+import { MB, validPath, raster } from '@shared/documents.ts';
 import { objectPath, previews, unpack, type Budget, type Member } from './archive.ts';
 
 export function decode(bytes: Uint8Array) {

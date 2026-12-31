@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Check } from 'lucide-react';
-import { providers, type Settings, type Provider } from '../../../shared/contracts.ts';
-import type { SettingsEdit } from '../../../shared/requests.ts';
+import { providers, type Settings, type Provider } from '@shared/contracts.ts';
+import type { SettingsEdit } from '@shared/requests.ts';
 import { describe } from '../api.ts';
 import { ConnectionSubmit, EntryMode, parseAddress, PasteField } from './ConnectionFields.tsx';
 import { recognize } from './recognize.ts';

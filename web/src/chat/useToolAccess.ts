@@ -6,7 +6,7 @@ import {
   type Settings,
   type Page,
   type ToolAccess,
-} from '../../../shared/contracts.ts';
+} from '@shared/contracts.ts';
 import { api } from '../api.ts';
 
 interface Options {

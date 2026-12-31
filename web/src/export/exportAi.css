@@ -1,0 +1,157 @@
+.ai-link {
+  color: var(--green);
+  font-size: 12px;
+  min-height: 32px;
+  padding: 0 4px;
+}
+.ai-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.ai-error {
+  color: #9a3b2c;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ai-error button {
+  text-decoration: underline;
+  color: inherit;
+}
+/* 对话中的轻量导出卡片 */
+.export-card {
+  max-width: 560px;
+  margin: 14px 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 14px 16px;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.export-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--green);
+}
+.export-card-head strong {
+  font-weight: 600;
+}
+.export-card-head small {
+  margin-left: auto;
+  font-size: 12px;
+}
+.export-card-question {
+  margin: 2px 0 0;
+  font: 600 17px/1.5 var(--serif);
+  color: var(--ink);
+}
+.export-card-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.export-card-points li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.export-card-points svg {
+  width: 15px;
+  height: 15px;
+  color: var(--green);
+}
+.export-card-points li[data-preferred='false'] {
+  color: var(--dim, #68766e);
+}
+.export-card-points small {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.export-card-box {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid #b8c1b5;
+  flex: none;
+}
+.export-card-direction {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--secondary, #4f5d55);
+}
+.export-card-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #8a6a22;
+}
+.export-card-state {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+.export-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.export-card-link {
+  color: var(--green);
+  text-decoration: underline;
+  min-height: 40px;
+  font-size: 13px;
+}
+.export-card-error {
+  margin: 0;
+  font-size: 12px;
+  color: #9a3b2c;
+}
+.export-resume {
+  color: var(--secondary, #4f5d55);
+  font-size: 12px;
+  text-decoration: underline;
+  min-height: 40px;
+}
+.export-footer {
+  flex-wrap: wrap;
+}
+.export-sheet .ai-entry {
+  background: var(--paper);
+  color: var(--green);
+  border: 1px solid var(--line);
+}
+.export-bar .ai-entry {
+  white-space: nowrap;
+}
+.export-sheet.ai-prepare .ai-scope {
+  margin: -10px 0 14px;
+  font-size: 13px;
+  color: var(--secondary, #4f5d55);
+}
+.export-sheet.ai-prepare .ai-error,
+.export-sheet.ai-prepare .ai-done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.export-sheet.ai-prepare .ai-error button,
+.export-sheet.ai-prepare .ai-done button {
+  text-decoration: underline;
+  color: var(--green);
+}

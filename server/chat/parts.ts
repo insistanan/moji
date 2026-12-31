@@ -1,7 +1,8 @@
 import { attached } from './documents.ts';
-import type { DocumentHandle } from '../../shared/documents.ts';
-import type { InternalMessage } from '../../a-base-agent/src/agent/index.ts';
-import { imageSrc, type Part } from '../../shared/contracts.ts';
+import type { DocumentHandle } from '@shared/documents.ts';
+import type { InternalMessage } from '@agent/index.ts';
+import { imageSrc, type Part } from '@shared/contracts.ts';
+import type { ExportCard } from '@shared/export/protocol.ts';
 
 export function userContent(message: InternalMessage) {
   const text = message.content
@@ -17,7 +18,12 @@ export function userContent(message: InternalMessage) {
   return { text, images };
 }
 
-export function parts(messages: InternalMessage[], handle?: (id: string) => DocumentHandle) {
+export function parts(
+  messages: InternalMessage[],
+  handle?: (id: string) => DocumentHandle,
+  exportCard?: (sessionId: string, runId: string, toolCallId: string) => ExportCard | undefined,
+  sessionId = ''
+) {
   let documents: DocumentHandle[] = [];
   const result: Part[] = [];
   const imageIds: string[] = [];
@@ -59,6 +65,12 @@ export function parts(messages: InternalMessage[], handle?: (id: string) => Docu
         .filter((p) => p.type === 'text')
         .map((p) => p.text)
         .join('');
+      if (block.toolName === 'export_html' && !block.isError) {
+        if (typeof block.toolCallId !== 'string') continue;
+        const card = exportCard?.(sessionId, m.runId ?? '', block.toolCallId);
+        if (card) append({ type: 'export', card });
+        continue;
+      }
       if (block.isError) {
         if (text.startsWith(`Tool "${block.toolName}" execution was denied by user.`)) continue;
         append({ type: 'error', text: text.slice(0, 240) });

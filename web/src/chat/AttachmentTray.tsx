@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { imageSrc } from '../../../shared/contracts.ts';
+import { imageSrc } from '@shared/contracts.ts';
 import { Photo } from '../reading/Pictures.tsx';
 import type { DraftImage } from './useComposer.ts';
 

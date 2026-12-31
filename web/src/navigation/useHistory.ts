@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Conversation, HistoryEvent } from '../../../shared/contracts.ts';
+import type { Conversation, HistoryEvent } from '@shared/contracts.ts';
 import { useArchive } from './useArchive.ts';
 import { api } from '../api.ts';
 

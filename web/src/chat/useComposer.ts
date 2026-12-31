@@ -7,10 +7,10 @@ import {
   maxImages,
   type Page,
   type UserMessage,
-} from '../../../shared/contracts.ts';
+} from '@shared/contracts.ts';
 import { api, describe } from '../api.ts';
 
-import { documentHandle, type DocumentHandle } from '../../../shared/documents.ts';
+import { documentHandle, type DocumentHandle } from '@shared/documents.ts';
 import { attachmentLimit, saveDocument, type LocalDocument } from '../workbench/documents.ts';
 
 export type DraftImage = string | File;

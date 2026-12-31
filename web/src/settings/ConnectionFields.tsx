@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import { useId } from 'react';
-import { serviceUrl } from '../../../shared/urls.ts';
+import { serviceUrl } from '@shared/urls.ts';
 
 export function parseAddress(value: string) {
   const address = serviceUrl(value);

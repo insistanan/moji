@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Conversation } from '../../../shared/contracts.ts';
+import type { Conversation } from '@shared/contracts.ts';
 
 const archivePrefix = 'talk:archive:';
 

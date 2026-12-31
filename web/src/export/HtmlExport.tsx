@@ -1,40 +1,117 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence } from 'motion/react';
-import { Share, Eye } from 'lucide-react';
+import { Share, Eye, Sparkles } from 'lucide-react';
 import { Dialog } from '../ui/Dialog.tsx';
-import type { ChatChoice } from '../../../shared/contracts.ts';
+import type { ChatChoice, Settings } from '@shared/contracts.ts';
+import type { ExportScope, SnapshotEntry } from '@shared/export/protocol.ts';
 import type { SearchGroup } from '../reading/searchGroups.ts';
-import { captureConversation, type Snapshot } from './captureConversation.ts';
+import { captureConversation, type Excerpt, type Snapshot } from './captureConversation.ts';
 import { ExportPreview } from './ExportPreview.tsx';
+import { ExportPrepare } from './ExportPrepare.tsx';
+import { LazyStudio } from './LazyStudio.tsx';
 import { useExportSelection } from './useExportSelection.ts';
 
 type ExportSnapshot = Snapshot & { chat?: ChatChoice };
+
+function readResume(sessionId?: string) {
+  if (!sessionId) return undefined;
+  try {
+    return localStorage.getItem(`talk:export:${sessionId}`) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function scopeEntries(entries: Excerpt[]): SnapshotEntry[] {
+  // 只提交白名单复制后的文字与明确选中的本地图片；不扩成整条消息。
+  return entries.map((entry) => {
+    const body = entry.body.cloneNode(true) as HTMLElement;
+    body.querySelector('[data-attachment-names]')?.remove();
+    const links = entry.role === '来源' ? Array.from(body.querySelectorAll('a'), (a) => a.href) : [];
+    for (const element of body.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,tr,pre,blockquote,br')) element.after('\n');
+    for (const cell of body.querySelectorAll('td,th')) cell.after('\t');
+    const text = links.length ? '' : (body.textContent ?? '').trim();
+    const images = Array.from(entry.body.querySelectorAll('img'))
+      .map((image) => image.getAttribute('src') ?? '')
+      .filter((src) => src.startsWith('/api/images/'))
+      .map((src) => src.slice('/api/images/'.length))
+      .filter((id) => /^[a-f0-9]{64}\.(png|jpg|webp|gif)$/.test(id));
+    return {
+      role: entry.role,
+      turn: entry.turn,
+      text,
+      images,
+      ...(links.length ? { links } : {}),
+      ...(entry.messageId ? { messageId: entry.messageId } : {}),
+    };
+  });
+}
 
 export function HtmlExport({
   main,
   groups,
   chat,
+  settings,
+  sessionId,
+  onAiOpen,
 }: {
   main: HTMLElement | null;
   groups: Map<number, SearchGroup>;
   chat?: ChatChoice;
+  settings?: Settings;
+  sessionId?: string;
+  onAiOpen?: (open: boolean) => void;
 }) {
   const studio = main?.closest<HTMLElement>('.studio');
   const { picked, setPicked } = useExportSelection(main, groups);
   const [snapshot, setSnapshot] = useState<ExportSnapshot>();
   const [remote, setRemote] = useState(false);
+  const [ai, setAi] = useState<{ scope: ExportScope; label: string }>();
+  const [studioId, setStudioId] = useState<string>();
+  const [resumeId, setResumeId] = useState<string | undefined>(() => readResume(sessionId));
+  useEffect(() => {
+    setSnapshot(undefined);
+    setAi(undefined);
+    setStudioId(undefined);
+    setResumeId(readResume(sessionId));
+  }, [sessionId]);
+  function rememberExport(id: string) {
+    if (!sessionId) return;
+    try {
+      localStorage.setItem(`talk:export:${sessionId}`, id);
+    } catch {
+      // 本地存储不可用时仅影响“继续上次设计”入口，不阻断导出。
+    }
+    setResumeId(id);
+  }
   const hasRemote =
     picked &&
     [...picked].some((node) => node.querySelector('img[src^="http" i],.photo-failed[data-original^="http" i]'));
   function open() {
     if (!main) return;
+    setResumeId(readResume(sessionId));
     if (!picked && matchMedia('(max-width: 900px)').matches && window.getSelection()?.isCollapsed) {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       setPicked(new Set());
       return;
     }
     setSnapshot({ ...captureConversation(main, groups, picked), chat });
+  }
+  function openAiFromConversation(selection?: Excerpt[]) {
+    if (!sessionId) return;
+    if (!selection) {
+      setSnapshot(undefined);
+      setAi({ scope: { kind: 'conversation' }, label: '用当前对话中已提交的消息整理要点，不包含附件原件和其他分支。' });
+      return;
+    }
+    if (!selection.length) return;
+    const entries = scopeEntries(selection);
+    setSnapshot(undefined);
+    setAi({ scope: { kind: 'selection', entries }, label: '只将已选内容交给当前模型整理，不会补全整段对话。' });
+  }
+  function openAi() {
+    if (main && picked?.size) openAiFromConversation(captureConversation(main, groups, picked).messages);
   }
   return (
     <>
@@ -72,6 +149,15 @@ export function HtmlExport({
                 网络图片
               </label>
             )}
+            <button
+              className="pill ai-entry"
+              disabled={!picked.size || !sessionId}
+              title={sessionId ? '用所选内容设计一页网页' : undefined}
+              onClick={() => openAi()}
+            >
+              <Sparkles />
+              AI 设计网页
+            </button>
             <button className="pill" disabled={!picked.size} onClick={open}>
               <Eye />
               预览
@@ -82,11 +168,66 @@ export function HtmlExport({
       {createPortal(
         <AnimatePresence>
           {snapshot && (
-            <ExportSheet snapshot={snapshot} quick={!!picked} remote={remote} close={() => setSnapshot(undefined)} />
+            <ExportSheet
+              snapshot={snapshot}
+              quick={!!picked}
+              remote={remote}
+              close={() => setSnapshot(undefined)}
+              ai={sessionId ? openAiFromConversation : undefined}
+              resume={
+                sessionId && resumeId
+                  ? () => {
+                      setSnapshot(undefined);
+                      setStudioId(resumeId);
+                    }
+                  : undefined
+              }
+            />
           )}
         </AnimatePresence>,
         document.body
       )}
+      {ai &&
+        sessionId &&
+        createPortal(
+          <ExportPrepare
+            sessionId={sessionId}
+            chat={chat}
+            settings={settings}
+            scope={ai.scope}
+            scopeLabel={ai.label}
+            onClose={() => {
+              setAi(undefined);
+              onAiOpen?.(false);
+            }}
+            onOpenStudio={(id) => {
+              setAi(undefined);
+              rememberExport(id);
+              setStudioId(id);
+              onAiOpen?.(true);
+            }}
+          />,
+          document.body
+        )}
+      {studioId &&
+        sessionId &&
+        createPortal(
+          <LazyStudio
+            onBackToText={() => {
+              setStudioId(undefined);
+              open();
+            }}
+            exportId={studioId}
+            sessionId={sessionId}
+            chat={chat}
+            settings={settings}
+            onClose={() => {
+              setStudioId(undefined);
+              onAiOpen?.(false);
+            }}
+          />,
+          document.body
+        )}
     </>
   );
 }
@@ -96,11 +237,15 @@ function ExportSheet({
   quick,
   remote,
   close,
+  ai,
+  resume,
 }: {
   snapshot: ExportSnapshot;
   quick: boolean;
   remote: boolean;
   close: () => void;
+  ai?: (selection?: Excerpt[]) => void;
+  resume?: () => void;
 }) {
   const { messages, selection } = snapshot;
   const [excerpt, setExcerpt] = useState(!!selection.length);
@@ -201,6 +346,27 @@ function ExportSheet({
           </fieldset>
           <div className="export-footer">
             <small>{excerpt ? '划选片段' : `已选 ${selected.length} 项`}</small>
+            {resume && (
+              <button className="ai-link export-resume" onClick={resume} title="继续上次的 AI 网页设计">
+                继续上次 AI 设计
+              </button>
+            )}
+            {ai && (
+              <button
+                className="pill ai-entry"
+                disabled={!selected.length}
+                onClick={() => ai(selected)}
+                title="只用已选内容设计一页网页"
+              >
+                <Sparkles />
+                AI 设计网页
+              </button>
+            )}
+            {ai && !excerpt && !quick && (
+              <button className="ai-link" type="button" onClick={() => ai()}>
+                用整个对话设计
+              </button>
+            )}
             <button className="pill" disabled={!selected.length} onClick={() => setPreview(true)}>
               <Eye />
               预览

@@ -1,8 +1,8 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { ImageSourceError } from '../../a-base-agent/src/agent/runtime/context/model-images.ts';
-import { imageTypes } from '../../shared/contracts.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { ImageSourceError } from '@agent/runtime/context/model-images.ts';
+import { imageTypes } from '@shared/contracts.ts';
 
 export function requestBoundary(port: number): RequestHandler {
   const external = process.env.MOJI_ORIGIN;

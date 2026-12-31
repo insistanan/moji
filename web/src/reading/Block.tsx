@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Presentation } from '../../../shared/presentation.ts';
+import type { Presentation } from '@shared/presentation.ts';
 import { CopyButton } from './CopyButton.tsx';
 
 function readProgress(key?: string) {

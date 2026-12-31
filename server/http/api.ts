@@ -2,9 +2,9 @@ import express from 'express';
 import { library } from '../chat/library.ts';
 import { writing } from '../chat/writing.ts';
 import { exploration } from '../chat/exploration.ts';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { validateImageBytes } from '../../a-base-agent/src/agent/runtime/context/model-images.ts';
-import { imageTypes, maxImageBytes } from '../../shared/contracts.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { validateImageBytes } from '@agent/runtime/context/model-images.ts';
+import { imageTypes, maxImageBytes } from '@shared/contracts.ts';
 import {
   accessRequest,
   approvalRequest,
@@ -13,12 +13,15 @@ import {
   sendRequest,
   stopRequest,
   titleRequest,
-} from '../../shared/requests.ts';
+} from '@shared/requests.ts';
 import { blobs, type Kernel } from '../agent.ts';
 import { createChatActions } from '../chat/actions.ts';
 import { createConversations } from '../chat/conversations.ts';
 import type { MessageState } from '../chat/messageState.ts';
 import { stream } from '../chat/stream.ts';
+import { createExportService } from '../chat/export/service.ts';
+import { setExportService } from '../agent.ts';
+import { exportRoutes } from './exports.ts';
 import { changeSettings, chatCredentials, selectedChat, publicSettings } from '../config.ts';
 import { chatModels } from '../providers/models.ts';
 import { handleError } from './middleware.ts';
@@ -28,6 +31,8 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
   const { service } = kernel;
   const conversations = await createConversations(service);
   const actions = createChatActions(service, messages, conversations);
+  const exports = createExportService(kernel, messages);
+  setExportService(exports);
   router.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
@@ -38,7 +43,13 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
   await messages.documents.connect(service);
   messages.startCleanup();
   router.use(writing(kernel, messages));
-  router.use(exploration(service, messages, actions));
+  router.use(exportRoutes(exports));
+  router.use(
+    exploration(service, messages, actions, {
+      cardForTool: (sessionId, runId, toolCallId) => exports.cardForTool(sessionId, runId, toolCallId),
+      onSessionChange: (sessionId, refresh) => exports.onSessionChange(sessionId, refresh),
+    })
+  );
   router.get('/settings', (_req, res) => res.json(publicSettings()));
   router.post('/models', async (req, res) => res.json(await chatModels(chatCredentials(credentials.parse(req.body)))));
   router.post('/settings', (req, res) => res.json(changeSettings(req.body)));
@@ -93,7 +104,15 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
   router.get('/drafts', (_req, res) => res.json(conversations.list()));
   router.get('/drafts/events', (_req, res) => conversations.subscribe(res));
   router.get('/drafts/:id/events', (req, res) => {
-    stream(service, messages, req.params.id, res);
+    stream(
+      service,
+      messages,
+      req.params.id,
+      res,
+      undefined,
+      (sessionId, runId, toolCallId) => exports.cardForTool(sessionId, runId, toolCallId),
+      (sessionId, refresh) => exports.onSessionChange(sessionId, refresh)
+    );
   });
   router.post('/drafts/:id/message', async (req, res) => {
     res.json(await actions.message(req.params.id, messageAction.parse(req.body)));
@@ -110,5 +129,5 @@ export async function createApi(kernel: Kernel, messages: MessageState) {
   router.post('/approval', async (req, res) => res.json(await actions.approve(approvalRequest.parse(req.body))));
   router.use((_req, res) => res.status(404).json({ error: '接口不存在' }));
   router.use(handleError);
-  return router;
+  return { router, close: exports.close };
 }

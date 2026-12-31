@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Undo2 } from 'lucide-react';
-import type { Recovery } from '../../../shared/contracts.ts';
+import type { Recovery } from '@shared/contracts.ts';
 
 export function UndoNotice({ recovery, disabled, undo }: { recovery: Recovery; disabled: boolean; undo: () => void }) {
   const [expired, setExpired] = useState(() => recovery.expiresAt <= Date.now());

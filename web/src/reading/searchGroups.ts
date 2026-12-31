@@ -1,5 +1,5 @@
-import { webUrl } from '../../../shared/urls.ts';
-import type { Part, Source, WebImage } from '../../../shared/contracts.ts';
+import { webUrl } from '@shared/urls.ts';
+import type { Part, Source, WebImage } from '@shared/contracts.ts';
 import { messageKeys } from './messageKeys.ts';
 
 export type SearchGroup = {

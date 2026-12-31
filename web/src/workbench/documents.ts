@@ -9,9 +9,9 @@ import {
   type DocumentHandle,
   type Limits,
   type UploadPlan,
-} from '../../../shared/documents.ts';
+} from '@shared/documents.ts';
 import { ApiError, request } from '../api.ts';
-export { documentsAccept } from '../../../shared/documents.ts';
+export { documentsAccept } from '@shared/documents.ts';
 
 type Group = { root: string; files: { file: File; path: string }[]; skipped?: boolean; volumes?: boolean };
 export type InputFile = File | Group;

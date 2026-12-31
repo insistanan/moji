@@ -8,7 +8,7 @@ import { crc32 } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import yazl from 'yazl';
-import { archive, validPath, MB, type Limits, type UploadPlan } from '../../shared/documents.ts';
+import { archive, validPath, MB, type Limits, type UploadPlan } from '@shared/documents.ts';
 
 export const root = resolve('data/documents');
 export const stage = join(root, 'staging');

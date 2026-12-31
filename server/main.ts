@@ -56,7 +56,7 @@ const vite = dev
 const boundPort = await listen(server);
 app.disable('x-powered-by');
 app.use(requestBoundary(publicPort ?? boundPort));
-app.use('/api', api);
+app.use('/api', api.router);
 // 生产入口位于 server/dist；便携版的工作目录用来存放 data，而非静态资源。
 app.use(vite ? vite.middlewares : express.static(resolve(import.meta.dirname, '../../web/dist')));
 export const url = process.env.MOJI_ORIGIN || `http://127.0.0.1:${publicPort ?? boundPort}`;
@@ -67,6 +67,7 @@ async function stop() {
   server.close();
   server.closeAllConnections();
   await vite?.close();
+  api.close();
   await kernel.close({ preservePendingApprovals: true });
   messages.close();
 }

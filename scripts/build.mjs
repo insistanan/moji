@@ -16,7 +16,7 @@ await Promise.all([
   buildWeb({ root: resolve('web') }),
   bundle({
     entryPoints: ['server/main.ts', 'server/chat/reader.ts'], outdir: 'server/dist', entryNames: '[name]', outExtension: { '.js': '.mjs' },
-    bundle: true, platform: 'node', format: 'esm', target: 'node24', external,
+    tsconfig: 'tsconfig.json', bundle: true, platform: 'node', format: 'esm', target: 'node24', external,
     logLevel: 'info',
   }),
 ]);

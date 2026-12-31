@@ -1,4 +1,4 @@
-import type { Kind } from '../../../shared/contracts.ts';
+import type { Kind } from '@shared/contracts.ts';
 
 type Fields = Partial<Record<'url' | 'key' | 'name', string>>;
 

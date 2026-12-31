@@ -3,6 +3,10 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "paths": {
+      "@shared/*": ["./shared/*"],
+      "@agent/*": ["./a-base-agent/src/agent/*"]
+    },
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": true,

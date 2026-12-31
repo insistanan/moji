@@ -11,11 +11,16 @@ export const protocols = { chat: 'Chat Completions', messages: 'Messages', respo
 export type Protocol = keyof typeof protocols;
 export type Channel = { id: string; name: string; url: string; provider: Provider };
 export type ApprovalKind = 'search' | 'image';
+export type ToolKind = ApprovalKind | 'export';
 export type ToolAccess = Partial<Record<ApprovalKind, boolean>>;
-export function toolKind(name: string): ApprovalKind {
+export function toolKind(name: string): ToolKind {
   if (name === 'web_search' || name === 'web_read') return 'search';
   if (name === 'image_generate' || name === 'image_edit') return 'image';
+  if (name === 'export_html') return 'export';
   throw new Error(`未知工具：${name}`);
+}
+export function isApprovalKind(kind: ToolKind): kind is ApprovalKind {
+  return kind === 'search' || kind === 'image';
 }
 export type ChatChannel = { id: string; name: string; url: string; protocol: Protocol; models: string[] };
 export type ChatChoice = { channelId: string; model: string };
@@ -57,7 +62,8 @@ export type Part = { readings?: Reading[]; messageId?: string; createdAt?: numbe
   | { type: 'error'; text: string }
   | { type: 'assistant'; text: string; searchStep?: boolean }
   | { type: 'sources'; items: Source[]; query?: string; images?: WebImage[] }
-  | { type: 'image'; src: string; alt: string });
+  | { type: 'image'; src: string; alt: string }
+  | { type: 'export'; card: import('./export/protocol.ts').ExportCard });
 export type Approval = {
   runId: string;
   toolCallId: string;

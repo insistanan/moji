@@ -1,6 +1,6 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { GitFork, Undo2 } from 'lucide-react';
-import { toolKind, type Page, type Settings, type UserMessage } from '../../../shared/contracts.ts';
+import { toolKind, type Page, type Settings, type UserMessage } from '@shared/contracts.ts';
 import { DocumentButton } from '../workbench/DocumentReader.tsx';
 import { Mark } from '../ui/Mark.tsx';
 import { Answer } from '../reading/Answer.tsx';
@@ -13,6 +13,7 @@ import { ObjectAction, kinds } from '../reading/Clip.tsx';
 import { ObjectGrip, asMaterial } from '../workbench/References.tsx';
 import type { SearchGroup } from '../reading/searchGroups.ts';
 import { HtmlExport } from '../export/HtmlExport.tsx';
+import { ExportCard } from '../export/ExportCard.tsx';
 
 const labels: Record<string, string> = {
   read: '阅读附件',
@@ -20,6 +21,7 @@ const labels: Record<string, string> = {
   web_read: '读取网页',
   image_generate: '生成图片',
   image_edit: '编辑图片',
+  export_html: '整理网页要点',
 };
 
 export interface RewindTarget {
@@ -60,6 +62,7 @@ export function Conversation({
 }: Props) {
   const { id, parts, run: running, pending } = page;
   const imageApproval = pending && toolKind(pending.toolName) === 'image';
+  const pendingKind = pending ? toolKind(pending.toolName) : undefined;
   const content = useMemo(() => groupSearch(parts, id), [parts, id]);
   const documents = useMemo(() => new Map(parts.flatMap((p) => p.type === 'user'
     ? (p.documents ?? []).map((doc) => [doc.id, doc] as const) : [])), [parts]);
@@ -98,7 +101,19 @@ export function Conversation({
           central={central}
           session={id}
           aliases={content.aliases}
-          exportTool={<HtmlExport main={main} groups={content.groups} chat={settings?.chat} />}
+          exportTool={
+            <HtmlExport key={id}
+              main={main}
+              groups={content.groups}
+              chat={settings?.chat}
+              settings={settings}
+              sessionId={id}
+              onAiOpen={(open) => {
+                const panel = main?.closest<HTMLElement>('.studio');
+                if (panel) panel.classList.toggle('ai-open', open);
+              }}
+            />
+          }
         >
           {content.display.map(({ part, index }) =>
             part.type === 'user' ? (
@@ -153,6 +168,10 @@ export function Conversation({
                 </details>}
                 {actions(index)}
               </Fragment>
+            ) : part.type === 'export' ? (
+              <Fragment key={content.keys[index]}>
+                <ExportCard sessionId={id} card={part.card} chat={settings?.chat} settings={settings} />
+              </Fragment>
             ) : (
               <Fragment key={content.keys[index]}>
                 <ObjectAction.Provider value={objectActions(index)}>
@@ -201,7 +220,7 @@ export function Conversation({
               <p role="alert">未找到对应原图，请跳过并重新指定图片。</p>
             ))}
           <p>{pending.summary}</p>
-          <small>{imageApproval ? '开启后，本对话可自动生图和改图。' : '开启后，本对话可自动搜索和读取网页。'}</small>
+          <small>{pendingKind === 'image' ? '开启后，本对话可自动生图和改图。' : pendingKind === 'search' ? '开启后，本对话可自动搜索和读取网页。' : ''}</small>
           <button type="button" disabled={busy} onClick={() => approve(false)}>
             跳过
           </button>

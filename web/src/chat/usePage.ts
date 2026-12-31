@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Page, PageEvent, ToolAccess } from '../../../shared/contracts.ts';
+import type { Page, PageEvent, ToolAccess } from '@shared/contracts.ts';
 import { describe, request } from '../api.ts';
 import { upgradeMessageKeys } from '../reading/messageKeys.ts';
 

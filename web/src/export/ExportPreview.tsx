@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, Download, Pencil } from 'lucide-react';
-import type { ChatChoice } from '../../../shared/contracts.ts';
+import type { ChatChoice } from '@shared/contracts.ts';
 import { api, describe } from '../api.ts';
 import type { Excerpt } from './captureConversation.ts';
 import { composeDocument, downloadDocument, serializePage, setPageTitle, setSeal, titleMaterial } from './exportDocument.ts';

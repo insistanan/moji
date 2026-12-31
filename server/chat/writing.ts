@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '../../a-base-agent/src/agent/index.ts';
-import { choice } from '../../shared/requests.ts';
+import { AgentServiceError } from '@agent/index.ts';
+import { choice } from '@shared/requests.ts';
 import { blobs, resolveModel, type Kernel } from '../agent.ts';
 import { selectedChat } from '../config.ts';
 import type { MessageState } from './messageState.ts';

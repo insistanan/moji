@@ -14,7 +14,7 @@ import {
   X,
   CornerUpLeft,
 } from 'lucide-react';
-import type { ChatChoice, Conversation } from '../../../shared/contracts.ts';
+import type { ChatChoice, Conversation } from '@shared/contracts.ts';
 import { request, describe } from '../api.ts';
 
 export type Branch = { session: string; parent: string; node: string; boundary: string };
@@ -41,6 +41,48 @@ export type Pane = Box & {
   locate?: string;
 };
 export type Index = { questions: string[]; current: number; jump: (i: number) => void };
+export function arrange(panes: Pane[], key: string, patch: Partial<Pane>, blank?: Pane): Pane[] {
+  const pane = panes.find((p) => p.key === key);
+  if (!pane) return panes;
+  const dest = patch.place;
+  if (!dest || dest === pane.place) return panes.map((p) => (p === pane ? { ...p, ...patch } : p));
+  const center = panes.find((p) => p.place === 'center')!;
+  const alternate = panes.filter((p) => p !== center && (p.id || p.origin)).sort((a, b) => b.order - a.order)[0];
+  if (pane === center && !alternate) {
+    const home = panes.find((p) => p !== pane && !p.id && !p.origin);
+    const next = home ?? blank;
+    if (!next) return panes;
+    return [
+      ...panes.filter((p) => p !== home).map((p) => (p === pane ? { ...p, ...patch } : p)),
+      { ...next, place: 'center' },
+    ];
+  }
+  const promoted = dest === 'center' ? pane : pane === center ? alternate : undefined;
+  const swap = (p: Pane, slot: Pane): Pane => ({
+    ...p,
+    place: slot.place,
+    width: slot.width,
+    height: slot.height,
+    x: slot.x,
+    y: slot.y,
+    order: Date.now(),
+  });
+  const mobile = matchMedia('(max-width: 900px)').matches;
+  return panes.map((p) => {
+    if (p === pane) return { ...p, ...patch, parked: dest === 'rest', order: Date.now() };
+    if (dest === 'center' && p === center && !p.id && !p.origin) return { ...p, place: 'rest' };
+    if (p === promoted) return { ...swap(p, center), parked: false };
+    if (dest === 'center' && p === center)
+      return pane.place === 'rest' || mobile
+        ? { ...p, place: 'rest', parked: pane.place !== 'rest' }
+        : swap(p, pane);
+    if (mobile && dest === 'center' && p.place !== 'rest') return { ...p, place: 'rest', parked: true };
+    if (mobile && (dest === 'left' || dest === 'right') && p.place === dest)
+      return { ...p, place: 'rest', parked: true };
+    return p;
+  });
+}
+
 export function box(place: Place, n = 0): Box {
   return {
     key: crypto.randomUUID(),

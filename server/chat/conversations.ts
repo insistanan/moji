@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import type { Conversation, HistoryEvent } from '../../shared/contracts.ts';
+import type { Conversation, HistoryEvent } from '@shared/contracts.ts';
 import type { Service } from '../agent.ts';
 import { openEvents } from '../http/events.ts';
 

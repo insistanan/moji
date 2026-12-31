@@ -1,14 +1,19 @@
 import type { Response } from 'express';
-import type { SessionState } from '../../a-base-agent/src/agent/index.ts';
-import type { Page, PageEvent } from '../../shared/contracts.ts';
+import type { SessionState } from '@agent/index.ts';
+import type { Page, PageEvent } from '@shared/contracts.ts';
 import type { Service } from '../agent.ts';
 import { openEvents } from '../http/events.ts';
 import type { MessageState } from './messageState.ts';
 import { parts } from './parts.ts';
 
-function page(s: SessionState, access: Page['access'], documents: MessageState['documents']): Page {
+function page(
+  s: SessionState,
+  access: Page['access'],
+  documents: MessageState['documents'],
+  exportCard?: (sessionId: string, runId: string, toolCallId: string) => import('@shared/export/protocol.ts').ExportCard | undefined
+): Page {
   const p = s.pendingApproval;
-  const { result, images } = parts(s.activeBranch, documents.handle);
+  const { result, images } = parts(s.activeBranch, documents.handle, exportCard, s.session.id);
   return {
     id: s.session.id,
     access,
@@ -17,7 +22,7 @@ function page(s: SessionState, access: Page['access'], documents: MessageState['
     run: s.activeRunId,
     text: s.streamingDraft?.text ?? '',
     tool: s.streamingDraft?.activeTools.find((t) => t.status === 'running')?.name,
-    pending: p?.toolName === 'read' ? null : p && {
+    pending: p?.toolName === 'read' || p?.toolName === 'export_html' ? null : p && {
       runId: p.runId,
       toolCallId: p.toolCallId,
       toolName: p.toolName,
@@ -33,7 +38,9 @@ export function stream(
   messages: MessageState,
   id: string,
   res: Response,
-  write = openEvents<PageEvent>(res)
+  write = openEvents<PageEvent>(res),
+  exportCard?: (sessionId: string, runId: string, toolCallId: string) => import('@shared/export/protocol.ts').ExportCard | undefined,
+  onSubscribe?: (id: string, refresh: () => void) => () => void
 ) {
   let stopped = false;
   const closed = () => stopped || res.destroyed;
@@ -50,7 +57,7 @@ export function stream(
         const before = version;
         const state = await service.getSessionState(id);
         if (dirty || closed()) continue;
-        const snapshot = page(state, messages.access(id), messages.documents);
+        const snapshot = page(state, messages.access(id), messages.documents, exportCard);
         snapshot.recovery = messages.recovery(id, state.session.activeLeafId);
         const lastId = state.activeBranch.at(-1)?.runId;
         if (!snapshot.run && lastId) {
@@ -95,11 +102,15 @@ export function stream(
   const stopAccess = messages.onAccessChange((session) => {
     if (session === id && !closed()) void refresh();
   });
+  const stopExport = onSubscribe?.(id, () => {
+    if (!closed()) void refresh();
+  });
   function stop() {
     stopped = true;
     res.off('close', stop);
     unsubscribe();
     stopAccess();
+    stopExport?.();
   }
   res.once('close', stop);
   void refresh();

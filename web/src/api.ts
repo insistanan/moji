@@ -1,5 +1,16 @@
-import type { ApprovalKind, ChatChoice, SendResult, Settings, ToolAccess } from '../../shared/contracts.ts';
-import type { ApprovalRequest, Credentials, MessageAction, SendRequest, SettingsEdit } from '../../shared/requests.ts';
+import type { ApprovalKind, ChatChoice, SendResult, Settings, ToolAccess } from '@shared/contracts.ts';
+import type { ApprovalRequest, Credentials, MessageAction, SendRequest, SettingsEdit } from '@shared/requests.ts';
+import type {
+  CompiledRequest,
+  ConfirmRequest,
+  ExportRecord,
+  ExportSummary,
+  PatchRequest,
+  PrepareRequest,
+  ReproposeRequest,
+  RestoreRequest,
+  ReviseRequest,
+} from '@shared/export/protocol.ts';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -47,4 +58,22 @@ export const api = {
   message: (id: string, input: MessageAction) => request<{ id: string }>(`${draft(id)}/message`, input),
   history: () => new EventSource('/api/drafts/events'),
   page: (id: string) => new EventSource(`/api/${draft(id)}/events`),
+  exportPrepare: (input: PrepareRequest, signal?: AbortSignal) => request<ExportSummary>('exports/prepare', input, signal),
+  exportRecord: (id: string) => request<{ record: ExportRecord }>(`exports/${encodeURIComponent(id)}`),
+  exportSession: (session: string) => request<ExportSummary[]>(`exports/session/${encodeURIComponent(session)}`),
+  exportConfirm: (id: string, input: ConfirmRequest, signal?: AbortSignal) =>
+    request<{ record: ExportSummary; duplicate: boolean }>(`exports/${encodeURIComponent(id)}/confirm`, input, signal),
+  exportRevise: (id: string, input: ReviseRequest) => request<ExportSummary>(`exports/${encodeURIComponent(id)}/revise`, input),
+  exportPatch: (id: string, input: PatchRequest) => request<ExportSummary>(`exports/${encodeURIComponent(id)}/patch`, input),
+  exportRepropose: (id: string, input: ReproposeRequest, signal?: AbortSignal) =>
+    request<ExportSummary>(`exports/${encodeURIComponent(id)}/repropose`, input, signal),
+  exportCancel: (id: string) => request<ExportSummary>(`exports/${encodeURIComponent(id)}/cancel`, {}),
+  exportRestore: (id: string, input: RestoreRequest) => request<ExportSummary>(`exports/${encodeURIComponent(id)}/restore`, input),
+  exportCompiled: (id: string, input: CompiledRequest) => request<ExportSummary>(`exports/${encodeURIComponent(id)}/compiled`, input),
+  exportClientError: (id: string, input: { version: number; message: string }) =>
+    request<ExportSummary>(`exports/${encodeURIComponent(id)}/client-error`, input),
+  exportRemove: (id: string) => request<{ ok: true }>(`exports/${encodeURIComponent(id)}/remove`, {}),
+  exportEvents: (session: string) => new EventSource(`/api/exports/events/${encodeURIComponent(session)}`),
+  exportAsset: (id: string, version: number, asset: string) =>
+    `/api/exports/${encodeURIComponent(id)}/assets/${version}/${encodeURIComponent(asset)}`,
 };
