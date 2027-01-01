@@ -103,6 +103,9 @@
       if (tone) el.setAttribute('data-bound-tone', tone);
       else el.removeAttribute('data-bound-tone');
     });
+    syncControls();
+  }
+  function syncControls() {
     var controls = root.querySelectorAll('[data-interaction]');
     for (var i = 0; i < controls.length; i++) {
       var control = controls[i];
@@ -130,49 +133,52 @@
     applyBindings();
   }
 
-  root.addEventListener('click', function (event) {
-    var target = event.target;
-    var button = target && target.closest ? target.closest('button[data-interaction]') : null;
-    if (!button || !root.contains(button)) return;
-    var id = button.getAttribute('data-interaction');
-    var interaction = interactions[id];
-    if (!interaction) return;
-    var raw = button.getAttribute('data-value');
-    if (interaction.kind === 'toggle') setValue(id, raw === 'true');
-    else if (interaction.kind === 'choice') setValue(id, raw);
-  });
-  function readRange(event) {
-    var input = event.target;
-    if (!input || input.tagName !== 'INPUT' || input.type !== 'range') return;
-    var id = input.getAttribute('data-interaction');
-    var interaction = interactions[id];
-    if (!interaction || interaction.kind !== 'range') return;
-    var value = Number(input.value);
-    if (Number.isFinite(value)) setValue(id, value);
-  }
-  root.addEventListener('input', readRange);
-  root.addEventListener('change', readRange);
+  function bindControls() {
+    root.addEventListener('click', function (event) {
+      var target = event.target;
+      var button = target && target.closest ? target.closest('button[data-interaction]') : null;
+      if (!button || !root.contains(button)) return;
+      var id = button.getAttribute('data-interaction');
+      var interaction = interactions[id];
+      if (!interaction) return;
+      var raw = button.getAttribute('data-value');
+      if (interaction.kind === 'toggle') setValue(id, raw === 'true');
+      else if (interaction.kind === 'choice') setValue(id, raw);
+    });
+    function readRange(event) {
+      var input = event.target;
+      if (!input || input.tagName !== 'INPUT' || input.type !== 'range') return;
+      var id = input.getAttribute('data-interaction');
+      var interaction = interactions[id];
+      if (!interaction || interaction.kind !== 'range') return;
+      var value = Number(input.value);
+      if (Number.isFinite(value)) setValue(id, value);
+    }
+    root.addEventListener('input', readRange);
+    root.addEventListener('change', readRange);
 
-  // 悬停（带键盘聚焦等价）；触屏上不依赖悬停，默认状态即可读
-  Object.keys(interactions).forEach(function (id) {
-    var interaction = interactions[id];
-    if (interaction.kind !== 'hover') return;
-    var target = targetOf(interaction.target);
-    if (!target) return;
-    if (!target.hasAttribute('tabindex')) target.tabIndex = 0;
-    function enter() {
-      state[id] = true;
-      applyBindings();
-    }
-    function leave() {
-      state[id] = false;
-      applyBindings();
-    }
-    target.addEventListener('pointerenter', enter);
-    target.addEventListener('pointerleave', leave);
-    target.addEventListener('focusin', enter);
-    target.addEventListener('focusout', leave);
-  });
+    // 悬停（带键盘聚焦等价）；触屏上不依赖悬停，默认状态即可读
+    Object.keys(interactions).forEach(function (id) {
+      var interaction = interactions[id];
+      if (interaction.kind !== 'hover') return;
+      var target = targetOf(interaction.target);
+      if (!target) return;
+      if (!target.hasAttribute('tabindex')) target.tabIndex = 0;
+      function enter() {
+        state[id] = true;
+        applyBindings();
+      }
+      function leave() {
+        state[id] = false;
+        applyBindings();
+      }
+      target.addEventListener('pointerenter', enter);
+      target.addEventListener('pointerleave', leave);
+      target.addEventListener('focusin', enter);
+      target.addEventListener('focusout', leave);
+    });
+  }
+  bindControls();
 
   // 滚动步进：sticky 编排随滚动激活步骤，滚动交互按进度切换离散状态；反向滚动可恢复
   var stickyNodes = root.querySelectorAll('.st-sticky');
@@ -228,28 +234,31 @@
     if (visible) requestUpdate();
   });
 
-  // 场景进入动画：仅标记进入视口的场景；初始状态由 CSS 负责，已位于视口的立即显示
-  var revealNodes = root.querySelectorAll('[data-scene][data-enter]');
-  if ('IntersectionObserver' in window && revealNodes.length) {
-    var observer = new IntersectionObserver(
-      function (entries) {
-        entries.forEach(function (entry) {
-          if (!entry.isIntersecting) return;
-          entry.target.classList.add('st-in');
-          observer.unobserve(entry.target);
-        });
-      },
-      { rootMargin: '0px 0px -6% 0px', threshold: 0 }
-    );
-    for (var r = 0; r < revealNodes.length; r++) {
-      var el = revealNodes[r];
-      var box = el.getBoundingClientRect();
-      if (box.top < (window.innerHeight || 0) * 0.94) el.classList.add('st-in');
-      else observer.observe(el);
+  function revealScenes() {
+    // 场景进入动画：仅标记进入视口的场景；初始状态由 CSS 负责，已位于视口的立即显示
+    var revealNodes = root.querySelectorAll('[data-scene][data-enter]');
+    if ('IntersectionObserver' in window && revealNodes.length) {
+      var observer = new IntersectionObserver(
+        function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            entry.target.classList.add('st-in');
+            observer.unobserve(entry.target);
+          });
+        },
+        { rootMargin: '0px 0px -6% 0px', threshold: 0 }
+      );
+      for (var r = 0; r < revealNodes.length; r++) {
+        var el = revealNodes[r];
+        var box = el.getBoundingClientRect();
+        if (box.top < (window.innerHeight || 0) * 0.94) el.classList.add('st-in');
+        else observer.observe(el);
+      }
+    } else {
+      for (var r2 = 0; r2 < revealNodes.length; r2++) revealNodes[r2].classList.add('st-in');
     }
-  } else {
-    for (var r2 = 0; r2 < revealNodes.length; r2++) revealNodes[r2].classList.add('st-in');
   }
+  revealScenes();
 
   // 少动效：系统偏好或作品设置时关闭场景动画，保留状态切换
   function applyMotion() {
@@ -326,24 +335,27 @@
       viewport: { width: window.innerWidth, height: window.innerHeight },
     };
   }
-  window.addEventListener('message', function (event) {
-    if (window.parent === window || event.source !== window.parent) return;
-    var data = event.data;
-    if (!data || typeof data !== 'object' || typeof data.nonce !== 'string' || data.nonce.length > 64) return;
-    if (data.type === 'st-motion') {
-      if (motionPref.matches) root.setAttribute('data-motion', 'subtle');
-      else root.setAttribute('data-motion', data.motion === 'subtle' ? 'subtle' : 'full');
-    } else if (data.type === 'st-scroll') {
-      var sceneId = typeof data.scene === 'string' && /^[a-z][a-z0-9-]{1,31}$/.test(data.scene) ? data.scene : '';
-      var scene = sceneId ? root.querySelector('[data-scene="' + sceneId + '"]') : null;
-      if (scene) scene.scrollIntoView({ block: 'start' });
-    } else if (data.type === 'st-measure') {
-      var result = measure();
-      result.type = 'st-layout';
-      result.nonce = data.nonce;
-      window.parent.postMessage(result, '*');
-    }
-  });
+  function bindPreview() {
+    window.addEventListener('message', function (event) {
+      if (window.parent === window || event.source !== window.parent) return;
+      var data = event.data;
+      if (!data || typeof data !== 'object' || typeof data.nonce !== 'string' || data.nonce.length > 64) return;
+      if (data.type === 'st-motion') {
+        if (motionPref.matches) root.setAttribute('data-motion', 'subtle');
+        else root.setAttribute('data-motion', data.motion === 'subtle' ? 'subtle' : 'full');
+      } else if (data.type === 'st-scroll') {
+        var sceneId = typeof data.scene === 'string' && /^[a-z][a-z0-9-]{1,31}$/.test(data.scene) ? data.scene : '';
+        var scene = sceneId ? root.querySelector('[data-scene="' + sceneId + '"]') : null;
+        if (scene) scene.scrollIntoView({ block: 'start' });
+      } else if (data.type === 'st-measure') {
+        var result = measure();
+        result.type = 'st-layout';
+        result.nonce = data.nonce;
+        window.parent.postMessage(result, '*');
+      }
+    });
+  }
+  bindPreview();
 
   var closedForPrint = [];
   window.addEventListener('beforeprint', function () {
@@ -383,7 +395,10 @@
             cell.classList.toggle('is-dim', dim);
           }
           for (var b = 0; b < buttons.length; b++) {
-            buttons[b].setAttribute('aria-pressed', buttons[b].getAttribute('data-st-column') === column ? 'true' : 'false');
+            buttons[b].setAttribute(
+              'aria-pressed',
+              buttons[b].getAttribute('data-st-column') === column ? 'true' : 'false'
+            );
           }
           if (status) status.textContent = column === '' ? '显示全部维度' : '正在突出：' + column;
         }
@@ -401,7 +416,7 @@
 
   // 拓扑、路径与关联步骤由编译器按原图计算。运行时只维护当前实例的选择。
   function setupGraph(graph) {
-    const nodes = new Map(Array.from(graph.querySelectorAll('.st-visual-node'), el => [el.dataset.stNode, el]));
+    const nodes = new Map(Array.from(graph.querySelectorAll('.st-visual-node'), (el) => [el.dataset.stNode, el]));
     const edges = Array.from(graph.querySelectorAll('.st-visual-edge'));
     const steps = Array.from(graph.querySelectorAll('[data-st-step]'));
     const detail = graph.querySelector('.st-visual-detail');
@@ -411,7 +426,7 @@
     const prev = graph.querySelector('[data-st-action="prev-step"]');
     const next = graph.querySelector('[data-st-action="next-step"]');
     const status = graph.querySelector('.st-visual-step-nav small');
-    const label = id => nodes.get(id).dataset.stLabel;
+    const label = (id) => nodes.get(id).dataset.stLabel;
     let selection = null;
     let stepIndex = -1;
 
@@ -428,7 +443,8 @@
 
     function focusText(id) {
       const node = nodes.get(id).dataset;
-      const up = [], down = [];
+      const up = [],
+        down = [];
       for (const { dataset: edge } of edges) {
         const suffix = edge.stLabel ? `（${edge.stLabel}）` : '';
         if (edge.stTo === id) up.push(label(edge.stFrom) + suffix);
@@ -508,7 +524,7 @@
     }
     for (const [id, node] of nodes) {
       node.addEventListener('click', () => pick(id));
-      node.addEventListener('keydown', event => {
+      node.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
         pick(id);
@@ -519,7 +535,7 @@
     next?.addEventListener('click', () => select({ kind: 'step', index: stepIndex + 1 }));
     pathButton?.addEventListener('click', () => select(selection?.kind === 'path' ? null : { kind: 'path' }));
     graph.querySelector('[data-st-action="reset"]').addEventListener('click', () => select(null));
-    graph.addEventListener('keydown', event => {
+    graph.addEventListener('keydown', (event) => {
       if (!selection || event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       select(null);

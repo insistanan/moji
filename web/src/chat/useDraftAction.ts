@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { describe } from '../api.ts';
+import { describe } from '../api/index.ts';
 
 // 切换对话不取消进行中的操作，结果只影响发起操作的草稿。
 export function useDraftAction(key: string, switching: boolean) {

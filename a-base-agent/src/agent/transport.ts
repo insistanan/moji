@@ -7,6 +7,6 @@ export {
   PROTOCOL_FAMILIES,
   SESSION_APPROVAL_MODES,
   THINKING_LEVEL_OPTIONS,
-} from './protocol/types.ts';
+} from '#agent/protocol/types.ts';
 export { isValidBlobId } from './storage/media-codec.ts';
 export { readSessionJsonlTraces } from './storage/trace-store.ts';

@@ -1,7 +1,7 @@
 import { diffLines } from 'diff';
 import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
-import type { ChatChoice } from '@shared/contracts.ts';
-import { request, describe } from '../api.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import { request, describe } from '../api/index.ts';
 import { type Open } from './Desktop.tsx';
 import { MaterialTools, mime, receive, RichText } from './References.tsx';
 import { type Paper, type Saved, type Panel, combine } from './paper.ts';
@@ -128,23 +128,21 @@ export function PaperEditor({
       setPending(false);
     }
   }
+  function receiveMaterial(e: React.DragEvent<HTMLDivElement>) {
+    if (!e.dataTransfer.types.includes(mime)) return;
+    const value = receive(e);
+    if (saving || pending || proposal) return report('请先完成当前编辑。');
+    if ((draft.id && draft.id === (value as Paper).id) || (draft.title === value.title && draft.body === value.body))
+      return report('不能把内容追加到自身。');
+    change(combine(draft, value));
+  }
   return (
     <div
       className="paper-editor"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes(mime)) e.preventDefault();
       }}
-      onDrop={(e) => {
-        if (!e.dataTransfer.types.includes(mime)) return;
-        const value = receive(e);
-        if (saving || pending || proposal) return report('请先完成当前编辑。');
-        if (
-          (draft.id && draft.id === (value as Paper).id) ||
-          (draft.title === value.title && draft.body === value.body)
-        )
-          return report('不能把内容追加到自身。');
-        change(combine(draft, value));
-      }}
+      onDrop={receiveMaterial}
     >
       <fieldset disabled={pending || saving || !!proposal}>
         <div className="paper-commands">
@@ -225,7 +223,11 @@ export function PaperEditor({
           <small>修改预览 · 尚未替换</small>
           <h2>{proposal.title}</h2>
           <Changes before={draft.body} after={proposal.body} />
-          <RichText identity={'revision-preview-' + panel.key} value={proposal.body} preference={proposal.view ?? draft.view} />
+          <RichText
+            identity={'revision-preview-' + panel.key}
+            value={proposal.body}
+            preference={proposal.view ?? draft.view}
+          />
           <div className="paper-commands">
             <button onClick={() => setProposal(undefined)}>保留原文</button>
             <button

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ToolContext } from '@agent/index.ts';
+import type { ToolContext } from '@agent/tools/index.ts';
 import type {
   ExportRecord,
   ExportHtmlInput,
@@ -9,7 +9,8 @@ import type {
   PrepareRequest,
   ReproposeRequest,
 } from '@shared/export/protocol.ts';
-import { visualClueLabels } from '@shared/export/visuals.ts';
+import { imageSrc } from '@shared/media/images.ts';
+import { visualClueLabels } from '@shared/visual/visuals.ts';
 import type { Kernel } from '../../agent.ts';
 import { selectedChat } from '../../config.ts';
 import { createCatalog, pickSources } from './catalog.ts';
@@ -110,7 +111,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         ...(item.text ? { preview: item.text.slice(0, 1500) } : {}),
         ...(item.visuals?.length ? { visuals: item.visuals } : {}),
         ...(item.resource ? { resource: item.resource } : {}),
-        ...(item.imageId ? { imageSrc: `/api/images/${item.imageId}` } : {}),
+        ...(item.imageId ? { imageSrc: imageSrc(item.imageId) } : {}),
         selectable: item.selectable,
         fingerprint: item.fingerprint,
       })),
@@ -135,7 +136,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
     ctx.signal.throwIfAborted();
     const state = await kernel.service.getSessionState(ctx.sessionId);
     ctx.signal.throwIfAborted();
-    if (input.action === 'inspect') {
+    function inspectSources(input: Extract<ExportHtmlInput, { action: 'inspect' }>) {
       const set = buildSourceSet(ctx.sessionId, state, { kind: 'conversation' });
       const items = input.refs?.length ? pickSources(set, input.refs).items : set.items;
       const cursor = Math.max(0, Number.parseInt(input.cursor ?? '0', 10) || 0);
@@ -159,7 +160,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         })),
       };
     }
-    if (input.action === 'propose') {
+    function propose(input: Extract<ExportHtmlInput, { action: 'propose' }>) {
       const existing = store.cardForTool(ctx.sessionId, ctx.runId, ctx.toolCallId);
       if (existing) return { exportId: existing.id, version: existing.proposalVersion, state: existing.state };
       const scope = { kind: 'conversation' } as const;
@@ -197,6 +198,8 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         note: '已展示要点卡片，等待用户确认；模型本轮结束，不等待点击。',
       };
     }
+    if (input.action === 'inspect') return inspectSources(input);
+    if (input.action === 'propose') return propose(input);
     const record = owned(input.exportId);
     if (record.sessionId !== ctx.sessionId || record.origin !== 'tool')
       fail('EXPORT_NOT_FOUND', '未找到这次导出。', 404);
@@ -216,7 +219,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         question: input.question ?? old.question,
         direction: input.direction ?? old.direction,
         points: input.points?.map((point, i) => ({ ...point, id: 'p' + (i + 1) })) ?? old.points,
-        ...(input.mode ?? old.mode ? { mode: input.mode ?? old.mode } : {}),
+        ...((input.mode ?? old.mode) ? { mode: input.mode ?? old.mode } : {}),
         cautions: input.cautions ?? old.cautions,
       },
       set

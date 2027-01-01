@@ -114,7 +114,7 @@ function type(path: string) {
   if (['tar', '7z', 'xz'].includes(ext)) return ext;
   return '';
 }
-async function extract(file: string, logical: string, budget: Budget, internal = false) {
+async function archiveFormat(file: string, logical: string) {
   let format = type(logical);
   if (/\.rar$/i.test(logical)) {
     const header = Buffer.alloc(8);
@@ -129,103 +129,135 @@ async function extract(file: string, logical: string, budget: Budget, internal =
     format = header[6] === 1 ? 'rar5' : 'rar';
   }
   if (!format) throw new Error('无法识别归档格式。');
-  const single = ['gzip', 'bzip2', 'xz'].includes(format);
-  const records: { path: string; size?: number; crc?: string }[] = [];
-  if (single) {
-    records.push({ path: logical.replace(/\.(tgz|tbz2?|txz)$/i, '.tar').replace(/\.(gz|bz2|xz)$/i, '') });
-  } else {
-    const chunks: Buffer[] = [];
-    let length = 0;
-    for await (const data of decode(file, format, true, budget)) {
-      if ((length += data.length) > 16 * MB) throw new Error('归档目录过大。');
-      chunks.push(data);
-    }
-    const listing = new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)).replaceAll('\r\n', '\n');
-    const paths = new Set<string>();
-    let declared = 0;
-    for (const block of listing.split(/\n\n+/)) {
-      if (!block.trim()) continue;
-      const fields = new Map<string, string>();
-      for (const line of block.split('\n')) {
-        if (!line) continue;
-        const at = line.indexOf(' = ');
-        if (/^Enter password[^=]*:/.test(line)) continue;
-        if (at < 1 || fields.has(line.slice(0, at))) throw new Error('压缩目录含有不明确的条目。');
-        fields.set(line.slice(0, at), line.slice(at + 3));
-      }
-      const path = (fields.get('Path') ?? '')
-        .replaceAll('\\', '/')
-        .replace(/\/$/, '')
-        .replace(/^(?:\.\/)+/, '')
-        .normalize('NFC');
-      const attr = fields.get('Attributes') ?? '';
-      const mode = fields.get('Mode') ?? '';
-      const folder = fields.get('Folder') === '+' || attr.startsWith('D') || mode.startsWith('d');
-      if (folder && path === '.') continue;
-      if (
-        !validPath(path) ||
-        paths.has(path.toLowerCase()) ||
-        /(?:^|\s)[lbcps][rwx-]{9}/.test(attr + ' ' + mode) ||
-        ['Symbolic Link', 'Hard Link', 'Alternate Stream', 'Reparse Point', 'Link'].some(
-          (k) => fields.get(k) && fields.get(k) !== '-'
-        )
-      )
-        throw new Error('压缩包存在无效路径、重名、链接或特殊条目。');
-      paths.add(path.toLowerCase());
-      if (paths.size > budget.limits.files * 3) throw new Error('归档条目过多。');
-      if (folder) continue;
-      const size = Number(fields.get('Size'));
-      if (!Number.isSafeInteger(size) || size < 0 || size > budget.limits.file || (declared += size) > budget.left)
-        throw new Error('归档条目过大或累计展开量超过限制。');
-      if (fields.get('Anti') === '+' || fields.get('Is Alt Stream') === '+') throw new Error('不支持特殊归档条目。');
-      if (fields.get('Encrypted') === '+' && !budget.password) throw new Error('压缩包需要正确的密码。');
-      records.push({ path, size, crc: fields.get('CRC') });
-    }
+  return format;
+}
+
+type ArchiveRecord = { path: string; size?: number; crc?: string };
+function directoryFields(block: string) {
+  const fields = new Map<string, string>();
+  for (const line of block.split('\n')) {
+    if (!line) continue;
+    const at = line.indexOf(' = ');
+    if (/^Enter password[^=]*:/.test(line)) continue;
+    if (at < 1 || fields.has(line.slice(0, at))) throw new Error('压缩目录含有不明确的条目。');
+    fields.set(line.slice(0, at), line.slice(at + 3));
   }
+  return fields;
+}
+
+function directoryEntry(fields: Map<string, string>, paths: Set<string>, budget: Budget) {
+  const path = (fields.get('Path') ?? '')
+    .replaceAll('\\', '/')
+    .replace(/\/$/, '')
+    .replace(/^(?:\.\/)+/, '')
+    .normalize('NFC');
+  const attr = fields.get('Attributes') ?? '';
+  const mode = fields.get('Mode') ?? '';
+  const folder = fields.get('Folder') === '+' || attr.startsWith('D') || mode.startsWith('d');
+  if (folder && path === '.') return;
+  if (
+    !validPath(path) ||
+    paths.has(path.toLowerCase()) ||
+    /(?:^|\s)[lbcps][rwx-]{9}/.test(attr + ' ' + mode) ||
+    ['Symbolic Link', 'Hard Link', 'Alternate Stream', 'Reparse Point', 'Link'].some(
+      (k) => fields.get(k) && fields.get(k) !== '-'
+    )
+  )
+    throw new Error('压缩包存在无效路径、重名、链接或特殊条目。');
+  paths.add(path.toLowerCase());
+  if (paths.size > budget.limits.files * 3) throw new Error('归档条目过多。');
+  if (folder) return;
+  return path;
+}
+
+function parseDirectory(listing: string, budget: Budget) {
+  const records: ArchiveRecord[] = [];
+  const paths = new Set<string>();
+  let declared = 0;
+  for (const block of listing.split(/\n\n+/)) {
+    if (!block.trim()) continue;
+    const fields = directoryFields(block);
+    const path = directoryEntry(fields, paths, budget);
+    if (path === undefined) continue;
+    const size = Number(fields.get('Size'));
+    if (!Number.isSafeInteger(size) || size < 0 || size > budget.limits.file || (declared += size) > budget.left)
+      throw new Error('归档条目过大或累计展开量超过限制。');
+    if (fields.get('Anti') === '+' || fields.get('Is Alt Stream') === '+') throw new Error('不支持特殊归档条目。');
+    if (fields.get('Encrypted') === '+' && !budget.password) throw new Error('压缩包需要正确的密码。');
+    records.push({ path, size, crc: fields.get('CRC') });
+  }
+  return records;
+}
+
+async function archiveRecords(
+  file: string,
+  logical: string,
+  format: string,
+  single: boolean,
+  budget: Budget
+): Promise<ArchiveRecord[]> {
+  if (single) {
+    return [{ path: logical.replace(/\.(tgz|tbz2?|txz)$/i, '.tar').replace(/\.(gz|bz2|xz)$/i, '') }];
+  }
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const data of decode(file, format, true, budget)) {
+    if ((length += data.length) > 16 * MB) throw new Error('归档目录过大。');
+    chunks.push(data);
+  }
+  const listing = new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)).replaceAll('\r\n', '\n');
+  return parseDirectory(listing, budget);
+}
+
+async function extract(file: string, logical: string, budget: Budget, internal = false) {
+  const format = await archiveFormat(file, logical);
+  const single = ['gzip', 'bzip2', 'xz'].includes(format);
+  const records = await archiveRecords(file, logical, format, single, budget);
   if (!internal) budget.count += records.length;
   if (budget.count > budget.limits.files || records.length > (internal ? 20000 : budget.limits.files))
     throw new Error('压缩包文件数量超过限制。');
   const stream = decode(file, format, false, budget);
   const members: Member[] = [];
   let pending: Buffer = Buffer.alloc(0);
-  try {
-    for (const record of records) {
-      const tmp = join(stage, randomUUID());
-      const out = await open(tmp, 'wx', 0o600);
-      const sum = createHash('sha256');
-      let size = 0,
-        crc = 0;
-      try {
-        while (record.size === undefined || size < record.size) {
-          if (!pending.length) {
-            const next = await stream.next();
-            if (next.done) break;
-            pending = next.value;
-          }
-          const data = pending.subarray(0, record.size === undefined ? pending.length : record.size - size);
-          size += data.length;
-          budget.left -= data.length;
-          if (
-            budget.left < 0 ||
-            size > (single && /\.tar$/i.test(record.path) ? budget.limits.expanded : budget.limits.file)
-          )
-            throw new Error('压缩包实际展开量超过限制。');
-          sum.update(data);
-          crc = crc32(data, crc);
-          await out.writeFile(data);
-          pending = pending.subarray(data.length);
+  async function extractMember(record: ArchiveRecord): Promise<Member> {
+    const tmp = join(stage, randomUUID());
+    const out = await open(tmp, 'wx', 0o600);
+    const sum = createHash('sha256');
+    let size = 0,
+      crc = 0;
+    try {
+      while (record.size === undefined || size < record.size) {
+        if (!pending.length) {
+          const next = await stream.next();
+          if (next.done) break;
+          pending = next.value;
         }
+        const data = pending.subarray(0, record.size === undefined ? pending.length : record.size - size);
+        size += data.length;
+        budget.left -= data.length;
         if (
-          (record.size !== undefined && size !== record.size) ||
-          (record.crc && /^[\da-f]{8}$/i.test(record.crc) && crc !== parseInt(record.crc, 16))
+          budget.left < 0 ||
+          size > (single && /\.tar$/i.test(record.path) ? budget.limits.expanded : budget.limits.file)
         )
-          throw new Error('压缩包条目长度或校验值不符。');
-        members.push({ path: record.path, size, hash: await install(tmp, sum.digest('hex')) });
-      } finally {
-        await out.close();
-        await unlink(tmp);
+          throw new Error('压缩包实际展开量超过限制。');
+        sum.update(data);
+        crc = crc32(data, crc);
+        await out.writeFile(data);
+        pending = pending.subarray(data.length);
       }
+      if (
+        (record.size !== undefined && size !== record.size) ||
+        (record.crc && /^[\da-f]{8}$/i.test(record.crc) && crc !== parseInt(record.crc, 16))
+      )
+        throw new Error('压缩包条目长度或校验值不符。');
+      return { path: record.path, size, hash: await install(tmp, sum.digest('hex')) };
+    } finally {
+      await out.close();
+      await unlink(tmp);
     }
+  }
+  try {
+    for (const record of records) members.push(await extractMember(record));
     if (pending.length || !(await stream.next()).done) throw new Error('归档包含未声明的数据。');
   } finally {
     await stream.return(undefined);

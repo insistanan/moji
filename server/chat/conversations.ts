@@ -1,28 +1,10 @@
 import type { Response } from 'express';
-import type { Conversation, HistoryEvent } from '@shared/contracts.ts';
+import type { Conversation } from '@shared/chat/messages.ts';
+import type { HistoryEvent } from '@shared/chat/events.ts';
 import type { Service } from '../agent.ts';
 import { openEvents } from '../http/events.ts';
 
-// 启动时只回放运行边界，不读取消息正文；后续按会话推送状态变化。
-export async function createConversations(service: Service) {
-  const entries = new Map<string, Conversation>();
-  const clients = new Set<(event: HistoryEvent) => void>();
-  const leaves = new Map<string, string | null>();
-  function add({
-    id,
-    title,
-    createdAt,
-    activeLeafId,
-  }: {
-    id: string;
-    title: string | null;
-    createdAt: number;
-    activeLeafId: string | null;
-  }) {
-    leaves.set(id, activeLeafId);
-    entries.set(id, { id, title, sentAt: createdAt, status: 'idle', forked: id.startsWith('fork-') });
-  }
-  for (const session of await service.listSessions()) add(session);
+async function restoreRuns(service: Service, entries: Map<string, Conversation>) {
   let after = 0;
   for (;;) {
     const page = await service.queryEvents({ after, types: ['run_started', 'run_finished'] });
@@ -46,6 +28,29 @@ export async function createConversations(service: Service) {
     else if (state.run.status === 'running' || state.run.status === 'queued') item.status = 'running';
     else delete item.runId;
   }
+}
+
+// 启动时只回放运行边界，不读取消息正文；后续按会话推送状态变化。
+export async function createConversations(service: Service) {
+  const entries = new Map<string, Conversation>();
+  const clients = new Set<(event: HistoryEvent) => void>();
+  const leaves = new Map<string, string | null>();
+  function add({
+    id,
+    title,
+    createdAt,
+    activeLeafId,
+  }: {
+    id: string;
+    title: string | null;
+    createdAt: number;
+    activeLeafId: string | null;
+  }) {
+    leaves.set(id, activeLeafId);
+    entries.set(id, { id, title, sentAt: createdAt, status: 'idle', forked: id.startsWith('fork-') });
+  }
+  for (const session of await service.listSessions()) add(session);
+  await restoreRuns(service, entries);
 
   const visible = (item: Conversation) => (leaves.get(item.id) === null ? { ...item, title: '新对话' } : item);
   const list = () => [...entries.values()].map(visible).sort((a, b) => b.sentAt - a.sentAt);

@@ -10,7 +10,7 @@ const fullSuite = new Set([
   'tsconfig.json',
   'biome.json',
   'tests/agent-fixtures.ts',
-  'src/agent/protocol/types.ts',
+  'src/protocol/types.ts',
   'src/agent/index.ts',
   'src/agent/client/index.ts',
   'src/agent/transport.ts',

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChatChoice, Settings } from '@shared/contracts.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Settings } from '@shared/settings/channels.ts';
 import type { ExportScope } from '@shared/export/protocol.ts';
-import { api, describe } from '../api.ts';
+import { api, describe } from '../api/index.ts';
 import { useDialog } from '../ui/useDialog.ts';
 
 // 从对话或选区进入 AI 设计网页：先用当前模型整理一份可编辑的要点提案，再进入选材工作台。

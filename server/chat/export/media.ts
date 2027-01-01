@@ -1,5 +1,6 @@
 import { join } from 'node:path';
-import { AgentServiceError } from '@agent/index.ts';
+import { imageId as IMAGE_ID } from '@shared/media/images.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import { blobs } from '../../agent.ts';
 
 export type MediaRequest = {
@@ -16,7 +17,6 @@ export type MediaResult = {
   height: number;
 };
 
-const IMAGE_ID = /^[a-f0-9]{64}\.(png|jpg|webp|gif)$/;
 const MAX_SOURCE_PIXELS = 40_000_000;
 const MAX_INFLIGHT_PIXELS = 40_000_000;
 

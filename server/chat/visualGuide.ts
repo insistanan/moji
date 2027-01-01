@@ -1,4 +1,4 @@
-import { mermaidTypeList } from '@shared/export/mermaid.ts';
+import { mermaidTypeList } from '@shared/visual/mermaid.ts';
 
 // 对话正文与整理稿共用的图文约定，跟随阅读端实际支持的渲染能力。
 export const visualGuide = `能图则图：流程、结构、关系、状态用 \`\`\`mermaid 代码块（${mermaidTypeList}）或 view 代码块；公式用 $...$、$$...$$ 或 math 代码块；数据用列名清楚、单位一致的 Markdown 表格；短列表写成“标签：内容”的 Markdown 列表。表格与列表在条件满足时会自动转成图表；需要指定图表类型或版式时用 view 代码块，时间顺序用 timeline、关键指标用 metrics（可写 limit、unit、direction、note 表示阈值边界）、同单位数值比较用 bars、2–3 个方案取舍用 comparison、知识树用 tree、分支流程用 workflow（带步骤 steps 时可逐步定位）、事实与例外用 facts、色板用 palette、清单用 checklist。待办写成 - [ ]，色板写成“名称 | 色值”两列表格（#RRGGBB）。

@@ -69,7 +69,7 @@ export class MessagesAdapter implements ModelAdapter {
   private samplingParams(
     request: ModelRequest,
     budget: number | undefined
-  ): Pick<Anthropic.MessageCreateParamsStreaming, 'thinking' | 'temperature'> {
+  ): Pick<Anthropic.MessageCreateParamsStreaming, 'thinking'> & Pick<ModelRequest, 'temperature'> {
     if (budget) {
       // DeepSeek 兼容端点不接收 display；开启思考时不同时指定 temperature。
       return {

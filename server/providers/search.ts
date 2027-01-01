@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { SearchChannel } from '../config.ts';
-import type { WebImage } from '@shared/contracts.ts';
+import type { WebImage } from '@shared/media/images.ts';
 import { isWebUrl, request } from './http.ts';
 
 const domain = z.string().regex(/^[a-z0-9.-]+$/i);
@@ -96,7 +96,7 @@ function since(range: 'day' | 'week' | 'month' | 'year') {
   else date.setUTCDate(date.getUTCDate() - (range === 'day' ? 1 : 7));
   return date.toISOString();
 }
-export async function search(c: SearchChannel, input: z.infer<typeof searchInput>, signal: AbortSignal) {
+async function searchProvider(c: SearchChannel, input: z.infer<typeof searchInput>, signal: AbortSignal) {
   const { query, limit = 8, domains, excludeDomains, timeRange } = input;
   const terms = [query];
   if (domains?.length) terms.push(`(${domains.map((host) => `site:${host}`).join(' OR ')})`);
@@ -151,6 +151,11 @@ export async function search(c: SearchChannel, input: z.infer<typeof searchInput
       break;
     }
   }
+  return data;
+}
+export async function search(c: SearchChannel, input: z.infer<typeof searchInput>, signal: AbortSignal) {
+  const { query, limit = 8 } = input;
+  const data = await searchProvider(c, input, signal);
   const images = input.images ? pictures(data, query, limit) : undefined;
   if (images && (c.provider === 'brave' || c.provider === 'searxng')) {
     const results = images.flatMap((image) => (image.source ? [{ title: image.alt, url: image.source }] : []));

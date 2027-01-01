@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { pageSpecSchema, refId, storyId } from './page.ts';
-import { visualClueSchema } from './visuals.ts';
+import { visualClueSchema } from '../visual/visuals.ts';
 import { resourceDescriptorSchema, visualViewSchema } from '../visual/resource.ts';
-import { choice } from '../requests.ts';
+import { choice } from '../settings/model.ts';
+import { imageId } from '../media/images.ts';
 
 export const exportModes = ['story', 'explainer'] as const;
 export const exportModeSchema = z.enum(exportModes);
@@ -21,10 +22,7 @@ export const snapshotEntrySchema = z.strictObject({
   turn: z.number().int().nonnegative().max(10000),
   text: z.string().max(30000),
   links: z.array(z.string().max(500)).max(80).optional(),
-  images: z
-    .array(z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp|gif)$/))
-    .max(24)
-    .default([]),
+  images: z.array(z.string().regex(imageId)).max(24).default([]),
   messageId: z.string().max(128).optional(),
 });
 export type SnapshotEntry = z.infer<typeof snapshotEntrySchema>;

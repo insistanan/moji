@@ -143,70 +143,7 @@ export function readerQueries(
     region?: number[];
     limit: number;
   };
-  async function read(q: Read) {
-    const { id } = q;
-    const page = q.page ?? 1;
-    const file = q.path
-      ? one('SELECT * FROM files WHERE doc=? AND path=?', id, q.path)
-      : one('SELECT * FROM files WHERE doc=? ORDER BY rowid LIMIT 1', id);
-    if (!file) throw new Error('文件不存在。');
-    const path = String(file.path),
-      pages = Number(file.pages);
-    if (file.problem) throw new Error(String(file.problem));
-    if (file.state === 'packed' && q.path) expand(id, path);
-    const meta = one('SELECT * FROM pages WHERE doc=? AND path=? AND page=?', id, path, page);
-    if (q.view === 'outline')
-      return {
-        id,
-        path,
-        pages,
-        state: file.state,
-        outline: String(file.outline ?? '').slice(q.offset ?? 0, (q.offset ?? 0) + q.limit),
-        sections: all(
-          'SELECT page,label,dimension,heading FROM pages WHERE doc=? AND path=? ORDER BY page LIMIT 15 OFFSET ?',
-          id,
-          path,
-          q.offset ?? 0
-        ),
-      };
-    const pending = { id, path, page, pages, pending: true };
-    if (!meta) {
-      if (!q.path && file.state === 'packed') return { id, path, page, pages, state: 'packed' };
-      if (file.state === 'ready' || (pages > 1 && page > pages)) throw new Error(`没有此页，共 ${pages} 页。`);
-      prioritize(id, path, page);
-      // 文本首批索引提交后即可读。只返回已有的完整范围，避免将暂时的块尾当成全文结尾。
-      if (
-        file.state !== 'reading' ||
-        page !== 1 ||
-        q.view === 'visual' ||
-        q.view === 'source' ||
-        q.cells ||
-        /\.(?:pdf|pptx|docx|xlsx|html?|md|markdown|svg)$/i.test(path) ||
-        !one('SELECT 1 FROM blocks WHERE doc=? AND path=? AND page=1 AND raw=0 LIMIT 1', id, path)
-      )
-        return pending;
-    }
-    const images: string[] = JSON.parse(String(meta?.images ?? '[]'));
-    const base = {
-      id,
-      path,
-      page,
-      pages,
-      label: meta?.label ?? '正文 · 索引中',
-      pictures: images.length,
-      dimension: meta?.dimension,
-      heading: meta?.heading,
-      incomplete: !meta || undefined,
-    };
-    if (q.view === 'visual') {
-      const hash = images[(q.picture ?? 1) - 1];
-      if (!hash) throw new Error('没有对应图片。');
-      const bytes = await visual(hash, page, /\.pdf$/i.test(path) && hash === file.hash, limits.pages, q.region);
-      return { ...base, picture: q.picture ?? 1, data: bytes.toString('base64') };
-    }
-    const source = !!one('SELECT 1 FROM blocks WHERE doc=? AND path=? AND page=? AND raw=1 LIMIT 1', id, path, page);
-    const raw = Number(source && q.view === 'source');
-    const offset = q.offset ?? 0;
+  function readRange(q: Read, path: string) {
     let start = q.line ?? 1,
       end = q.endLine ?? Number.MAX_SAFE_INTEGER;
     let left = 0,
@@ -222,13 +159,31 @@ export function readerQueries(
       if (right <= left || right > 16384 || end - start > 4999) throw new Error('请缩小单元格范围，每次最多 5000 行。');
     }
     if (end < start) throw new Error('行号范围无效。');
+    return { start, end, left, right };
+  }
+  function canReadPartial(q: Read, path: string, page: number, state: unknown) {
+    const { id } = q;
+    return !(
+      state !== 'reading' ||
+      page !== 1 ||
+      q.view === 'visual' ||
+      q.view === 'source' ||
+      q.cells ||
+      /\.(?:pdf|pptx|docx|xlsx|html?|md|markdown|svg)$/i.test(path) ||
+      !one('SELECT 1 FROM blocks WHERE doc=? AND path=? AND page=1 AND raw=0 LIMIT 1', id, path)
+    );
+  }
+  function readBlocks(q: Read, path: string, page: number, raw: number) {
+    const { id } = q;
+    const offset = q.offset ?? 0;
+    const { start, end, left, right } = readRange(q, path);
     const params = [id, path, page, raw];
     const first = one(
       'SELECT pos,line,body FROM blocks WHERE doc=? AND path=? AND page=? AND raw=? AND last>=? ORDER BY last,pos LIMIT 1',
       ...params,
       start
     );
-    if (!first) return meta ? { ...base, source, text: '', line: start, next: undefined } : pending;
+    if (!first) return { line: start };
     const body = String(first.body);
     let skip = 0;
     for (let n = Number(first.line); n < start; n++) skip = body.indexOf('\n', skip) + 1;
@@ -257,7 +212,18 @@ export function readerQueries(
       if (pieces.length > end - n + 1 || (!right && text.length > q.limit)) break;
       if (right && text.length > 16 * MB) throw new Error('所选区域跨度过大，请减少行数。');
     }
-    if (!meta && text.length <= q.limit) return pending;
+    return { text, line, left, right };
+  }
+
+  function pageText(q: Read, path: string, page: number, complete: boolean) {
+    const { id } = q;
+    const source = !!one('SELECT 1 FROM blocks WHERE doc=? AND path=? AND page=? AND raw=1 LIMIT 1', id, path, page);
+    const raw = Number(source && q.view === 'source');
+    const offset = q.offset ?? 0;
+    const { text: rawText, line, left, right } = readBlocks(q, path, page, raw);
+    if (rawText === undefined) return complete ? { source, text: '', line, next: undefined } : undefined;
+    if (!complete && rawText.length <= q.limit) return;
+    let text = rawText;
     if (right)
       text = text
         .split('\n')
@@ -265,13 +231,71 @@ export function readerQueries(
         .join('\n')
         .slice(offset);
     return {
-      ...base,
       source,
       view: raw ? 'source' : 'text',
       line,
       text: text.slice(0, q.limit),
       next: text.length > q.limit ? offset + q.limit : undefined,
     };
+  }
+  function pageOutline(q: Read, path: string, pages: number, file: NonNullable<ReturnType<typeof one>>) {
+    const { id } = q;
+    return {
+      id,
+      path,
+      pages,
+      state: file.state,
+      outline: String(file.outline ?? '').slice(q.offset ?? 0, (q.offset ?? 0) + q.limit),
+      sections: all(
+        'SELECT page,label,dimension,heading FROM pages WHERE doc=? AND path=? ORDER BY page LIMIT 15 OFFSET ?',
+        id,
+        path,
+        q.offset ?? 0
+      ),
+    };
+  }
+
+  async function read(q: Read) {
+    const { id } = q;
+    const page = q.page ?? 1;
+    const file = q.path
+      ? one('SELECT * FROM files WHERE doc=? AND path=?', id, q.path)
+      : one('SELECT * FROM files WHERE doc=? ORDER BY rowid LIMIT 1', id);
+    if (!file) throw new Error('文件不存在。');
+    const path = String(file.path),
+      pages = Number(file.pages);
+    if (file.problem) throw new Error(String(file.problem));
+    if (file.state === 'packed' && q.path) expand(id, path);
+    const meta = one('SELECT * FROM pages WHERE doc=? AND path=? AND page=?', id, path, page);
+    if (q.view === 'outline') return pageOutline(q, path, pages, file);
+    const pending = { id, path, page, pages, pending: true };
+    if (!meta) {
+      if (!q.path && file.state === 'packed') return { id, path, page, pages, state: 'packed' };
+      if (file.state === 'ready' || (pages > 1 && page > pages)) throw new Error(`没有此页，共 ${pages} 页。`);
+      prioritize(id, path, page);
+      // 文本首批索引提交后即可读。只返回已有的完整范围，避免将暂时的块尾当成全文结尾。
+      if (!canReadPartial(q, path, page, file.state)) return pending;
+    }
+    const images: string[] = JSON.parse(String(meta?.images ?? '[]'));
+    const base = {
+      id,
+      path,
+      page,
+      pages,
+      label: meta?.label ?? '正文 · 索引中',
+      pictures: images.length,
+      dimension: meta?.dimension,
+      heading: meta?.heading,
+      incomplete: !meta || undefined,
+    };
+    if (q.view === 'visual') {
+      const hash = images[(q.picture ?? 1) - 1];
+      if (!hash) throw new Error('没有对应图片。');
+      const bytes = await visual(hash, page, /\.pdf$/i.test(path) && hash === file.hash, limits.pages, q.region);
+      return { ...base, picture: q.picture ?? 1, data: bytes.toString('base64') };
+    }
+    const excerpt = pageText(q, path, page, !!meta);
+    return excerpt ? { ...base, ...excerpt } : pending;
   }
 
   let renders = Promise.resolve();

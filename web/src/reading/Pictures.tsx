@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import type { ExtraProps } from 'react-markdown';
 import type { Element } from 'hast';
 import { ArrowUpRight, ChevronLeft, ChevronRight, Expand, ImageOff, RotateCw, X } from 'lucide-react';
-import { imageId, imageSrc, type WebImage } from '@shared/contracts.ts';
+import { imagePrefix, imageSrc, localImageId, type WebImage } from '@shared/media/images.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { webUrl } from '@shared/urls.ts';
 import { useDialog } from '../ui/useDialog.ts';
@@ -145,7 +145,7 @@ export function Photo({
   const [useOriginal, setOriginal] = useState(false);
   const src = useOriginal ? item.src : item.thumbnail || item.src;
   const showRemote = useContext(RemotePictures);
-  if (!showRemote && !item.src.startsWith('/api/images/'))
+  if (!showRemote && !item.src.startsWith(imagePrefix))
     return (
       <span className="photo-failed" data-original={item.src} data-source={item.source} data-alt={item.alt}>
         <a href={item.src} target="_blank" rel="noreferrer">
@@ -212,7 +212,7 @@ function thumbnailFor(url: URL) {
   if (file) return `https://upload.wikimedia.org/wikipedia/commons/thumb/${file[1]}/960px-${file[3]}`;
 }
 function markdownPhoto(src: unknown, alt: unknown, href?: unknown) {
-  if (typeof src === 'string' && src.startsWith('/api/images/') && imageId.test(src.slice(12))) {
+  if (typeof src === 'string' && localImageId(src) !== undefined) {
     return { src, alt: (typeof alt === 'string' && alt) || '图片', thumbnail: undefined, source: undefined };
   }
   const url = typeof src === 'string' && webUrl(src.startsWith('//') ? `https:${src}` : src);

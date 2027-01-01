@@ -10,7 +10,7 @@ import {
   type Limits,
   type UploadPlan,
 } from '@shared/documents.ts';
-import { ApiError, request } from '../api.ts';
+import { ApiError, request } from '../api/index.ts';
 export { documentsAccept } from '@shared/documents.ts';
 
 type Group = { root: string; files: { file: File; path: string }[]; skipped?: boolean; volumes?: boolean };

@@ -11,7 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { ArrowLeft, ArrowUpRight, BookmarkPlus, ChevronRight, Globe2, Search, X } from 'lucide-react';
-import type { Source } from '@shared/contracts.ts';
+import type { Source } from '@shared/chat/messages.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { Gallery } from './Pictures.tsx';
 import { webUrl } from '@shared/urls.ts';
@@ -44,7 +44,15 @@ export function SourceReader({
       {children}
       {createPortal(
         <AnimatePresence>
-          {group && <Drawer collect={collect} key={group.first} group={group} initial={selection?.url} close={() => open(undefined)} />}
+          {group && (
+            <Drawer
+              collect={collect}
+              key={group.first}
+              group={group}
+              initial={selection?.url}
+              close={() => open(undefined)}
+            />
+          )}
         </AnimatePresence>,
         document.body
       )}
@@ -293,6 +301,23 @@ function SourceFrame({ url, title }: { url: string; title: string }) {
   );
 }
 
+function sourceResults(group: SearchGroup, selected: string | undefined, filter: string, round: number) {
+  const page = selected ? webUrl(selected) : undefined;
+  const source =
+    page &&
+    group.items.find((item) => {
+      const url = webUrl(item.url);
+      return url && pageKey(url) === pageKey(page);
+    });
+  const term = filter.toLowerCase().trim();
+  const batch = group.rounds[round];
+  const matches = group.items.filter(
+    (item) =>
+      (!batch || batch.urls.includes(item.url)) &&
+      [item.title, item.url, item.snippet].join(' ').toLowerCase().includes(term)
+  );
+  return { page, source, term, batch, matches };
+}
 function Drawer({
   collect,
   group,
@@ -309,20 +334,7 @@ function Drawer({
   const [round, setRound] = useState(-1);
   const [filter, setFilter] = useState('');
   const [selected, select] = useState(initial);
-  const page = selected ? webUrl(selected) : undefined;
-  const source =
-    page &&
-    group.items.find((item) => {
-      const url = webUrl(item.url);
-      return url && pageKey(url) === pageKey(page);
-    });
-  const term = filter.toLowerCase().trim();
-  const batch = group.rounds[round];
-  const matches = group.items.filter(
-    (item) =>
-      (!batch || batch.urls.includes(item.url)) &&
-      [item.title, item.url, item.snippet].join(' ').toLowerCase().includes(term)
-  );
+  const { page, source, term, batch, matches } = sourceResults(group, selected, filter, round);
   const lastLink = useRef<HTMLElement | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {

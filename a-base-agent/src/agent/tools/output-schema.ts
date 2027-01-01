@@ -4,7 +4,7 @@
  */
 import { z } from 'zod';
 import type { StructuredOutputSchema } from '#agent/protocol/types.ts';
-import { validateOutputSchemaDefinition } from '#agent/runtime/guards/structured-output.ts';
+import { validateOutputSchemaDefinition } from '#agent/core/structured-output.ts';
 
 export function zodOutputSchema(
   name: string,

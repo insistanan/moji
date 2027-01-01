@@ -1,3 +1,4 @@
+import { ImageSourceError } from '#agent/core/errors.ts';
 import type { ImageAttachment } from '#agent/protocol/types.ts';
 import type { BlobStore } from '#agent/storage/blob-store.ts';
 import { decodeImageBase64 } from '#agent/storage/media-codec.ts';
@@ -14,8 +15,7 @@ const MAX_EDGE = 1536;
 const MAX_BYTES = 1024 * 1024;
 const MAX_PIXELS = 64_000_000;
 
-/** 仅图片源错误可在历史回放中标识为缺图。存储、依赖和编码故障仍应中断请求。 */
-export class ImageSourceError extends Error {}
+export { ImageSourceError };
 
 /** 不让通用解码器尝试打开 SVG、PDF 等非位图。 */
 function matchesSignature(data: Buffer, mimeType: string): boolean {

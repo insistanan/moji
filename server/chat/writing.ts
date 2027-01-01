@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
-import { choice } from '@shared/requests.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { imageSrc } from '@shared/media/images.ts';
+import { choice } from '@shared/settings/model.ts';
 import { blobs, resolveModel, type Kernel } from '../agent.ts';
 import { selectedChat } from '../config.ts';
 import type { MessageState } from './messageState.ts';
@@ -56,7 +57,7 @@ async function withPictures(chat: z.infer<typeof choice>, text: string, ids: str
         createdAt: Date.now(),
         role: 'user',
         content: [
-          { type: 'text', text: JSON.stringify({ 材料: text, 附图顺序: ids.map((id) => '/api/images/' + id) }) },
+          { type: 'text', text: JSON.stringify({ 材料: text, 附图顺序: ids.map(imageSrc) }) },
           ...images,
         ],
       },
@@ -102,6 +103,40 @@ export async function organize(
   return result.text.trim();
 }
 
+async function handoffMaterial(kernel: Kernel, input: ReturnType<typeof handoff.parse>) {
+  const { activeBranch } = await kernel.service.getSessionState(input.session);
+  const at = activeBranch.findIndex((m) => m.id === input.node);
+  if (at < 0) throw new AgentServiceError('STALE_BRANCH', '来源已不在当前路径中，请重新选择。', 409);
+  const prefix = activeBranch.slice(0, at + 1);
+  const starts = prefix.flatMap((m, i) => (m.role === 'user' && !m.reference ? [i] : []));
+  const start = input.scope === 'turn' ? starts.at(-1) : input.scope === 'recent' ? starts.at(-5) : 0;
+  if (input.scope === 'selection' && !input.selection)
+    throw new AgentServiceError('NO_SELECTION', '请先选择一段正文。', 400);
+  const messages = input.scope === 'selection' ? [] : prefix.slice(start ?? 0);
+  const { result: entries, imageIds } = parts(messages);
+  const images = input.vision ? [...new Set(imageIds)] : [];
+  if (input.vision && (!images.length || images.length > 6))
+    throw new AgentServiceError('VISION_RANGE', '请选取含 1 至 6 张本地图片的范围，或关闭图片理解。', 400);
+  const material = entries
+    .map((part) => {
+      if (part.type === 'user') return { 提问: part.text, 图片: part.images.map(imageSrc) };
+      if (part.type === 'assistant') return { 回答: part.text };
+      if (part.type === 'sources') return { 资料: part.items, 图片链接: part.images };
+      if (part.type === 'image') return { 图片: part.src };
+    })
+    .filter(Boolean);
+  const pages = !input.webpages
+    ? []
+    : messages.flatMap((m) =>
+        m.content.flatMap((block) =>
+          block.type === 'tool_result' && !block.isError && block.toolName === 'web_read'
+            ? block.content.flatMap((c) => (c.type === 'text' ? [c.text] : []))
+            : []
+        )
+      );
+  const text = JSON.stringify({ 对话: material, 网页: pages, 重点选段: input.selection });
+  return { text, images };
+}
 export function writing(kernel: Kernel, { db }: MessageState) {
   const router = Router();
   db.exec(`CREATE TABLE IF NOT EXISTS handoffs (
@@ -115,37 +150,7 @@ export function writing(kernel: Kernel, { db }: MessageState) {
   });
   router.post('/handoff', async (req, res) => {
     const input = handoff.parse(req.body);
-    const { activeBranch } = await kernel.service.getSessionState(input.session);
-    const at = activeBranch.findIndex((m) => m.id === input.node);
-    if (at < 0) throw new AgentServiceError('STALE_BRANCH', '来源已不在当前路径中，请重新选择。', 409);
-    const prefix = activeBranch.slice(0, at + 1);
-    const starts = prefix.flatMap((m, i) => (m.role === 'user' && !m.reference ? [i] : []));
-    const start = input.scope === 'turn' ? starts.at(-1) : input.scope === 'recent' ? starts.at(-5) : 0;
-    if (input.scope === 'selection' && !input.selection)
-      throw new AgentServiceError('NO_SELECTION', '请先选择一段正文。', 400);
-    const messages = input.scope === 'selection' ? [] : prefix.slice(start ?? 0);
-    const { result: entries, imageIds } = parts(messages);
-    const images = input.vision ? [...new Set(imageIds)] : [];
-    if (input.vision && (!images.length || images.length > 6))
-      throw new AgentServiceError('VISION_RANGE', '请选取含 1 至 6 张本地图片的范围，或关闭图片理解。', 400);
-    const material = entries
-      .map((part) => {
-        if (part.type === 'user') return { 提问: part.text, 图片: part.images.map((i) => `/api/images/${i}`) };
-        if (part.type === 'assistant') return { 回答: part.text };
-        if (part.type === 'sources') return { 资料: part.items, 图片链接: part.images };
-        if (part.type === 'image') return { 图片: part.src };
-      })
-      .filter(Boolean);
-    const pages = !input.webpages
-      ? []
-      : messages.flatMap((m) =>
-          m.content.flatMap((block) =>
-            block.type === 'tool_result' && !block.isError && block.toolName === 'web_read'
-              ? block.content.flatMap((c) => (c.type === 'text' ? [c.text] : []))
-              : []
-          )
-        );
-    const text = JSON.stringify({ 对话: material, 网页: pages, 重点选段: input.selection });
+    const { text, images } = await handoffMaterial(kernel, input);
     const result = await organize(kernel, res, input.chat, text, input.instruction, images);
     const current = await kernel.service.getSessionState(input.session);
     if (!current.activeBranch.some((m) => m.id === input.node))

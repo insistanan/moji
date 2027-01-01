@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import { Dialog } from '../ui/Dialog.tsx';
 import { useEffect, useRef, useState, useLayoutEffect } from 'react';
 import { BookOpen, Bookmark, NotebookPen } from 'lucide-react';
-import type { ChatChoice } from '@shared/contracts.ts';
-import { request, describe } from '../api.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import { request, describe } from '../api/index.ts';
 import { Frame, box, type Open } from './Desktop.tsx';
 import { MaterialTools, RichText, TransferContext, type Material, type Transfer } from './References.tsx';
 import { documentHandle } from '@shared/documents.ts';
@@ -55,12 +55,9 @@ function recover() {
     };
   }
 }
-export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Material) => void; chat?: ChatChoice }) {
+function useDraftStorage() {
   const [initial] = useState(recover);
   const [windows, setWindows] = useState<Panel[]>(initial.windows);
-  const [revision, refresh] = useState(0);
-  const [toast, report] = useState('');
-  const [destination, setDestination] = useState<Material>();
   const [error, setError] = useState(initial.error);
   const previous = useRef(initial.raw);
   const first = useRef(true);
@@ -96,6 +93,53 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [error, windows]);
+  return { windows, setWindows, error };
+}
+function NoteDestination({
+  destination,
+  notes,
+  append,
+  close,
+}: {
+  destination: Material;
+  notes: Panel[];
+  append: (value: Material, target?: Panel) => void;
+  close: () => void;
+}) {
+  return (
+    <Dialog name="写入笔记" close={() => close()}>
+      <h2>写入笔记</h2>
+      <div className="note-targets">
+        <button
+          onClick={() => {
+            append(destination);
+            close();
+          }}
+        >
+          ＋ 新笔记
+        </button>
+        {notes.map((w) => (
+          <button
+            key={w.key}
+            disabled={w.locked || w.previewing || (!!w.draft?.id && w.draft.id === (destination as Paper).id)}
+            onClick={() => {
+              append(destination, w);
+              close();
+            }}
+          >
+            {w.draft?.title || w.draft?.body.slice(0, 42) || '未命名笔记'}
+          </button>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
+export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Material) => void; chat?: ChatChoice }) {
+  const { windows, setWindows, error } = useDraftStorage();
+  const [revision, refresh] = useState(0);
+  const [toast, report] = useState('');
+  const [destination, setDestination] = useState<Material>();
   function update(key: string, patch: Partial<Panel>) {
     setWindows((all) => all.map((p) => (p.key === key ? { ...p, ...patch } : p)));
   }
@@ -151,6 +195,66 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
     if (target.draft.id && target.draft.id === (value as Paper).id) return report('不能把笔记追加到自身。');
     update(target.key, { draft: combine(target.draft, value), dirty: true, place: 'float', order: Date.now() });
   }
+  function renderPanel(w: Panel) {
+    return (
+      <Frame
+        key={w.key}
+        pane={w}
+        availableCenter={false}
+        move={(key, patch) =>
+          setWindows((all) =>
+            all.map((p) => {
+              if (p.key === key) return { ...p, ...patch, order: Date.now() };
+              if ((patch.place === 'right' || patch.place === 'left') && p.place === patch.place)
+                return { ...p, place: 'rest' };
+              return p;
+            })
+          )
+        }
+        title={
+          <span className="paper-heading">
+            {w.tab === 'editor'
+              ? `${w.draft?.title || (w.draft?.kind === 'note' ? '笔记' : '摘录')}${w.dirty ? ' · 未保存' : ''}`
+              : labels[w.tab]}
+          </span>
+        }
+        close={() => {
+          if (w.locked) return report('请先完成当前操作。');
+          if ((w.dirty || w.previewing) && !confirm('放弃未保存的内容？也可以使用收起保留草稿。')) return;
+          setWindows((all) => all.filter((p) => p.key !== w.key));
+        }}
+      >
+        <div className="paper-panel">
+          {w.tab === 'asset' || w.tab === 'note' ? (
+            <LibraryList kind={w.tab} revision={revision} edit={edit} collect={collect} report={report} />
+          ) : w.tab === 'editor' ? (
+            <PaperEditor
+              panel={w}
+              patch={(p) => update(w.key, p)}
+              refresh={() => refresh((n) => n + 1)}
+              onRemove={() => {
+                setWindows((all) => all.filter((p) => p.key !== w.key));
+                show(w.draft!.kind);
+              }}
+              chat={chat}
+              open={(id, place, node) => {
+                if (matchMedia('(max-width: 900px)').matches) park();
+                open(id, place, node);
+              }}
+              report={report}
+            />
+          ) : (
+            w.value && (
+              <>
+                <MaterialTools value={w.value} />
+                <RichText identity={w.key} value={w.value.body} preference={w.value.view} />
+              </>
+            )
+          )}
+        </div>
+      </Frame>
+    );
+  }
   const transfer: Transfer = (kind, value) => {
     if (kind === 'collect') void collect(value).catch((e) => report(describe(e)));
     else if (kind === 'note') notes.length ? setDestination(value) : append(value);
@@ -183,91 +287,15 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
         )}
         {destination &&
           createPortal(
-            <Dialog name="写入笔记" close={() => setDestination(undefined)}>
-              <h2>写入笔记</h2>
-              <div className="note-targets">
-                <button
-                  onClick={() => {
-                    append(destination);
-                    setDestination(undefined);
-                  }}
-                >
-                  ＋ 新笔记
-                </button>
-                {notes.map((w) => (
-                  <button
-                    key={w.key}
-                    disabled={w.locked || w.previewing || (!!w.draft?.id && w.draft.id === (destination as Paper).id)}
-                    onClick={() => {
-                      append(destination, w);
-                      setDestination(undefined);
-                    }}
-                  >
-                    {w.draft?.title || w.draft?.body.slice(0, 42) || '未命名笔记'}
-                  </button>
-                ))}
-              </div>
-            </Dialog>,
+            <NoteDestination
+              destination={destination}
+              notes={notes}
+              append={append}
+              close={() => setDestination(undefined)}
+            />,
             document.body
           )}
-        {windows.map((w) => (
-          <Frame
-            key={w.key}
-            pane={w}
-            availableCenter={false}
-            move={(key, patch) =>
-              setWindows((all) =>
-                all.map((p) => {
-                  if (p.key === key) return { ...p, ...patch, order: Date.now() };
-                  if ((patch.place === 'right' || patch.place === 'left') && p.place === patch.place)
-                    return { ...p, place: 'rest' };
-                  return p;
-                })
-              )
-            }
-            title={
-              <span className="paper-heading">
-                {w.tab === 'editor'
-                  ? `${w.draft?.title || (w.draft?.kind === 'note' ? '笔记' : '摘录')}${w.dirty ? ' · 未保存' : ''}`
-                  : labels[w.tab]}
-              </span>
-            }
-            close={() => {
-              if (w.locked) return report('请先完成当前操作。');
-              if ((w.dirty || w.previewing) && !confirm('放弃未保存的内容？也可以使用收起保留草稿。')) return;
-              setWindows((all) => all.filter((p) => p.key !== w.key));
-            }}
-          >
-            <div className="paper-panel">
-              {w.tab === 'asset' || w.tab === 'note' ? (
-                <LibraryList kind={w.tab} revision={revision} edit={edit} collect={collect} report={report} />
-              ) : w.tab === 'editor' ? (
-                <PaperEditor
-                  panel={w}
-                  patch={(p) => update(w.key, p)}
-                  refresh={() => refresh((n) => n + 1)}
-                  onRemove={() => {
-                    setWindows((all) => all.filter((p) => p.key !== w.key));
-                    show(w.draft!.kind);
-                  }}
-                  chat={chat}
-                  open={(id, place, node) => {
-                    if (matchMedia('(max-width: 900px)').matches) park();
-                    open(id, place, node);
-                  }}
-                  report={report}
-                />
-              ) : (
-                w.value && (
-                  <>
-                    <MaterialTools value={w.value} />
-                    <RichText identity={w.key} value={w.value.body} preference={w.value.view} />
-                  </>
-                )
-              )}
-            </div>
-          </Frame>
-        ))}
+        {windows.map(renderPanel)}
         {windows.some((w) => w.place === 'rest') && (
           <details className="paper-tray">
             <summary>暂存窗口</summary>

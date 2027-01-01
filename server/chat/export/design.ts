@@ -1,5 +1,5 @@
 import type { BriefIndex } from '@shared/export/resources.ts';
-import { mermaidTypeList } from '@shared/export/mermaid.ts';
+import { mermaidTypeList } from '@shared/visual/mermaid.ts';
 import { prunePage } from '@shared/export/validate.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import { reviseOutputSchema, type ExportMode } from '@shared/export/protocol.ts';

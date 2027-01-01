@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { Router } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import {
   compiledRequest,
   confirmRequest,

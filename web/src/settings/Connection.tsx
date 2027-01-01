@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Check } from 'lucide-react';
-import { providers, type Settings, type Provider } from '@shared/contracts.ts';
-import type { SettingsEdit } from '@shared/requests.ts';
-import { describe } from '../api.ts';
+import { providers, type Settings, type Provider } from '@shared/settings/channels.ts';
+import type { SettingsEdit } from '@shared/settings/schema.ts';
+import { describe } from '../api/index.ts';
 import { ConnectionSubmit, EntryMode, parseAddress, PasteField } from './ConnectionFields.tsx';
 import { recognize } from './recognize.ts';
 
@@ -53,18 +53,16 @@ export function Connection({ kind, settings, submit, busy, readOnlyChannel }: Fo
       setError(describe(e));
     }
   }
+  function save(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (quick) return parse(text);
+    const info = { url: url.trim(), key: key.trim() };
+    if (info.key && name.trim() === info.key) return setError('名称不能与密钥相同。');
+    if (search) submit({ kind: 'search', value: { ...info, name: name.trim() || providers[provider].name, provider } });
+    else submit({ kind: 'image', value: { ...info, model: name.trim() } });
+  }
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (quick) return parse(text);
-        const info = { url: url.trim(), key: key.trim() };
-        if (info.key && name.trim() === info.key) return setError('名称不能与密钥相同。');
-        if (search)
-          submit({ kind: 'search', value: { ...info, name: name.trim() || providers[provider].name, provider } });
-        else submit({ kind: 'image', value: { ...info, model: name.trim() } });
-      }}
-    >
+    <form onSubmit={save}>
       {search && (
         <label>
           服务商

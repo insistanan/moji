@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { layoutChecksSchema, type ExportRecord, type LayoutChecks } from '@shared/export/protocol.ts';
 import { indexBrief } from '@shared/export/resources.ts';
 import type { PageSpec } from '@shared/export/page.ts';
-import { api, describe } from '../api.ts';
+import { api, describe } from '../api/index.ts';
 import { checkBeforeExport, compileStory, dataUrlFromBlob, type AssetPayload } from './story/compile.ts';
 
 export function formatBytes(bytes: number) {

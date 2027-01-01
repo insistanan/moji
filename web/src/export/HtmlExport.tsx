@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence } from 'motion/react';
 import { Share, Eye, Sparkles } from 'lucide-react';
 import { Dialog } from '../ui/Dialog.tsx';
-import type { ChatChoice, Settings } from '@shared/contracts.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Settings } from '@shared/settings/channels.ts';
+import { localImageId } from '@shared/media/images.ts';
 import type { ExportScope, SnapshotEntry } from '@shared/export/protocol.ts';
 import type { SearchGroup } from '../reading/searchGroups.ts';
 import { captureConversation, excerptText, type Excerpt, type Snapshot } from './captureConversation.ts';
@@ -29,10 +31,8 @@ function scopeEntries(entries: Excerpt[]): SnapshotEntry[] {
     const links = entry.role === '来源' ? Array.from(entry.body.querySelectorAll('a'), (a) => a.href) : [];
     const text = links.length ? '' : (entry.materialText ?? excerptText(entry.body));
     const images = Array.from(entry.body.querySelectorAll('img'))
-      .map((image) => image.getAttribute('src') ?? '')
-      .filter((src) => src.startsWith('/api/images/'))
-      .map((src) => src.slice('/api/images/'.length))
-      .filter((id) => /^[a-f0-9]{64}\.(png|jpg|webp|gif)$/.test(id));
+      .map((image) => localImageId(image.getAttribute('src') ?? ''))
+      .filter((id) => id !== undefined);
     return {
       role: entry.role,
       turn: entry.turn,
@@ -262,6 +262,38 @@ function ExportSheet({
     const first = box?.querySelector<HTMLElement>('label:has(:checked)');
     if (box && first) box.scrollTop = first.offsetTop - box.clientHeight / 3;
   }, [excerpt, preview]);
+  function exportActions() {
+    return (
+      <div className="export-footer">
+        <small>{excerpt ? '划选片段' : `已选 ${selected.length} 项`}</small>
+        {resume && (
+          <button className="ai-link export-resume" onClick={resume} title="继续上次的 AI 网页设计">
+            继续上次 AI 设计
+          </button>
+        )}
+        {ai && (
+          <button
+            className="pill ai-entry"
+            disabled={!selected.length}
+            onClick={() => ai(selected)}
+            title="只用已选内容设计一页网页"
+          >
+            <Sparkles />
+            AI 设计网页
+          </button>
+        )}
+        {ai && !excerpt && !quick && (
+          <button className="ai-link" type="button" onClick={() => ai()}>
+            用整个对话设计
+          </button>
+        )}
+        <button className="pill" disabled={!selected.length} onClick={() => setPreview(true)}>
+          <Eye />
+          预览
+        </button>
+      </div>
+    );
+  }
   return (
     <Dialog name="导出 HTML" variant="export-sheet" close={close}>
       {preview ? (
@@ -340,34 +372,7 @@ function ExportSheet({
               </label>
             )}
           </fieldset>
-          <div className="export-footer">
-            <small>{excerpt ? '划选片段' : `已选 ${selected.length} 项`}</small>
-            {resume && (
-              <button className="ai-link export-resume" onClick={resume} title="继续上次的 AI 网页设计">
-                继续上次 AI 设计
-              </button>
-            )}
-            {ai && (
-              <button
-                className="pill ai-entry"
-                disabled={!selected.length}
-                onClick={() => ai(selected)}
-                title="只用已选内容设计一页网页"
-              >
-                <Sparkles />
-                AI 设计网页
-              </button>
-            )}
-            {ai && !excerpt && !quick && (
-              <button className="ai-link" type="button" onClick={() => ai()}>
-                用整个对话设计
-              </button>
-            )}
-            <button className="pill" disabled={!selected.length} onClick={() => setPreview(true)}>
-              <Eye />
-              预览
-            </button>
-          </div>
+          {exportActions()}
         </>
       )}
     </Dialog>

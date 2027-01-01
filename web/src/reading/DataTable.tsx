@@ -9,7 +9,6 @@ import {
   type Chart,
   type NumericMode,
   type TableData,
-  type TableMode,
 } from '@shared/visual/table.ts';
 import { Diagram } from './CodeBlock.tsx';
 import { CoordinatePlot, Distribution, Ranking } from './Plots.tsx';
@@ -21,7 +20,7 @@ import { tableJson } from '@shared/visual/export.ts';
 export type { Chart, TableData, TableMode } from '@shared/visual/table.ts';
 
 function elements(node: Element) {
-  return node.children.filter(child => child.type === 'element');
+  return node.children.filter((child) => child.type === 'element');
 }
 
 export function cellText(cell: Element): string {
@@ -38,43 +37,52 @@ export function readTable(node: Element): TableData | undefined {
   const [head, body] = elements(node);
   if (head?.tagName !== 'thead' || body?.tagName !== 'tbody') return;
   const headers = elements(head).flatMap(elements).map(cellText);
-  const rows = elements(body).map(row => elements(row).map(cellText));
+  const rows = elements(body).map((row) => elements(row).map(cellText));
   return { headers, rows };
 }
 
+function alignTable(node: Element) {
+  const [head, body] = elements(node);
+  if (!head || !body) return;
+  const rows = elements(body).map(elements);
+  const headers = elements(head).flatMap(elements);
+  const compact =
+    headers.length === 2 &&
+    rows.every((row) =>
+      row.every((cell) => {
+        const value = cellText(cell);
+        return value && value.length <= 22;
+      })
+    );
+  if (compact) node.properties.className = ['compact-pairs'];
+  headers.forEach((cell, i) => {
+    if (!rows.length || !rows.every((row) => row[i] && parseValue(cellText(row[i])))) return;
+    const align = cell.properties.align || (i === 0 ? 'left' : 'right');
+    cell.properties.align = align;
+    for (const row of rows) {
+      row[i].properties.align = align;
+      row[i].properties.className = ['numeric-value'];
+    }
+  });
+}
 // 首列作为阅读起点，不让两列短数字都挤在表格右侧。
 export function alignNumbers({ prefix, live }: { prefix: string; live: boolean }) {
   return (root: Root) => {
     function visit(node: Element) {
       if (node.properties.id === 'footnote-label') node.properties.id = prefix + 'footnote-label';
       if (node.properties.dataFootnoteRef) node.properties.ariaDescribedBy = [prefix + 'footnote-label'];
-      if (node.tagName === 'table' && !live) {
-        const [head, body] = elements(node);
-        if (head && body) {
-          const rows = elements(body).map(elements);
-          const headers = elements(head).flatMap(elements);
-          const compact = headers.length === 2 && rows.every(row => row.every(cell => {
-            const value = cellText(cell);
-            return value && value.length <= 22;
-          }));
-          if (compact) node.properties.className = ['compact-pairs'];
-          headers.forEach((cell, i) => {
-            if (!rows.length || !rows.every(row => row[i] && parseValue(cellText(row[i])))) return;
-            const align = cell.properties.align || (i === 0 ? 'left' : 'right');
-            cell.properties.align = align;
-            for (const row of rows) {
-              row[i].properties.align = align;
-              row[i].properties.className = ['numeric-value'];
-            }
-          });
-        }
-      }
+      if (node.tagName === 'table' && !live) alignTable(node);
       if (!live && node.tagName === 'ol' && !node.properties.start) {
         const items = elements(node);
-        if (items.length >= 3 && items.length <= 8 && items.every(item => {
-          const first = item.children[0];
-          return first?.type === 'element' && first.tagName === 'strong' && item.children.length > 1;
-        })) node.properties.className = ['prose-steps'];
+        if (
+          items.length >= 3 &&
+          items.length <= 8 &&
+          items.every((item) => {
+            const first = item.children[0];
+            return first?.type === 'element' && first.tagName === 'strong' && item.children.length > 1;
+          })
+        )
+          node.properties.className = ['prose-steps'];
       }
       for (const child of elements(node)) visit(child);
     }
@@ -103,29 +111,50 @@ export function listView(node: Element): Chart | undefined {
 }
 
 function Narrative({ data, mode }: { data: Chart; mode: 'metrics' | 'timeline' | 'steps' }) {
-  if (mode === 'metrics') return (
-    <dl className="metrics">
-      {data.rows.map(([label, value], i) => <div key={i}><dt>{label}</dt><dd>{value}</dd></div>)}
-    </dl>
-  );
+  if (mode === 'metrics')
+    return (
+      <dl className="metrics">
+        {data.rows.map(([label, value], i) => (
+          <div key={i}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    );
   return (
     <ol className="timeline">
       {data.rows.map(([label, title, detail], i) => (
-        <li key={i}><small>{label}</small><strong>{title}</strong>{detail && <div>{detail}</div>}</li>
+        <li key={i}>
+          <small>{label}</small>
+          <strong>{title}</strong>
+          {detail && <div>{detail}</div>}
+        </li>
       ))}
     </ol>
   );
 }
 
-function Axis({ label, columns, current, choose }: {
-  label: string; columns: Chart['columns']; current: Chart['columns'][number]; choose: (index: number) => void;
+function Axis({
+  label,
+  columns,
+  current,
+  choose,
+}: {
+  label: string;
+  columns: Chart['columns'];
+  current: Chart['columns'][number];
+  choose: (index: number) => void;
 }) {
   if (columns.length < 2) return null;
   return (
     <div className="axis-choices" role="group" aria-label={label}>
       <span>{label}</span>
-      {columns.map(c => <button type="button" key={c.index} aria-pressed={current === c}
-        onClick={() => choose(c.index)}>{c.name}</button>)}
+      {columns.map((c) => (
+        <button type="button" key={c.index} aria-pressed={current === c} onClick={() => choose(c.index)}>
+          {c.name}
+        </button>
+      ))}
     </div>
   );
 }
@@ -142,7 +171,8 @@ function NumericView({ data, mode }: { data: Chart; mode: NumericMode }) {
         <div className="plot-tools axis-tools">
           {swap ? (
             <button type="button" className="swap-axes" onClick={() => setHorizontal(y.index)}>
-              <ArrowLeftRight />交换坐标轴
+              <ArrowLeftRight />
+              交换坐标轴
             </button>
           ) : (
             <>
@@ -152,8 +182,13 @@ function NumericView({ data, mode }: { data: Chart; mode: NumericMode }) {
           )}
         </div>
       )}
-      {mode === 'share' ? <Distribution data={data} y={y} /> : mode === 'bars' ? <Ranking data={data} y={y} /> :
-        <CoordinatePlot key={`${x.index}-${y.index}`} data={data} mode={mode} time={time} x={x} y={y} />}
+      {mode === 'share' ? (
+        <Distribution data={data} y={y} />
+      ) : mode === 'bars' ? (
+        <Ranking data={data} y={y} />
+      ) : (
+        <CoordinatePlot key={`${x.index}-${y.index}`} data={data} mode={mode} time={time} x={x} y={y} />
+      )}
     </>
   );
 }
@@ -166,9 +201,16 @@ function MatrixView({ data }: { data: Chart }) {
     <div className="matrix-view">
       <div className="axis-choices" role="group" aria-label="突出维度">
         <span>维度</span>
-        <button type="button" aria-pressed={!column} onClick={() => setColumn(undefined)}>全部</button>
+        <button type="button" aria-pressed={!column} onClick={() => setColumn(undefined)}>
+          全部
+        </button>
         {columns.map((name) => (
-          <button type="button" key={name} aria-pressed={column === name} onClick={() => setColumn(column === name ? undefined : name)}>
+          <button
+            type="button"
+            key={name}
+            aria-pressed={column === name}
+            onClick={() => setColumn(column === name ? undefined : name)}
+          >
             {name}
           </button>
         ))}
@@ -179,8 +221,12 @@ function MatrixView({ data }: { data: Chart }) {
           <thead>
             <tr>
               {data.headers.map((header, index) => (
-                <th key={index} scope="col" aria-pressed={index > 0 ? column === header : undefined}
-                  className={column && index > 0 ? (column === header ? 'is-focus' : 'is-dim') : undefined}>
+                <th
+                  key={index}
+                  scope="col"
+                  aria-pressed={index > 0 ? column === header : undefined}
+                  className={column && index > 0 ? (column === header ? 'is-focus' : 'is-dim') : undefined}
+                >
                   {header}
                 </th>
               ))}
@@ -189,9 +235,20 @@ function MatrixView({ data }: { data: Chart }) {
           <tbody>
             {data.rows.map((row, rowIndex) => (
               <tr key={rowIndex}>
-                {row.map((cell, index) => index === 0
-                  ? <th key={index} scope="row">{cell}</th>
-                  : <td key={index} className={column ? (column === data.headers[index] ? 'is-focus' : 'is-dim') : undefined}>{cell}</td>)}
+                {row.map((cell, index) =>
+                  index === 0 ? (
+                    <th key={index} scope="row">
+                      {cell}
+                    </th>
+                  ) : (
+                    <td
+                      key={index}
+                      className={column ? (column === data.headers[index] ? 'is-focus' : 'is-dim') : undefined}
+                    >
+                      {cell}
+                    </td>
+                  )
+                )}
               </tr>
             ))}
           </tbody>
@@ -201,15 +258,7 @@ function MatrixView({ data }: { data: Chart }) {
   );
 }
 
-export function DataTable({
-  data,
-  children,
-  list = false,
-}: {
-  data: Chart;
-  children: ReactNode;
-  list?: boolean;
-}) {
+export function DataTable({ data, children, list = false }: { data: Chart; children: ReactNode; list?: boolean }) {
   const [mode, choose] = useClipView(data.options);
   function saveData() {
     downloadText(tableJson(data), '表格数据.json', 'application/json;charset=utf-8');
@@ -217,7 +266,7 @@ export function DataTable({
   return (
     <div className="visual-table">
       <div className="plot-tools view-tools" role="group" aria-label="展示方式">
-        {data.options.map(m => (
+        {data.options.map((m) => (
           <button type="button" key={m} aria-pressed={m === mode} onClick={() => choose(m)}>
             {list && m === 'table' ? '原列表' : tableModeLabels[m]}
           </button>
@@ -230,8 +279,12 @@ export function DataTable({
       {mode === 'diagram' && data.source && <Diagram key={data.source} raw={data.source} />}
       {mode === 'matrix' && <MatrixView data={data} />}
       {(mode === 'steps' || mode === 'timeline' || mode === 'metrics') && <Narrative data={data} mode={mode} />}
-      {(mode === 'line' || mode === 'scatter' || mode === 'bars' || mode === 'share') && <NumericView data={data} mode={mode} />}
-      <div hidden={mode !== 'table'} className="plot-original">{children}</div>
+      {(mode === 'line' || mode === 'scatter' || mode === 'bars' || mode === 'share') && (
+        <NumericView data={data} mode={mode} />
+      )}
+      <div hidden={mode !== 'table'} className="plot-original">
+        {children}
+      </div>
     </div>
   );
 }

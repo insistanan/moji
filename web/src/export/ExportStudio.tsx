@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X } from 'lucide-react';
-import type { ChatChoice, Settings } from '@shared/contracts.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Settings } from '@shared/settings/channels.ts';
 import type { ExportCard, ExportRecord } from '@shared/export/protocol.ts';
-import { api, describe } from '../api.ts';
+import { api, describe } from '../api/index.ts';
 import { useDialog } from '../ui/useDialog.ts';
 import './studio.css';
 
@@ -41,16 +42,9 @@ const stateLabel: Record<string, string> = {
   stale: '来源失效',
 };
 
-export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onBackToText }: Props) {
-  const dialogRef = useDialog();
+function useStudioRecord(exportId: string, sessionId: string) {
   const [record, setRecord] = useState<ExportRecord>();
   const [loadError, setLoadError] = useState('');
-  const [view, setView] = useState<'auto' | 'select' | 'preview'>('auto');
-  const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState('');
-  const [actionError, setActionError] = useState('');
-  const activeChat = chat ?? record?.chat ?? settings?.chat;
-
   const latest = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++latest.current;
@@ -93,16 +87,38 @@ export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onB
     const timer = window.setTimeout(() => void refresh(), 1600);
     return () => window.clearTimeout(timer);
   }, [working, record, refresh]);
-
+  return { record, working, loadError, refresh };
+}
+function studioView(
+  record: ExportRecord | undefined,
+  working: boolean | undefined,
+  view: 'auto' | 'select' | 'preview'
+) {
   const version = record?.currentVersion ?? null;
   const spec = record && version ? record.specs[String(version)] : undefined;
   const proposal = record?.proposal?.data;
   const showSelect =
     !!record && !working && (view === 'select' || !spec || (view === 'auto' && record.state === 'awaiting_selection'));
   const showPreview = !!record && !!spec && !working && !showSelect;
+  return { version, spec, proposal, showSelect, showPreview };
+}
+export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onBackToText }: Props) {
+  const dialogRef = useDialog();
+  const { record, working, loadError, refresh } = useStudioRecord(exportId, sessionId);
+  const [view, setView] = useState<'auto' | 'select' | 'preview'>('auto');
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+  const activeChat = chat ?? record?.chat ?? settings?.chat;
 
-  function close() {
-    onClose();
+  const { version, spec, proposal, showSelect, showPreview } = studioView(record, working, view);
+  function studioTitle() {
+    return (
+      <div className="ai-studio-title">
+        <small>{stateLabel[record?.state ?? ''] ?? '加载中'}</small>
+        <strong>{spec?.title ?? proposal?.direction?.slice(0, 40) ?? 'AI 设计网页'}</strong>
+      </div>
+    );
   }
 
   return createPortal(
@@ -112,15 +128,12 @@ export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onB
       aria-label="AI 设计网页"
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        onClose();
       }}
     >
       <section className="ai-studio-sheet">
         <header className="ai-studio-head">
-          <div className="ai-studio-title">
-            <small>{stateLabel[record?.state ?? ''] ?? '加载中'}</small>
-            <strong>{spec?.title ?? proposal?.direction?.slice(0, 40) ?? 'AI 设计网页'}</strong>
-          </div>
+          {studioTitle()}
           <div className="ai-studio-head-actions">
             {spec && !working && (
               <button
@@ -132,7 +145,7 @@ export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onB
                 {showSelect ? '返回作品' : '返回选材'}
               </button>
             )}
-            <button type="button" className="icon" aria-label="收起" title="收起面板，生成会继续" onClick={close}>
+            <button type="button" className="icon" aria-label="收起" title="收起面板，生成会继续" onClick={onClose}>
               <X />
             </button>
           </div>
@@ -163,7 +176,7 @@ export function ExportStudio({ exportId, sessionId, chat, settings, onClose, onB
             onError={setActionError}
             onPreview={() => setView('preview')}
             onRefresh={refresh}
-            onClose={close}
+            onClose={onClose}
           />
         )}
         {record && !showSelect && !showPreview && (

@@ -112,6 +112,58 @@ export function SplitPicker({ split }: { split: Split }) {
     if (!open) setSize(undefined);
     if (choices < 2) show(false);
   }, [open, choices]);
+  function layoutOptions() {
+    return (
+      <>
+        <div className="split-caption">
+          <span>分屏布局</span>
+          {!!count && (
+            <button
+              type="button"
+              onClick={() => {
+                dismiss();
+                exit();
+              }}
+            >
+              退出分屏
+            </button>
+          )}
+        </div>
+        {split.maxSize > 2 && (
+          <div className="split-sizes">
+            {Array.from({ length: split.maxSize - 1 }, (_, i) => (
+              <button type="button" key={i} aria-pressed={i + 2 === selectedSize} onClick={() => setSize(i + 2)}>
+                {i + 2} 屏
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          className="split-options"
+          style={{ gridTemplateColumns: `repeat(${options.length <= 2 || options.length === 4 ? 2 : 3}, 1fr)` }}
+        >
+          {options.map(({ label, style }, index) => (
+            <button
+              type="button"
+              key={label}
+              aria-pressed={count === selectedSize && currentLayout === index}
+              onClick={() => {
+                dismiss();
+                selectLayout(index, selectedSize);
+              }}
+            >
+              <span className="split-preview" aria-hidden="true" style={style}>
+                {Array.from({ length: selectedSize }, (_, i) => (
+                  <i key={i} data-tile={i} />
+                ))}
+              </span>
+              {label}
+            </button>
+          ))}
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <button
@@ -130,7 +182,9 @@ export function SplitPicker({ split }: { split: Split }) {
         onPointerLeave={(e) => {
           if (e.pointerType === 'mouse' && !panel.current?.contains(document.activeElement)) show(false, 200);
         }}
-        onPointerDown={(e) => { touch.current = e.pointerType !== 'mouse'; }}
+        onPointerDown={(e) => {
+          touch.current = e.pointerType !== 'mouse';
+        }}
         onKeyDown={(e) => {
           if (e.key !== 'ArrowDown') return;
           e.preventDefault();
@@ -149,49 +203,23 @@ export function SplitPicker({ split }: { split: Split }) {
       >
         <Grid2X2 />
       </button>
-      {open && createPortal(
-        <div
-          ref={panel}
-          id={id}
-          className="split-picker"
-          role="group"
-          aria-label="分屏布局"
-          onPointerEnter={() => show(true)}
-          onPointerLeave={(e) => {
-            if (e.pointerType === 'mouse' && !e.currentTarget.matches(':has(:focus-visible)')) show(false, 200);
-          }}
-        >
-          <div className="split-caption">
-            <span>分屏布局</span>
-            {!!count && <button type="button" onClick={() => { dismiss(); exit(); }}>退出分屏</button>}
-          </div>
-          {split.maxSize > 2 && (
-            <div className="split-sizes">
-              {Array.from({ length: split.maxSize - 1 }, (_, i) => (
-                <button type="button" key={i} aria-pressed={i + 2 === selectedSize} onClick={() => setSize(i + 2)}>
-                  {i + 2} 屏
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="split-options" style={{ gridTemplateColumns: `repeat(${options.length <= 2 || options.length === 4 ? 2 : 3}, 1fr)` }}>
-            {options.map(({ label, style }, index) => (
-              <button
-                type="button"
-                key={label}
-                aria-pressed={count === selectedSize && currentLayout === index}
-                onClick={() => { dismiss(); selectLayout(index, selectedSize); }}
-              >
-                <span className="split-preview" aria-hidden="true" style={style}>
-                  {Array.from({ length: selectedSize }, (_, i) => <i key={i} data-tile={i} />)}
-                </span>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>,
-        document.body
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={panel}
+            id={id}
+            className="split-picker"
+            role="group"
+            aria-label="分屏布局"
+            onPointerEnter={() => show(true)}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse' && !e.currentTarget.matches(':has(:focus-visible)')) show(false, 200);
+            }}
+          >
+            {layoutOptions()}
+          </div>,
+          document.body
+        )}
     </>
   );
 }
@@ -223,7 +251,9 @@ export function EmptyTile({ split, tile }: { split: Split; tile: number }) {
       }}
     >
       {tile === 0 && !split.views.some((p) => p.place === 'center' && p.tile !== undefined) && (
-        <div className="pane-head"><SplitPicker split={split} /></div>
+        <div className="pane-head">
+          <SplitPicker split={split} />
+        </div>
       )}
       <button
         type="button"
@@ -241,22 +271,29 @@ export function EmptyTile({ split, tile }: { split: Split; tile: number }) {
       >
         <Plus />
       </button>
-      {open && createPortal(
-        <div className="split-picker split-branches" ref={panel} id={id} role="group" aria-label="添加对话">
-          <div className="split-caption">添加对话</div>
-          {split.candidates.length > 6 && (
-            <input type="search" aria-label="搜索分支" placeholder="搜索分支" value={query} onChange={(e) => setQuery(e.target.value)} />
-          )}
-          {matches.map((candidate) => (
-            <button key={candidate.key ?? candidate.id} type="button" onClick={() => split.fill(tile, candidate)}>
-              <span>{candidate.title}</span>
-              {candidate.state && <small>{candidate.state}</small>}
-            </button>
-          ))}
-          {!matches.length && <p>{query ? '没有匹配的分支' : '暂无其他分支'}</p>}
-        </div>,
-        document.body
-      )}
+      {open &&
+        createPortal(
+          <div className="split-picker split-branches" ref={panel} id={id} role="group" aria-label="添加对话">
+            <div className="split-caption">添加对话</div>
+            {split.candidates.length > 6 && (
+              <input
+                type="search"
+                aria-label="搜索分支"
+                placeholder="搜索分支"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            )}
+            {matches.map((candidate) => (
+              <button key={candidate.key ?? candidate.id} type="button" onClick={() => split.fill(tile, candidate)}>
+                <span>{candidate.title}</span>
+                {candidate.state && <small>{candidate.state}</small>}
+              </button>
+            ))}
+            {!matches.length && <p>{query ? '没有匹配的分支' : '暂无其他分支'}</p>}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

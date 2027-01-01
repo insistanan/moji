@@ -1,5 +1,6 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import type { ChatChoice, Conversation } from '@shared/contracts.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Conversation } from '@shared/chat/messages.ts';
 import { box, type Box, type Branch, type Pane } from './Desktop.tsx';
 
 const limit = 5;
@@ -42,8 +43,7 @@ interface Props {
   hasQuotes: (key: string) => boolean;
 }
 
-export function useSplit({ panes, setPanes, center, branches, items, isArchived, modelFor, hasQuotes }: Props) {
-  const [split, setSplit] = useState<Split>();
+function splitFamily({ panes, center, branches, items, isArchived }: Props, split?: Split) {
   const anchor = split?.anchor ?? center.id;
   const family = anchor ? familyOf(anchor, branches) : new Set<string>();
   const byId = new Map(items.map((item) => [item.id, item]));
@@ -55,6 +55,12 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
     return p.place !== 'rest' || !item || !isArchived(item);
   });
   const history = items.filter((item) => family.has(item.id) && !opened.has(item.id) && !isArchived(item));
+  return { anchor, byId, related, history };
+}
+export function useSplit(props: Props) {
+  const { panes, setPanes, center, modelFor, hasQuotes } = props;
+  const [split, setSplit] = useState<Split>();
+  const { anchor, byId, related, history } = splitFamily(props, split);
   const slots = split?.slots ?? [];
   const count = slots.length;
   const choices = count || Math.min(limit, related.length + history.length);
@@ -74,9 +80,9 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
     if (!split) return;
     setSplit(undefined);
     if (split.temporary.size) {
-      setPanes((all) => all.filter((p) =>
-        !split.temporary.has(p.key) || p.place !== 'rest' || p.parked || p.dirty || hasQuotes(p.key)
-      ));
+      setPanes((all) =>
+        all.filter((p) => !split.temporary.has(p.key) || p.place !== 'rest' || p.parked || p.dirty || hasQuotes(p.key))
+      );
     }
   }
   function restore(id: string): Pane {
@@ -132,7 +138,7 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
     if (!split) return;
     const overlays = new Map(split.overlays);
     overlays.delete(key);
-    setSplit({ ...split, overlays, slots: slots.map((k) => k === key ? null : k) });
+    setSplit({ ...split, overlays, slots: slots.map((k) => (k === key ? null : k)) });
   }
   function float(key: string, change: Partial<Box>) {
     if (!split) return;
@@ -140,7 +146,7 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
     const { x, y, width, height } = { ...base, ...change };
     const overlays = new Map(split.overlays);
     overlays.set(key, { x, y, width, height, order: Date.now() });
-    setSplit({ ...split, overlays, slots: slots.map((k) => k === key ? null : k) });
+    setSplit({ ...split, overlays, slots: slots.map((k) => (k === key ? null : k)) });
   }
   function fill(tile: number, candidate: { key?: string; id?: string }) {
     if (!split || slots[tile] !== null) return;
@@ -152,7 +158,7 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
     const temporary = new Set(split.temporary);
     if (extra) temporary.add(key);
     showPanes(extra ? [extra] : [], key);
-    const next = slots.map((k) => k === key ? null : k);
+    const next = slots.map((k) => (k === key ? null : k));
     next[tile] = key;
     setSplit({ ...split, slots: next, overlays, temporary });
   }
@@ -172,14 +178,31 @@ export function useSplit({ panes, setPanes, center, branches, items, isArchived,
   }
 
   // 分屏只投影显示位置，拖出时不改变原来的停靠位置和窗口尺寸。
-  const views = split ? panes.map((p): Pane => {
-    const tile = slots.indexOf(p.key);
-    const overlay = split.overlays.get(p.key);
-    if (tile < 0 && !overlay) return { ...p, place: 'rest', parked: true };
-    const place = p === center ? 'center' : 'float';
-    return overlay ? { ...p, ...overlay, place, detached: true } : { ...p, place, tile };
-  }) : panes;
+  const views = split
+    ? panes.map((p): Pane => {
+        const tile = slots.indexOf(p.key);
+        const overlay = split.overlays.get(p.key);
+        if (tile < 0 && !overlay) return { ...p, place: 'rest', parked: true };
+        const place = p === center ? 'center' : 'float';
+        return overlay ? { ...p, ...overlay, place, detached: true } : { ...p, place, tile };
+      })
+    : panes;
   const successor = [...slots, ...(split?.overlays.keys() ?? [])].find((key) => key && key !== center.key);
   const maxSize = Math.min(limit, Math.max(choices, related.length + history.length));
-  return { views, count, choices, maxSize, currentLayout, selectLayout, exit, include, remove, float, fill, slots, candidates, successor };
+  return {
+    views,
+    count,
+    choices,
+    maxSize,
+    currentLayout,
+    selectLayout,
+    exit,
+    include,
+    remove,
+    float,
+    fill,
+    slots,
+    candidates,
+    successor,
+  };
 }

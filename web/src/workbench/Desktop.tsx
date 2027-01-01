@@ -14,8 +14,9 @@ import {
   X,
   CornerUpLeft,
 } from 'lucide-react';
-import type { ChatChoice, Conversation } from '@shared/contracts.ts';
-import { request, describe } from '../api.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Conversation } from '@shared/chat/messages.ts';
+import { request, describe } from '../api/index.ts';
 
 export type Branch = { session: string; parent: string; node: string; boundary: string };
 export type Place = 'center' | 'right' | 'left' | 'float' | 'rest';
@@ -68,19 +69,21 @@ export function arrange(panes: Pane[], key: string, patch: Partial<Pane>, blank?
     order: Date.now(),
   });
   const mobile = matchMedia('(max-width: 900px)').matches;
-  return panes.map((p) => {
-    if (p === pane) return { ...p, ...patch, parked: dest === 'rest', order: Date.now() };
+  const moving = pane;
+  function placePane(p: Pane): Pane {
+    if (p === moving) return { ...p, ...patch, parked: dest === 'rest', order: Date.now() };
     if (dest === 'center' && p === center && !p.id && !p.origin) return { ...p, place: 'rest' };
     if (p === promoted) return { ...swap(p, center), parked: false };
     if (dest === 'center' && p === center)
-      return pane.place === 'rest' || mobile
-        ? { ...p, place: 'rest', parked: pane.place !== 'rest' }
-        : swap(p, pane);
+      return moving.place === 'rest' || mobile
+        ? { ...p, place: 'rest', parked: moving.place !== 'rest' }
+        : swap(p, moving);
     if (mobile && dest === 'center' && p.place !== 'rest') return { ...p, place: 'rest', parked: true };
     if (mobile && (dest === 'left' || dest === 'right') && p.place === dest)
       return { ...p, place: 'rest', parked: true };
     return p;
-  });
+  }
+  return panes.map(placePane);
 }
 
 export function box(place: Place, n = 0): Box {
@@ -97,38 +100,17 @@ export function box(place: Place, n = 0): Box {
 export type Open = (id?: string, place?: Place, locate?: string) => void;
 export type Move = (key: string, change: Partial<Box>) => void;
 
-// 拖动过程中不更改组件所在层级，放下时才交换布局槽位。
-export function Frame({
-  availableCenter = true,
-  pane,
-  move,
-  controls,
-  title,
-  children,
-  close,
-  focus,
-}: {
-  availableCenter?: boolean;
-  pane: Box;
-  move: Move;
-  controls?: ReactNode;
-  title: ReactNode;
-  children: ReactNode;
-  close?: () => void;
-  focus?: () => void;
-}) {
+function useFrameDrag(pane: Box, move: Move, availableCenter: boolean) {
   const root = useRef<HTMLDivElement>(null);
-  const reduced = useReducedMotion();
   const [drop, setDrop] = useState<Place>();
   const { place, key } = pane;
   const central = place === 'center';
-  const layer = Math.max(0, Math.floor(pane.order - performance.timeOrigin));
   const tiled = pane.tile !== undefined;
-  const floating = !tiled && (place === 'float' || !!pane.detached);
-  const inSplit = tiled || !!pane.detached;
   const dragged = useRef(false);
   const latestMove = useRef(move);
-  useLayoutEffect(() => { latestMove.current = move; }, [move]);
+  useLayoutEffect(() => {
+    latestMove.current = move;
+  }, [move]);
 
   function startSplitDrag(e: PointerEvent<HTMLElement>) {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -141,8 +123,8 @@ export function Frame({
     const rect = node.getBoundingClientRect();
     const startX = e.clientX;
     const startY = e.clientY;
-    const width = Math.min(bounds.width, tiled ? Math.min(560, Math.max(330, rect.width * .78)) : rect.width);
-    const height = Math.min(bounds.height, tiled ? Math.min(520, Math.max(290, rect.height * .85)) : rect.height);
+    const width = Math.min(bounds.width, tiled ? Math.min(560, Math.max(330, rect.width * 0.78)) : rect.width);
+    const height = Math.min(bounds.height, tiled ? Math.min(520, Math.max(290, rect.height * 0.85)) : rect.height);
     const offsetX = Math.min(width - 28, startX - rect.left);
     const offsetY = startY - rect.top;
     let next: Partial<Box> | undefined;
@@ -163,15 +145,24 @@ export function Frame({
       const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('.split-empty');
       if (hit && canvas.contains(hit)) {
         const slot = hit.getBoundingClientRect();
-        const distance = Math.hypot(event.clientX - slot.left - slot.width / 2, event.clientY - slot.top - slot.height / 2);
+        const distance = Math.hypot(
+          event.clientX - slot.left - slot.width / 2,
+          event.clientY - slot.top - slot.height / 2
+        );
         if (distance <= 58) {
           vacancy = hit;
           vacancy.dataset.over = 'true';
         }
       }
-      next = vacancy ? { tile: Number(vacancy.dataset.tile) } : {
-        place: 'float', width, height, x: left + canvas.scrollLeft, y: top + canvas.scrollTop,
-      };
+      next = vacancy
+        ? { tile: Number(vacancy.dataset.tile) }
+        : {
+            place: 'float',
+            width,
+            height,
+            x: left + canvas.scrollLeft,
+            y: top + canvas.scrollTop,
+          };
     }
     function finish(event: globalThis.PointerEvent) {
       grip.removeEventListener('pointermove', drag);
@@ -250,8 +241,103 @@ export function Frame({
     grip.addEventListener('pointerup', finish);
     grip.addEventListener('lostpointercapture', finish);
   }
+  return { root, drop, start, startSplitDrag, dragged };
+}
+type FrameProps = {
+  availableCenter?: boolean;
+  pane: Box;
+  move: Move;
+  controls?: ReactNode;
+  title: ReactNode;
+  children: ReactNode;
+  close?: () => void;
+  focus?: () => void;
+};
+function FrameHeader({
+  title,
+  controls,
+  close,
+  availableCenter,
+  pane,
+  move,
+  drag,
+}: Omit<FrameProps, 'children' | 'focus'> & { drag: ReturnType<typeof useFrameDrag> }) {
+  const { start, startSplitDrag, dragged } = drag;
+  const { place, key } = pane;
+  const central = place === 'center';
+  const tiled = pane.tile !== undefined;
+  const floating = !tiled && (place === 'float' || !!pane.detached);
+  const inSplit = tiled || !!pane.detached;
   const promote = () =>
     move(key, { place: !availableCenter ? (place === 'float' ? 'right' : 'float') : central ? 'float' : 'center' });
+  function handleGripKey(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (inSplit) {
+      if (e.key === 'Enter' && tiled) move(key, { place: 'float' });
+      return;
+    }
+    if (e.key === 'Enter') promote();
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') move(key, { place: e.key === 'ArrowLeft' ? 'left' : 'right' });
+  }
+  return (
+    <div
+      className="pane-head"
+      onPointerDown={inSplit ? startSplitDrag : undefined}
+      onClickCapture={(e) => {
+        if (dragged.current && e.detail && (e.target as Element).closest('.branch-title, .pane-grip')) {
+          e.stopPropagation();
+          dragged.current = false;
+        }
+      }}
+    >
+      <button
+        className="pane-grip"
+        title={inSplit ? '拖动窗口' : '拖动窗口 · 双击切换位置'}
+        aria-label="移动窗口"
+        onPointerDown={inSplit ? undefined : (e) => start(e)}
+        onDoubleClick={inSplit ? undefined : promote}
+        onKeyDown={handleGripKey}
+      >
+        <GripVertical />
+      </button>
+      <div className="pane-name">{title}</div>
+      {controls}
+      {availableCenter && !central && (
+        <button title="设为主对话" aria-label="设为主对话" onClick={promote}>
+          <Maximize2 />
+        </button>
+      )}
+      {!central && !inSplit && (
+        <button
+          title={floating ? '停靠右侧' : '转为浮窗'}
+          aria-label={floating ? '停靠右侧' : '转为浮窗'}
+          onClick={() => move(key, { place: floating ? 'right' : 'float' })}
+        >
+          {floating ? <Columns2 /> : <PanelsTopLeft />}
+        </button>
+      )}
+      {!central && (
+        <button title="收起" aria-label="收起" onClick={() => move(key, { place: 'rest' })}>
+          <Minus />
+        </button>
+      )}
+      {close && (
+        <button title="关闭" aria-label="关闭" onClick={close}>
+          <X />
+        </button>
+      )}
+    </div>
+  );
+}
+// 拖动过程中不更改组件所在层级，放下时才交换布局槽位。
+export function Frame({ availableCenter = true, pane, move, controls, title, children, close, focus }: FrameProps) {
+  const drag = useFrameDrag(pane, move, availableCenter);
+  const { root, drop, start } = drag;
+  const reduced = useReducedMotion();
+  const { place, key } = pane;
+  const central = place === 'center';
+  const layer = Math.max(0, Math.floor(pane.order - performance.timeOrigin));
+  const tiled = pane.tile !== undefined;
+  const floating = !tiled && (place === 'float' || !!pane.detached);
   return (
     <>
       <motion.div
@@ -283,61 +369,15 @@ export function Frame({
         }
       >
         {title && (
-          <div
-            className="pane-head"
-            onPointerDown={inSplit ? startSplitDrag : undefined}
-            onClickCapture={(e) => {
-              if (dragged.current && e.detail && (e.target as Element).closest('.branch-title, .pane-grip')) {
-                e.stopPropagation();
-                dragged.current = false;
-              }
-            }}
-          >
-            <button
-              className="pane-grip"
-              title={inSplit ? '拖动窗口' : '拖动窗口 · 双击切换位置'}
-              aria-label="移动窗口"
-              onPointerDown={inSplit ? undefined : (e) => start(e)}
-              onDoubleClick={inSplit ? undefined : promote}
-              onKeyDown={(e) => {
-                if (inSplit) {
-                  if (e.key === 'Enter' && tiled) move(key, { place: 'float' });
-                  return;
-                }
-                if (e.key === 'Enter') promote();
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-                  move(key, { place: e.key === 'ArrowLeft' ? 'left' : 'right' });
-              }}
-            >
-              <GripVertical />
-            </button>
-            <div className="pane-name">{title}</div>
-            {controls}
-            {availableCenter && !central && (
-              <button title="设为主对话" aria-label="设为主对话" onClick={promote}>
-                <Maximize2 />
-              </button>
-            )}
-            {!central && !inSplit && (
-              <button
-                title={floating ? '停靠右侧' : '转为浮窗'}
-                aria-label={floating ? '停靠右侧' : '转为浮窗'}
-                onClick={() => move(key, { place: floating ? 'right' : 'float' })}
-              >
-                {floating ? <Columns2 /> : <PanelsTopLeft />}
-              </button>
-            )}
-            {!central && (
-              <button title="收起" aria-label="收起" onClick={() => move(key, { place: 'rest' })}>
-                <Minus />
-              </button>
-            )}
-            {close && (
-              <button title="关闭" aria-label="关闭" onClick={close}>
-                <X />
-              </button>
-            )}
-          </div>
+          <FrameHeader
+            title={title}
+            controls={controls}
+            close={close}
+            availableCenter={availableCenter}
+            pane={pane}
+            move={move}
+            drag={drag}
+          />
         )}
         {children}
         {!central && !tiled && (
@@ -361,6 +401,22 @@ export function Frame({
   );
 }
 
+function branchRows(items: Conversation[], branches: Branch[], pane: Pane, expanded: boolean) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const links = new Map(branches.map((b) => [b.session, b]));
+  const id = pane.id ?? pane.origin?.parent;
+  let root = id;
+  while (root && links.has(root)) root = links.get(root)!.parent;
+  const rows: { item: Conversation; level: number }[] = [];
+  function visit(key: string, level: number) {
+    const item = byId.get(key);
+    if (item) rows.push({ item, level });
+    for (const b of branches) if (b.parent === key) visit(b.session, level + 1);
+  }
+  if (expanded && root) visit(root, 0);
+  const label = pane.id ? (byId.get(pane.id)?.title ?? '探索路径') : '继续探索';
+  return { links, rows, label };
+}
 export function BranchMenu({
   pane,
   branches,
@@ -390,19 +446,7 @@ export function BranchMenu({
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [expanded]);
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const links = new Map(branches.map((b) => [b.session, b]));
-  const id = pane.id ?? pane.origin?.parent;
-  let root = id;
-  while (root && links.has(root)) root = links.get(root)!.parent;
-  const rows: { item: Conversation; level: number }[] = [];
-  function visit(key: string, level: number) {
-    const item = byId.get(key);
-    if (item) rows.push({ item, level });
-    for (const b of branches) if (b.parent === key) visit(b.session, level + 1);
-  }
-  if (expanded && root) visit(root, 0);
-  const label = pane.id ? (byId.get(pane.id)?.title ?? '探索路径') : '继续探索';
+  const { links, rows, label } = branchRows(items, branches, pane, expanded);
   return (
     <div
       ref={ref}
@@ -422,13 +466,15 @@ export function BranchMenu({
             const branch = links.get(item.id);
             const window = panes.find((p) => p.id === item.id);
             const position = window?.place;
-            const location = position && {
-              center: '主对话',
-              float: window.tile === undefined ? '浮窗' : '分屏',
-              left: '左侧',
-              right: '右侧',
-              rest: '收起',
-            }[position];
+            const location =
+              position &&
+              {
+                center: '主对话',
+                float: window.tile === undefined ? '浮窗' : '分屏',
+                left: '左侧',
+                right: '右侧',
+                rest: '收起',
+              }[position];
             const state =
               item.status === 'waiting'
                 ? '待确认'

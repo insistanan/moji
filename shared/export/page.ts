@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { mermaidLimits } from './mermaid.ts';
+import { mermaidLimits } from '../visual/mermaid.ts';
 import { visualViewSchema, type VisualView } from '../visual/resource.ts';
 
 // PageSpec v1：作品协议。只描述可执行能力，拒绝未知字段、自由 HTML、脚本、内联样式与外链输入。

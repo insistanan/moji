@@ -6,7 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router, json, raw } from 'express';
 import { z } from 'zod';
-import { AgentServiceError, defineTool, type InternalMessage } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { defineTool } from '@agent/tools/index.ts';
+import type { InternalMessage } from '@agent/host.ts';
 import {
   defaults,
   documentRef,
@@ -518,80 +520,93 @@ export function createDocuments(db: DatabaseSync) {
           return true;
         }
         const items = input.batch ?? [input];
+        type RequestItem = (typeof items)[number];
+        function pageRange(item: RequestItem) {
+          const { region } = item;
+          if (region && (region[2] <= 0 || region[3] <= 0 || region[0] + region[2] > 1 || region[1] + region[3] > 1))
+            throw new Error('图片区域无效。');
+          const start = item.page ?? 1,
+            end = item.endPage ?? start;
+          if (end < start || end - start >= 20) throw new Error('一次可读连续 1 至 20 页。');
+          return { start, end };
+        }
+        async function readPages(item: RequestItem, index: number, id: string, offset: number) {
+          const { view } = item;
+          const { start, end } = pageRange(item);
+          for (let page = start; page <= end; page++) {
+            ctx.signal.throwIfAborted();
+            if (budget <= 0 || (images.length >= 4 && view === 'visual')) {
+              limited = true;
+              results.push({ index, nextPage: page });
+              break;
+            }
+            const params = {
+              ...item,
+              id,
+              page,
+              limit: Math.min(budget, Math.max(1000, Math.floor(budget / (items.length - index)))),
+            };
+            let row = await invoke('read', params);
+            for (let n = 0; 'pending' in row && n < 6; n++) {
+              await delay(300, undefined, { signal: ctx.signal });
+              row = await invoke('read', params);
+            }
+            if ('data' in row && typeof row.data === 'string') {
+              const { data, ...meta } = row;
+              if (push({ ...meta, index, image: images.length + 1 })) images.push(data);
+              else results.push({ index, nextPage: page });
+            } else if (!push({ ...row, index })) {
+              results.push({ index, nextPage: page, next: offset });
+              break;
+            } else if ('text' in row && typeof row.text === 'string') budget -= row.text.length;
+            if ('pending' in row || 'outline' in row) break;
+            if ('next' in row && row.next !== undefined) {
+              limited = true;
+              break;
+            }
+          }
+        }
+        async function readItem(item: RequestItem, index: number) {
+          const { path, query, source: id, view } = item;
+          if (id && !docs.has(id)) throw new Error('附件不在当前路径中。');
+          if (path !== undefined && !entryPath.safeParse(path).success) throw new Error('请使用目录中的相对路径。');
+          const offset = item.offset ?? 0;
+          if (query) {
+            const data = await invoke('search', id ? [id] : [...docs.keys()], query, path, offset);
+            if (Array.isArray(data)) throw new Error('搜索结果格式异常。');
+            let n = 0;
+            for (const hit of data.hits) {
+              if (!push(hit)) break;
+              n++;
+            }
+            results.push({
+              index,
+              hits: n,
+              incomplete: data.incomplete,
+              next: n < data.hits.length ? offset + n : data.next,
+            });
+            return;
+          }
+          if (!id) {
+            push({
+              index,
+              total: docs.size,
+              documents: [...docs.values()].slice(offset, offset + 15),
+              next: offset + 15 < docs.size ? offset + 15 : undefined,
+            });
+            return;
+          }
+          if (view === 'list' || item.filename || (!path && docs.get(id)!.count > 1)) {
+            const row = await invoke('listing', id, path, item.filename, offset);
+            if (!push(row)) results.push({ index, next: offset, error: '请单独列出此目录。' });
+            return;
+          }
+          await readPages(item, index, id, offset);
+        }
         for (const [index, item] of items.entries()) {
           ctx.signal.throwIfAborted();
           try {
-            const { path, query, source: id, view, region } = item;
-            if (id && !docs.has(id)) throw new Error('附件不在当前路径中。');
-            if (path !== undefined && !entryPath.safeParse(path).success) throw new Error('请使用目录中的相对路径。');
-            const offset = item.offset ?? 0;
-            if (query) {
-              const data = await invoke('search', id ? [id] : [...docs.keys()], query, path, offset);
-              if (Array.isArray(data)) throw new Error('搜索结果格式异常。');
-              let n = 0;
-              for (const hit of data.hits) {
-                if (!push(hit)) break;
-                n++;
-              }
-              results.push({
-                index,
-                hits: n,
-                incomplete: data.incomplete,
-                next: n < data.hits.length ? offset + n : data.next,
-              });
-              continue;
-            }
-            if (!id) {
-              push({
-                index,
-                total: docs.size,
-                documents: [...docs.values()].slice(offset, offset + 15),
-                next: offset + 15 < docs.size ? offset + 15 : undefined,
-              });
-              continue;
-            }
-            if (view === 'list' || item.filename || (!path && docs.get(id)!.count > 1)) {
-              const row = await invoke('listing', id, path, item.filename, offset);
-              if (!push(row)) results.push({ index, next: offset, error: '请单独列出此目录。' });
-              continue;
-            }
-            if (region && (region[2] <= 0 || region[3] <= 0 || region[0] + region[2] > 1 || region[1] + region[3] > 1))
-              throw new Error('图片区域无效。');
-            const start = item.page ?? 1,
-              end = item.endPage ?? start;
-            if (end < start || end - start >= 20) throw new Error('一次可读连续 1 至 20 页。');
-            for (let page = start; page <= end; page++) {
-              ctx.signal.throwIfAborted();
-              if (budget <= 0 || (images.length >= 4 && view === 'visual')) {
-                limited = true;
-                results.push({ index, nextPage: page });
-                break;
-              }
-              const params = {
-                ...item,
-                id,
-                page,
-                limit: Math.min(budget, Math.max(1000, Math.floor(budget / (items.length - index)))),
-              };
-              let row = await invoke('read', params);
-              for (let n = 0; 'pending' in row && n < 6; n++) {
-                await delay(300, undefined, { signal: ctx.signal });
-                row = await invoke('read', params);
-              }
-              if ('data' in row && typeof row.data === 'string') {
-                const { data, ...meta } = row;
-                if (push({ ...meta, index, image: images.length + 1 })) images.push(data);
-                else results.push({ index, nextPage: page });
-              } else if (!push({ ...row, index })) {
-                results.push({ index, nextPage: page, next: offset });
-                break;
-              } else if ('text' in row && typeof row.text === 'string') budget -= row.text.length;
-              if ('pending' in row || 'outline' in row) break;
-              if ('next' in row && row.next !== undefined) {
-                limited = true;
-                break;
-              }
-            }
+            await readItem(item, index);
           } catch (error) {
             ctx.signal.throwIfAborted();
             results.push({ index, error: (error as Error).message.slice(0, 240) });

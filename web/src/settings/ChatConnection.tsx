@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Plus, RefreshCw, X } from 'lucide-react';
-import { protocols, type ChatChannel, type Protocol } from '@shared/contracts.ts';
-import { api, describe } from '../api.ts';
+import { protocols, type ChatChannel, type Protocol } from '@shared/settings/channels.ts';
+import type { ChatInput } from '@shared/settings/schema.ts';
+import { api, describe } from '../api/index.ts';
 import { recognize } from './recognize.ts';
-import type { ChatInput } from '@shared/requests.ts';
 import { ConnectionSubmit, EntryMode, parseAddress, PasteField } from './ConnectionFields.tsx';
 
 interface Props {
@@ -101,7 +101,91 @@ export function ChatConnection({ channel, busy, submit }: Props) {
       if (!controller.signal.aborted) setLoading(false);
     }
   }
-  const results = catalog?.filter((item) => item.toLowerCase().includes(query.trim().toLowerCase()));
+  function modelCatalog() {
+    const results = catalog?.filter((item) => item.toLowerCase().includes(query.trim().toLowerCase()));
+    return (
+      results && (
+        <div className="model-catalog">
+          {catalog && catalog.length > 8 && (
+            <input
+              type="search"
+              aria-label="筛选模型"
+              placeholder="搜索模型"
+              value={query}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.preventDefault();
+              }}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
+          <div>
+            {results.map((id) => (
+              <button
+                type="button"
+                aria-pressed={selected.has(id)}
+                key={id}
+                onClick={() => {
+                  updateIds(selected.has(id) ? models.filter((item) => item !== id) : [...models, id]);
+                  if (!selected.has(id))
+                    requestAnimationFrame(() => {
+                      if (rows.current) rows.current.scrollTop = rows.current.scrollHeight;
+                    });
+                }}
+              >
+                <i>{selected.has(id) && <Check />}</i>
+                <span>{id}</span>
+              </button>
+            ))}
+            {!results.length && <small>没有匹配的模型</small>}
+          </div>
+        </div>
+      )
+    );
+  }
+  function modelRows() {
+    return (
+      <div className="model-rows" ref={rows}>
+        {ids.map((id, index) => (
+          <div key={index} className="model-row">
+            <input
+              value={id}
+              aria-label={`模型 ID ${index + 1}`}
+              placeholder="输入或粘贴模型 ID"
+              spellCheck={false}
+              autoCapitalize="none"
+              onChange={(e) => updateIds(ids.map((value, i) => (i === index ? e.target.value : value)))}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                addRow();
+              }}
+              onPaste={(e) => {
+                const raw = e.clipboardData.getData('text');
+                if (!raw.includes('\n')) return;
+                e.preventDefault();
+                const pasted = modelLines(raw);
+                if (pasted.length)
+                  updateIds([...new Set([...ids.slice(0, index), ...pasted, ...ids.slice(index + 1)])]);
+              }}
+            />
+            <button
+              type="button"
+              disabled={busy || (!id && ids.length === 1)}
+              aria-label={`移除模型 ${id || index + 1}`}
+              onClick={() =>
+                updateIds(
+                  ids.filter((_, i) => i !== index),
+                  Math.max(0, Math.min(index, ids.length - 2))
+                )
+              }
+            >
+              <X />
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <form
       className={quick ? 'channel-paste' : 'channel-editor'}
@@ -204,86 +288,12 @@ export function ChatConnection({ channel, busy, submit }: Props) {
                 {loading ? '正在读取…' : catalog ? '刷新列表' : '读取模型'}
               </button>
             </div>
-            <div className="model-rows" ref={rows}>
-              {ids.map((id, index) => (
-                <div key={index} className="model-row">
-                  <input
-                    value={id}
-                    aria-label={`模型 ID ${index + 1}`}
-                    placeholder="输入或粘贴模型 ID"
-                    spellCheck={false}
-                    autoCapitalize="none"
-                    onChange={(e) => updateIds(ids.map((value, i) => (i === index ? e.target.value : value)))}
-                    onKeyDown={(e) => {
-                      if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
-                      addRow();
-                    }}
-                    onPaste={(e) => {
-                      const raw = e.clipboardData.getData('text');
-                      if (!raw.includes('\n')) return;
-                      e.preventDefault();
-                      const pasted = modelLines(raw);
-                      if (pasted.length)
-                        updateIds([...new Set([...ids.slice(0, index), ...pasted, ...ids.slice(index + 1)])]);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || (!id && ids.length === 1)}
-                    aria-label={`移除模型 ${id || index + 1}`}
-                    onClick={() =>
-                      updateIds(
-                        ids.filter((_, i) => i !== index),
-                        Math.max(0, Math.min(index, ids.length - 2))
-                      )
-                    }
-                  >
-                    <X />
-                  </button>
-                </div>
-              ))}
-            </div>
+            {modelRows()}
             <button type="button" className="add-model" disabled={busy} onClick={addRow}>
               <Plus />
               添加模型 ID
             </button>
-            {results && (
-              <div className="model-catalog">
-                {catalog && catalog.length > 8 && (
-                  <input
-                    type="search"
-                    aria-label="筛选模型"
-                    placeholder="搜索模型"
-                    value={query}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.preventDefault();
-                    }}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                )}
-                <div>
-                  {results.map((id) => (
-                    <button
-                      type="button"
-                      aria-pressed={selected.has(id)}
-                      key={id}
-                      onClick={() => {
-                        updateIds(selected.has(id) ? models.filter((item) => item !== id) : [...models, id]);
-                        if (!selected.has(id))
-                          requestAnimationFrame(() => {
-                            if (rows.current) rows.current.scrollTop = rows.current.scrollHeight;
-                          });
-                      }}
-                    >
-                      <i>{selected.has(id) && <Check />}</i>
-                      <span>{id}</span>
-                    </button>
-                  ))}
-                  {!results.length && <small>没有匹配的模型</small>}
-                </div>
-              </div>
-            )}
+            {modelCatalog()}
           </div>
         </div>
       )}

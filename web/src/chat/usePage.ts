@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Page, PageEvent, ToolAccess } from '@shared/contracts.ts';
-import { describe, request } from '../api.ts';
+import type { Page, PageEvent } from '@shared/chat/events.ts';
+import type { ToolAccess } from '@shared/chat/tools.ts';
+import { describe, request } from '../api/index.ts';
 import { upgradeMessageKeys } from '../reading/messageKeys.ts';
 
 type Listener = (event: PageEvent) => void;

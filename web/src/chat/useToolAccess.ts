@@ -1,13 +1,8 @@
 import { useState } from 'react';
-import {
-  needsSetup,
-  toolKind,
-  type ApprovalKind,
-  type Settings,
-  type Page,
-  type ToolAccess,
-} from '@shared/contracts.ts';
-import { api } from '../api.ts';
+import { needsSetup, toolKind, type ToolAccess } from '@shared/chat/tools.ts';
+import type { ApprovalKind, Settings } from '@shared/settings/channels.ts';
+import type { Page } from '@shared/chat/events.ts';
+import { api } from '../api/index.ts';
 
 interface Options {
   id?: string;

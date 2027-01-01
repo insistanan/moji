@@ -6,7 +6,7 @@ import {
   type ProposalData,
   type SourceSet,
 } from '@shared/export/protocol.ts';
-import { visualClueLabels } from '@shared/export/visuals.ts';
+import { visualClueLabels } from '@shared/visual/visuals.ts';
 const modeLabel: Record<ExportMode, string> = { story: '自由设计', explainer: '知识讲解' };
 export const PROPOSAL_SYSTEM = `你是墨叽的网页编辑。依据材料目录，提出一份“想让谁看懂什么”的要点提案，供用户确认。
 - 先提要点，通常 3–7 项，短内容可为 1 项；标题写成具体发现，如观点、结论或值得展开的细节。

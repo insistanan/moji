@@ -1723,7 +1723,7 @@ test('Structured Output 允许工具循环，仅校验最终非工具回复，�
 
   assert.throws(() => zodOutputSchema('bad name!', z.object({ a: z.string() })), /outputSchema\.name/);
   const { validateStructuredOutputText, validateOutputSchemaDefinition } = await import(
-    '#agent/runtime/guards/structured-output.ts'
+    '#agent/core/structured-output.ts'
   );
   const referenced = {
     name: 'rule',

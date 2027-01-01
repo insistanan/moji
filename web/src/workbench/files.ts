@@ -1,11 +1,11 @@
-import { imageTypes, maxImageBytes } from '@shared/contracts.ts';
+import { imageSrc, imageTypes, maxImageBytes } from '@shared/media/images.ts';
 import { webUrl } from '@shared/urls.ts';
-import { api, request } from '../api.ts';
+import { api, request } from '../api/index.ts';
 import type { Material } from './References.tsx';
 
 export async function importImage(file: File): Promise<Material> {
   const { blobId } = await api.upload(file);
-  return { title: file.name, category: '图片', body: `![图片](/api/images/${blobId})` };
+  return { title: file.name, category: '图片', body: `![图片](${imageSrc(blobId)})` };
 }
 
 export async function storeOriginal(file: File) {
@@ -43,7 +43,7 @@ export async function localCopy(m: Material) {
       chunks.push(new Uint8Array(value));
     }
     const { blobId } = await api.upload(new File(chunks, 'photo', { type }));
-    local.set(src, '/api/images/' + blobId);
+    local.set(src, imageSrc(blobId));
   }
   let body = m.body;
   for (const match of matches.reverse()) {

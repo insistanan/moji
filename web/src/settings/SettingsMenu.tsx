@@ -1,7 +1,6 @@
 import { ChevronRight, Globe2, Image, MessageCircle, ShieldCheck, Type } from 'lucide-react';
-import type { Settings } from '@shared/contracts.ts';
+import type { Settings, Kind } from '@shared/settings/channels.ts';
 import { fontName } from './Fonts.tsx';
-import type { Kind } from '@shared/contracts.ts';
 
 export type Panel = Kind | 'menu' | 'channels' | 'chatChannels' | 'approval' | 'font';
 

@@ -211,6 +211,59 @@ const active = new Map<string, AbortController>();
 const priority = new Map<string, number>();
 const supported = new Set(documentsAccept.split(','));
 const currentKey = (id: string, path: string) => id + ':' + path;
+async function indexPdf(id: string, { path, hash }: Member, warn: (message: string) => void) {
+  const job = await openPdf(hash, limits.pages);
+  try {
+    const doc = job.doc;
+    run('UPDATE files SET pages=? WHERE doc=? AND path=?', doc.numPages, id, path);
+    try {
+      run('UPDATE files SET outline=? WHERE doc=? AND path=?', await bookmarks(doc), id, path);
+    } catch (e) {
+      warn(`${path}：书签无法读取：${reason(e)}`);
+    }
+    const waiting = new Set(Array.from({ length: doc.numPages }, (_, i) => i + 1));
+    const key = currentKey(id, path);
+    while (waiting.size) {
+      const preferred = priority.get(key);
+      priority.delete(key);
+      const page = preferred && waiting.has(preferred) ? preferred : waiting.values().next().value!;
+      waiting.delete(page);
+      const text = await pdfText(doc, page);
+      await blocks(id, path, page, [text]);
+      pageMeta(id, path, page, `第 ${page} 页${text ? '' : ' · 仅图像'}`, [hash]);
+      await yieldThread();
+    }
+  } finally {
+    await job.close();
+  }
+}
+async function indexArchive(id: string, file: Member, budget: Budget, depth: number) {
+  const { path } = file;
+  if (depth >= limits.depth) throw new Error('已达到嵌套层数限制，仅保留原件。');
+  const inside = await unpack(file, budget);
+  tx(() => {
+    if (!inside.length) throw new Error('嵌套归档为空。');
+    run('UPDATE directory SET folder=1 WHERE doc=? AND path=?', id, path);
+    add(
+      id,
+      inside.map((m) => ({ ...m, path: path + '/' + m.path })),
+      depth + 1
+    );
+    run('UPDATE packages SET remaining=? WHERE id=?', budget.left, id);
+    pageMeta(id, path, 1, '压缩包', []);
+  });
+  await blocks(id, path, 1, [`包含 ${inside.length} 个文件，请按此路径列目录。`]);
+}
+function textEncoding(hash: string) {
+  const fd = openSync(objectPath(hash), 'r');
+  const bom = Buffer.alloc(2);
+  try {
+    readSync(fd, bom);
+  } finally {
+    closeSync(fd);
+  }
+  return bom[0] === 255 && bom[1] === 254 ? 'utf-16le' : bom[0] === 254 && bom[1] === 255 ? 'utf-16be' : 'utf8';
+}
 async function index(id: string, file: Member, depth: number) {
   const { path, hash } = file;
   const ext = path.slice(path.lastIndexOf('.')).toLowerCase();
@@ -230,45 +283,9 @@ async function index(id: string, file: Member, depth: number) {
   clear(id, path);
   try {
     if (archive.test(path)) {
-      if (depth >= limits.depth) throw new Error('已达到嵌套层数限制，仅保留原件。');
-      const inside = await unpack(file, budget);
-      tx(() => {
-        if (!inside.length) throw new Error('嵌套归档为空。');
-        run('UPDATE directory SET folder=1 WHERE doc=? AND path=?', id, path);
-        add(
-          id,
-          inside.map((m) => ({ ...m, path: path + '/' + m.path })),
-          depth + 1
-        );
-        run('UPDATE packages SET remaining=? WHERE id=?', budget.left, id);
-        pageMeta(id, path, 1, '压缩包', []);
-      });
-      await blocks(id, path, 1, [`包含 ${inside.length} 个文件，请按此路径列目录。`]);
+      await indexArchive(id, file, budget, depth);
     } else if (ext === '.pdf') {
-      const job = await openPdf(hash, limits.pages);
-      try {
-        const doc = job.doc;
-        run('UPDATE files SET pages=? WHERE doc=? AND path=?', doc.numPages, id, path);
-        try {
-          run('UPDATE files SET outline=? WHERE doc=? AND path=?', await bookmarks(doc), id, path);
-        } catch (e) {
-          warn(`${path}：书签无法读取：${reason(e)}`);
-        }
-        const waiting = new Set(Array.from({ length: doc.numPages }, (_, i) => i + 1));
-        const key = currentKey(id, path);
-        while (waiting.size) {
-          const preferred = priority.get(key);
-          priority.delete(key);
-          const page = preferred && waiting.has(preferred) ? preferred : waiting.values().next().value!;
-          waiting.delete(page);
-          const text = await pdfText(doc, page);
-          await blocks(id, path, page, [text]);
-          pageMeta(id, path, page, `第 ${page} 页${text ? '' : ' · 仅图像'}`, [hash]);
-          await yieldThread();
-        }
-      } finally {
-        await job.close();
-      }
+      await indexPdf(id, file, warn);
     } else if (['.docx', '.xlsx', '.pptx'].includes(ext)) {
       let page = 0;
       for await (const part of office(file, budget, warn)) {
@@ -302,15 +319,7 @@ async function index(id: string, file: Member, depth: number) {
       if (titles) run('UPDATE files SET outline=? WHERE doc=? AND path=?', titles.slice(0, 300).join('\n'), id, path);
     } else if (supported.has(ext)) {
       if (['.md', '.markdown', '.html', '.htm'].includes(ext)) warn(`${path}：大型标记文件按源码分块读取。`);
-      const fd = openSync(objectPath(hash), 'r');
-      const bom = Buffer.alloc(2);
-      try {
-        readSync(fd, bom);
-      } finally {
-        closeSync(fd);
-      }
-      const encoding =
-        bom[0] === 255 && bom[1] === 254 ? 'utf-16le' : bom[0] === 254 && bom[1] === 255 ? 'utf-16be' : 'utf8';
+      const encoding = textEncoding(hash);
       try {
         await blocks(id, path, 1, textStream(objectPath(hash), encoding));
       } catch (e) {
@@ -418,23 +427,20 @@ async function migrate() {
     legacy.close();
   }
 }
-function sweep(ids: string[], protectedUploads: string[]) {
-  const removed: string[] = [];
-  for (const id of ids) {
-    if (active.has(id) || one("SELECT 1 FROM files WHERE doc=? AND state='reading'", id)) continue;
-    tx(() => clear(id));
-    for (const key of passwords.keys()) if (key.startsWith(id + ':')) passwords.delete(key);
-    removed.push(id);
-  }
+function sweepFiles(protectedUploads: string[]) {
   const keep = new Set(protectedUploads);
   const cutoff = Date.now() - 86400000;
   const used = db.prepare('SELECT 1 FROM resources WHERE hash=? LIMIT 1');
+  function shouldKeep(dir: string, name: string) {
+    if (dir === stage && (active.has(name) || keep.has(name))) return true;
+    if (dir === objects && (!/^[a-f0-9]{64}$/.test(name) || used.get(name))) return true;
+    if (dir === previews && !/^[a-f0-9]{64}-\d+\.jpg$/.test(name)) return true;
+    return false;
+  }
   for (const dir of [objects, previews, stage]) {
     if (dir === objects && (active.size || working)) continue;
     for (const name of readdirSync(dir)) {
-      if (dir === stage && (active.has(name) || keep.has(name))) continue;
-      if (dir === objects && (!/^[a-f0-9]{64}$/.test(name) || used.get(name))) continue;
-      if (dir === previews && !/^[a-f0-9]{64}-\d+\.jpg$/.test(name)) continue;
+      if (shouldKeep(dir, name)) continue;
       const path = join(dir, name);
       const info = statSync(path, { throwIfNoEntry: false });
       if (!info || info.mtimeMs >= cutoff) continue;
@@ -446,6 +452,16 @@ function sweep(ids: string[], protectedUploads: string[]) {
       unlinkSync(path);
     }
   }
+}
+function sweep(ids: string[], protectedUploads: string[]) {
+  const removed: string[] = [];
+  for (const id of ids) {
+    if (active.has(id) || one("SELECT 1 FROM files WHERE doc=? AND state='reading'", id)) continue;
+    tx(() => clear(id));
+    for (const key of passwords.keys()) if (key.startsWith(id + ':')) passwords.delete(key);
+    removed.push(id);
+  }
+  sweepFiles(protectedUploads);
   return removed;
 }
 function owners() {

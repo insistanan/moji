@@ -85,41 +85,47 @@ export function scatterAxes(columns: Column[]) {
   // 至少三个不同取值，且不拿完全重复的列互相作图。
   return columns.filter(
     ({ values }, i) =>
-      new Set(values).size >= 3 &&
-      !columns.slice(0, i).some((other) => other.values.every((v, j) => v === values[j]))
+      new Set(values).size >= 3 && !columns.slice(0, i).some((other) => other.values.every((v, j) => v === values[j]))
   );
+}
+
+function parseTimeLabel(label: string, header: string) {
+  const date = /^(\d{4})(?:年|(?:年|[-/.])(\d{1,2})(?:月|(?:月|[-/.])(\d{1,2})日?)?)?$/.exec(label);
+  const month = /^(\d{1,2})月(?:(\d{1,2})日)?$/.exec(label);
+  const clock = /^(\d{1,2}):(\d{2})$/.exec(label);
+  const quarter = /^(\d{4})[- ]?Q([1-4])$/i.exec(label);
+  let kind: string;
+  let value: number;
+  if (date && (date[2] || label.endsWith('年') || /年|日期|时间|year|date|period/i.test(header))) {
+    const y = +date[1],
+      m = Number(date[2] ?? 1),
+      d = Number(date[3] ?? 1);
+    value = Date.UTC(y, m - 1, d);
+    if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
+    kind = date[3] ? 'day' : date[2] ? 'month' : 'year';
+  } else if (month) {
+    const m = +month[1],
+      d = Number(month[2] ?? 1);
+    value = Date.UTC(2000, m - 1, d);
+    if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
+    kind = month[2] ? 'month-day' : 'month-only';
+  } else if (clock && +clock[1] < 24 && +clock[2] < 60) {
+    kind = 'time';
+    value = +clock[1] * 60 + +clock[2];
+  } else if (quarter) {
+    kind = 'quarter';
+    value = +quarter[1] * 4 + +quarter[2];
+  } else return;
+  return { kind, value };
 }
 
 export function timeAxis(labels: string[], header: string) {
   const points: number[] = [];
   let format = '';
   for (const label of labels) {
-    const date = /^(\d{4})(?:年|(?:年|[-/.])(\d{1,2})(?:月|(?:月|[-/.])(\d{1,2})日?)?)?$/.exec(label);
-    const month = /^(\d{1,2})月(?:(\d{1,2})日)?$/.exec(label);
-    const clock = /^(\d{1,2}):(\d{2})$/.exec(label);
-    const quarter = /^(\d{4})[- ]?Q([1-4])$/i.exec(label);
-    let kind: string;
-    let value: number;
-    if (date && (date[2] || label.endsWith('年') || /年|日期|时间|year|date|period/i.test(header))) {
-      const y = +date[1],
-        m = Number(date[2] ?? 1),
-        d = Number(date[3] ?? 1);
-      value = Date.UTC(y, m - 1, d);
-      if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
-      kind = date[3] ? 'day' : date[2] ? 'month' : 'year';
-    } else if (month) {
-      const m = +month[1],
-        d = Number(month[2] ?? 1);
-      value = Date.UTC(2000, m - 1, d);
-      if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
-      kind = month[2] ? 'month-day' : 'month-only';
-    } else if (clock && +clock[1] < 24 && +clock[2] < 60) {
-      kind = 'time';
-      value = +clock[1] * 60 + +clock[2];
-    } else if (quarter) {
-      kind = 'quarter';
-      value = +quarter[1] * 4 + +quarter[2];
-    } else return;
+    const point = parseTimeLabel(label, header);
+    if (!point) return;
+    const { kind, value } = point;
     if (format && format !== kind) return;
     format = kind;
     points.push(value);
@@ -200,9 +206,28 @@ function pairedColumns(headers: string[]) {
   return pairs;
 }
 
+function comparisonPairs(rows: TableData['rows'], i: number, parse: Parse, paired?: { after: number }) {
+  const pairs: Pair[] = [];
+  for (const row of rows) {
+    const parts = paired ? [row[i], row[paired.after]] : row[i].split(arrow);
+    if (parts.length !== 2) return;
+    const before = parse(parts[0].trim()),
+      after = parse(parts[1].trim());
+    if (!before || !after || before.unit !== after.unit) return;
+    if (pairs.length && before.unit !== pairs[0].before.unit) return;
+    pairs.push({ before, after });
+  }
+  return pairs;
+}
+
 export function readComparison({ headers, rows }: TableData, parse: Parse = parseValue): Comparison | undefined {
   const labels = rows.map((row) => row[0]);
-  if (headers.length > 13 || rows.length > 12 || new Set(labels).size !== rows.length || labels.some((label) => label.length > 24))
+  if (
+    headers.length > 13 ||
+    rows.length > 12 ||
+    new Set(labels).size !== rows.length ||
+    labels.some((label) => label.length > 24)
+  )
     return;
   if (headers.some((h) => !h) || rows.some((row) => row.length !== headers.length)) return;
   const columns = pairedColumns(headers);
@@ -216,16 +241,8 @@ export function readComparison({ headers, rows }: TableData, parse: Parse = pars
     const title = paired?.title ?? headers[i];
     if (titles.has(title)) return;
     titles.add(title);
-    const pairs: Pair[] = [];
-    for (const row of rows) {
-      const parts = paired ? [row[i], row[paired.after]] : row[i].split(arrow);
-      if (parts.length !== 2) return;
-      const before = parse(parts[0].trim()),
-        after = parse(parts[1].trim());
-      if (!before || !after || before.unit !== after.unit) return;
-      if (pairs.length && before.unit !== pairs[0].before.unit) return;
-      pairs.push({ before, after });
-    }
+    const pairs = comparisonPairs(rows, i, parse, paired);
+    if (!pairs) return;
     const values = pairs.flatMap((p) => [p.before.value, p.after.value]);
     const measure = { title, pairs, min: Math.min(0, ...values), max: Math.max(0, ...values) };
     const same = pairs.every((p) => p.before.value === pairs[0].before.value && p.after.value === pairs[0].after.value);
@@ -236,18 +253,30 @@ export function readComparison({ headers, rows }: TableData, parse: Parse = pars
   return { common, measures, labels };
 }
 
-export function relationEdges(data: TableData): { nodes: string[]; edges: { from: string; to: string; label?: string }[] } | undefined {
+export function relationEdges(
+  data: TableData
+): { nodes: string[]; edges: { from: string; to: string; label?: string }[] } | undefined {
   const { headers, rows } = data;
   if (rows.length > 32 || (headers.length !== 2 && headers.length !== 3)) return;
   const pair = headers.slice(0, 2).join('→').toLowerCase();
   if (
-    !['起点→终点', '源节点→目标节点', '调用方→被调用方', '发送方→接收方', 'from→to', 'source→target', 'caller→callee'].includes(
-      pair
-    )
+    ![
+      '起点→终点',
+      '源节点→目标节点',
+      '调用方→被调用方',
+      '发送方→接收方',
+      'from→to',
+      'source→target',
+      'caller→callee',
+    ].includes(pair)
   )
     return;
   if (headers.length === 3 && !/^(关系|关系类型|动作|标签|relation|label)$/i.test(headers[2])) return;
-  if (rows.some((row) => row.length !== headers.length || row.some((value) => !/^[\p{L}\p{N}_. /:（）()-]{1,32}$/u.test(value))))
+  if (
+    rows.some(
+      (row) => row.length !== headers.length || row.some((value) => !/^[\p{L}\p{N}_. /:（）()-]{1,32}$/u.test(value))
+    )
+  )
     return;
   const nodes = [...new Set(rows.flatMap((row) => row.slice(0, 2)))];
   const edges = rows.map(([from, to, label]) => ({ from, to, label }));
@@ -278,24 +307,7 @@ export function matrixEligible(data: TableData) {
   return rows.every((row) => row.every((cell) => cell && cell.length <= 120));
 }
 
-export function chartOptions(data: TableData): Chart | undefined {
-  const { headers, rows } = data;
-  if (headers.length < 2 || !headers[0] || rows.length < 2 || rows.length > 250) return;
-  const source = relationSource(data);
-  if (source) return { ...data, source, columns: [], options: ['diagram', 'table'] };
-  const labels = rows.map((row) => row[0]);
-  if (labels.some((label) => !label || summaryLabel.test(label))) return;
-  // 先看整张表。能完整表达前后关系时，不把两端拆成互不相关的排名或坐标轴。
-  const comparison = readComparison(data);
-  if (comparison) return { ...data, comparison, columns: [], options: matrixEligible(data) ? ['changes', 'matrix', 'table'] : ['changes', 'table'] };
-
-  const time = timeAxis(labels, headers[0]);
-  const parsed: Column[] = [];
-  headers.forEach((_, i) => {
-    if (time && i === 0) return;
-    const column = numericColumn(data, i);
-    if (column) parsed.push(column);
-  });
+function simpleOptions({ headers, rows }: TableData, parsed: Column[], time: ReturnType<typeof timeAxis>) {
   const simple =
     headers.length <= 3 &&
     rows.length <= 10 &&
@@ -317,8 +329,25 @@ export function chartOptions(data: TableData): Chart | undefined {
     rows.every((row) => row[1].length <= 18 && /\d/.test(row[1]))
   )
     options.push('metrics');
-  if (options.length) return { ...data, columns: [], options: [...options, 'table'] };
-
+  return options;
+}
+function categoryAxis({ headers, rows }: TableData, labels: string[], columns: Column[]) {
+  return (
+    columns[0].index !== 0 &&
+    rows.length <= 18 &&
+    new Set(labels).size === rows.length &&
+    labels.every((label) => label.length <= 24 && !numberPattern.test(label)) &&
+    !identifierPattern.test(headers[0])
+  );
+}
+function measureOptions(
+  data: TableData,
+  labels: string[],
+  parsed: Column[],
+  time: ReturnType<typeof timeAxis>
+): Chart | undefined {
+  const { headers, rows } = data;
+  const options: TableMode[] = [];
   // 无差异的列不进入绘图或指标选择。若只有局部可画，原表仍是默认视图。
   const columns = parsed.filter((c) => c.values.some((n) => n !== c.values[0]));
   const measures = columns.filter((c) => c.index !== 0);
@@ -326,14 +355,7 @@ export function chartOptions(data: TableData): Chart | undefined {
   if (!measures.length) return matrix ? { ...data, columns: [], options: ['matrix', 'table'] } : undefined;
   const mapping = !time && columns[0].index === 0 && ordered(columns[0].values);
   if ((time || mapping) && rows.length >= 3) options.push('line');
-  const category =
-    !time &&
-    columns[0].index !== 0 &&
-    rows.length <= 18 &&
-    new Set(labels).size === rows.length &&
-    labels.every((label) => label.length <= 24 && !numberPattern.test(label)) &&
-    !identifierPattern.test(headers[0]);
-  if (category) {
+  if (!time && categoryAxis(data, labels, columns)) {
     if (rows.length <= 8 && measures.some(isShare)) options.push('share');
     options.push('bars');
   }
@@ -343,6 +365,35 @@ export function chartOptions(data: TableData): Chart | undefined {
   if (headers.length > measures.length + 1 || columns.length > 3) options.unshift('table');
   else options.push('table');
   return { ...data, time, columns, options };
+}
+
+export function chartOptions(data: TableData): Chart | undefined {
+  const { headers, rows } = data;
+  if (headers.length < 2 || !headers[0] || rows.length < 2 || rows.length > 250) return;
+  const source = relationSource(data);
+  if (source) return { ...data, source, columns: [], options: ['diagram', 'table'] };
+  const labels = rows.map((row) => row[0]);
+  if (labels.some((label) => !label || summaryLabel.test(label))) return;
+  // 先看整张表。能完整表达前后关系时，不把两端拆成互不相关的排名或坐标轴。
+  const comparison = readComparison(data);
+  if (comparison)
+    return {
+      ...data,
+      comparison,
+      columns: [],
+      options: matrixEligible(data) ? ['changes', 'matrix', 'table'] : ['changes', 'table'],
+    };
+
+  const time = timeAxis(labels, headers[0]);
+  const parsed: Column[] = [];
+  headers.forEach((_, i) => {
+    if (time && i === 0) return;
+    const column = numericColumn(data, i);
+    if (column) parsed.push(column);
+  });
+  const options = simpleOptions(data, parsed, time);
+  if (options.length) return { ...data, columns: [], options: [...options, 'table'] };
+  return measureOptions(data, labels, parsed, time);
 }
 
 export type NumericMode = 'line' | 'scatter' | 'bars' | 'share';
@@ -401,18 +452,20 @@ export function coordinateSeries(data: TableData, x: Column, y: Column, time: nu
     y: 232 - yScale.at(y.values[i]) * 210,
     label: row[xi],
     detail: [xi && y.index ? row[0] : '', `${data.headers[xi]}：${row[xi]}`, `${y.name}：${row[y.index]}`]
-      .filter(Boolean).join(' · '),
+      .filter(Boolean)
+      .join(' · '),
   }));
   if (line) points.sort((a, b) => a.x - b.x);
   const last = points.at(-1);
   let previous = -Infinity;
-  const labels = time && last
-    ? points.filter((point) => {
-        if (point !== last && (point.x - previous <= 104 || last.x - point.x <= 104)) return false;
-        previous = point.x;
-        return true;
-      })
-    : xScale.ticks.map(({ value, label }) => ({ x: 88 + xScale.at(value) * 568, label }));
+  const labels =
+    time && last
+      ? points.filter((point) => {
+          if (point !== last && (point.x - previous <= 104 || last.x - point.x <= 104)) return false;
+          previous = point.x;
+          return true;
+        })
+      : xScale.ticks.map(({ value, label }) => ({ x: 88 + xScale.at(value) * 568, label }));
   return {
     axis: time ? data.headers[0] : columnCaption(x),
     points,

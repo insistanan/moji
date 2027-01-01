@@ -1,8 +1,9 @@
 import { createPortal } from 'react-dom';
 import { Dialog } from '../ui/Dialog.tsx';
 import { useEffect, useRef, useState } from 'react';
+import { isImageType } from '@shared/media/images.ts';
 import { Upload } from 'lucide-react';
-import { request, describe } from '../api.ts';
+import { request, describe } from '../api/index.ts';
 import { drag, MaterialTools, mime, receive, RichText, type Material } from './References.tsx';
 import {
   canUnlock,
@@ -17,26 +18,13 @@ import { DocumentButton, documentMaterial, Password, UploadStatus } from './Docu
 import { importImage } from './files.ts';
 import { type Kind, type Paper, type Saved, paper } from './paper.ts';
 
-export function LibraryList({
-  kind,
-  revision,
-  edit,
-  collect,
-  report,
-}: {
-  kind: Kind;
-  revision: number;
-  edit: (value: Paper) => void;
-  collect: (m: Material) => Promise<void>;
-  report: (s: string) => void;
-}) {
+function useLibraryPage(kind: Kind, revision: number) {
   const [offset, setOffset] = useState(0);
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<Saved[]>();
   const [selected, setSelected] = useState<Saved>();
   const [error, setError] = useState('');
-  const picker = useRef<HTMLInputElement>(null);
   const opened = useRef(0);
   useEffect(() => {
     const job = new AbortController();
@@ -79,6 +67,27 @@ export function LibraryList({
       setError(describe(e));
     }
   }
+  return { offset, setOffset, more, query, setQuery, items, selected, setSelected, error, preview };
+}
+
+export function LibraryList({
+  kind,
+  revision,
+  edit,
+  collect,
+  report,
+}: {
+  kind: Kind;
+  revision: number;
+  edit: (value: Paper) => void;
+  collect: (m: Material) => Promise<void>;
+  report: (s: string) => void;
+}) {
+  const { offset, setOffset, more, query, setQuery, items, selected, setSelected, error, preview } = useLibraryPage(
+    kind,
+    revision
+  );
+  const picker = useRef<HTMLInputElement>(null);
   const [upload, setUpload] = useState<LocalDocument>();
   const [unlock, choosePassword] = useState<LocalDocument>();
   const decision = useRef<(ok: boolean) => void>(undefined);
@@ -90,7 +99,7 @@ export function LibraryList({
     try {
       const items = resume ? [resume] : groupVolumes(await files);
       for (const file of items) {
-        if (file instanceof File && /^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+        if (file instanceof File && isImageType(file.type)) {
           await collect(await importImage(file));
           continue;
         }

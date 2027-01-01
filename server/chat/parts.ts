@@ -1,7 +1,8 @@
 import { attached } from './documents.ts';
 import type { DocumentHandle } from '@shared/documents.ts';
-import type { InternalMessage } from '@agent/index.ts';
-import { imageSrc, type Part } from '@shared/contracts.ts';
+import type { InternalMessage } from '@agent/host.ts';
+import { imageSrc } from '@shared/media/images.ts';
+import type { Part } from '@shared/chat/messages.ts';
 import type { ExportCard } from '@shared/export/protocol.ts';
 
 export function userContent(message: InternalMessage) {
@@ -26,6 +27,35 @@ function toolError(name: string, text: string) {
   return message.slice(0, 240);
 }
 
+type ToolResult = Extract<InternalMessage['content'][number], { type: 'tool_result' }>;
+function attachReadings(question: Part | undefined, block: ToolResult, text: string, node: string) {
+  const data = JSON.parse(text);
+  if (!question) return;
+  if (block.toolName === 'read' && question.type === 'user' && Array.isArray(data?.results)) {
+    for (const result of data.results) {
+      if (typeof result?.id !== 'string' || typeof result.path !== 'string' || !Number.isInteger(result.page)) continue;
+      const { id, path, page, line } = result;
+      const locations = (question.locations ??= []);
+      const source = result.view === 'source';
+      if (
+        !locations.some(
+          (l) => l.id === id && l.path === path && l.page === page && l.line === line && l.source === source
+        )
+      )
+        locations.push({ id, path, page, line, source });
+    }
+  }
+  if (block.toolName === 'web_read' && typeof data?.url === 'string' && typeof data.content === 'string') {
+    (question.readings ??= []).push({
+      node,
+      url: data.url,
+      content: data.content,
+      title: data.title || data.url,
+      truncated: !!data.truncated,
+    });
+  }
+}
+
 export function parts(
   messages: InternalMessage[],
   handle?: (id: string) => DocumentHandle,
@@ -39,6 +69,51 @@ export function parts(
   const queries = new Map<string, string>();
   let question: Part | undefined;
   let number = 0;
+  function appendTool(block: ToolResult, m: InternalMessage, append: (part: Part) => void) {
+    const text = block.content
+      .filter((p) => p.type === 'text')
+      .map((p) => p.text)
+      .join('');
+    if (block.toolName === 'export_html' && !block.isError) {
+      if (typeof block.toolCallId !== 'string') return;
+      const card = exportCard?.(sessionId, m.runId ?? '', block.toolCallId);
+      if (card) append({ type: 'export', card });
+      return;
+    }
+    if (block.isError) {
+      const message = toolError(block.toolName, text);
+      if (message) append({ type: 'error', text: message });
+      return;
+    }
+    try {
+      if (block.toolName === 'read' || block.toolName === 'web_read')
+        return attachReadings(question, block, text, m.id);
+      const data = JSON.parse(text);
+      if (block.toolName === 'web_search' && Array.isArray(data.results)) {
+        append({
+          type: 'sources',
+          items: data.results,
+          query: queries.get(block.toolCallId),
+          images: data.images,
+        });
+      }
+      if (block.toolName.startsWith('image_') && data.src) {
+        if (!data.imageId) {
+          append({ type: 'image', src: data.src, alt: '仅供查看' });
+          return;
+        }
+        number = data.imageNumber ?? number + 1;
+        const image = { src: data.src, alt: `图 ${number}` };
+        const source = images.get(data.sourceImageId);
+        imageIds.push(data.imageId);
+        images.set(data.imageId, image);
+        append({ type: 'image', ...image, alt: source ? `${image.alt} · 基于${source.alt}修改` : image.alt });
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      append({ type: 'error', text: '工具结果不完整，无法展示。' });
+    }
+  }
   for (const m of messages) {
     if (m.reference) {
       const doc = attached(m);
@@ -68,72 +143,7 @@ export function parts(
       if (block.type === 'tool_call' && block.name === 'web_search' && typeof block.input.query === 'string') {
         queries.set(block.id, block.input.query);
       }
-      if (block.type !== 'tool_result') continue;
-      const text = block.content
-        .filter((p) => p.type === 'text')
-        .map((p) => p.text)
-        .join('');
-      if (block.toolName === 'export_html' && !block.isError) {
-        if (typeof block.toolCallId !== 'string') continue;
-        const card = exportCard?.(sessionId, m.runId ?? '', block.toolCallId);
-        if (card) append({ type: 'export', card });
-        continue;
-      }
-      if (block.isError) {
-        const message = toolError(block.toolName, text);
-        if (message) append({ type: 'error', text: message });
-        continue;
-      }
-      try {
-        const data = JSON.parse(text);
-        if (block.toolName === 'read' && question?.type === 'user' && Array.isArray(data?.results)) {
-          for (const result of data.results) {
-            if (typeof result?.id !== 'string' || typeof result.path !== 'string' || !Number.isInteger(result.page)) continue;
-            const { id, path, page, line } = result;
-            const locations = question.locations ??= [];
-            const source = result.view === 'source';
-            if (!locations.some((l) => l.id === id && l.path === path && l.page === page && l.line === line && l.source === source))
-              locations.push({ id, path, page, line, source });
-          }
-        }
-        if (
-          block.toolName === 'web_read' &&
-          question &&
-          typeof data?.url === 'string' &&
-          typeof data.content === 'string'
-        ) {
-          (question.readings ??= []).push({
-            node: m.id,
-            url: data.url,
-            content: data.content,
-            title: data.title || data.url,
-            truncated: !!data.truncated,
-          });
-        }
-        if (block.toolName === 'web_search' && Array.isArray(data.results)) {
-          append({
-            type: 'sources',
-            items: data.results,
-            query: queries.get(block.toolCallId),
-            images: data.images,
-          });
-        }
-        if (block.toolName.startsWith('image_') && data.src) {
-          if (!data.imageId) {
-            append({ type: 'image', src: data.src, alt: '仅供查看' });
-            continue;
-          }
-          number = data.imageNumber ?? number + 1;
-          const image = { src: data.src, alt: `图 ${number}` };
-          const source = images.get(data.sourceImageId);
-          imageIds.push(data.imageId);
-          images.set(data.imageId, image);
-          append({ type: 'image', ...image, alt: source ? `${image.alt} · 基于${source.alt}修改` : image.alt });
-        }
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-        append({ type: 'error', text: '工具结果不完整，无法展示。' });
-      }
+      if (block.type === 'tool_result') appendTool(block, m, append);
     }
   }
   return { result, images, imageIds };

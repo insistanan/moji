@@ -1,6 +1,6 @@
 import type { Response } from 'express';
-import type { SessionState } from '@agent/index.ts';
-import type { Page, PageEvent } from '@shared/contracts.ts';
+import type { SessionState } from '@agent/host.ts';
+import type { Page, PageEvent } from '@shared/chat/events.ts';
 import type { Service } from '../agent.ts';
 import { openEvents } from '../http/events.ts';
 import type { MessageState } from './messageState.ts';

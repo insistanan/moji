@@ -1,13 +1,8 @@
 import { z } from 'zod';
 import { presentation, type Presentation } from './content.ts';
-import {
-  chartOptions,
-  relationEdges,
-  type Chart,
-  type TableData,
-} from './table.ts';
-import { isSupportedMermaid } from '../export/mermaid.ts';
-import { detectVisualClues, mergeVisualClues, type VisualClue } from '../export/visuals.ts';
+import { chartOptions, relationEdges, type Chart, type TableData } from './table.ts';
+import { isSupportedMermaid } from './mermaid.ts';
+import { detectVisualClues, mergeVisualClues, type VisualClue } from './visuals.ts';
 
 // 从原文按需提取资源描述与校验后的内容。原文与材料编号是唯一真相；这里不保存第二份可写数据。
 export const visualViewSchema = z.enum([
@@ -120,7 +115,11 @@ function fenceBlock(lines: Line[], text: string, index: number) {
     const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[j].text);
     if (!close || close[1][0] !== char || close[1].length < marker.length) continue;
     return {
-      block: { kind: 'fence' as const, language, text: text.slice(lines[index].start, lines[j].end) } satisfies MarkdownBlock,
+      block: {
+        kind: 'fence' as const,
+        language,
+        text: text.slice(lines[index].start, lines[j].end),
+      } satisfies MarkdownBlock,
       next: j + 1,
     };
   }
@@ -325,18 +324,19 @@ function resourceClues(resource: VisualResource): VisualClue[] {
   }
 }
 
-export function resourceTable(resource: VisualResource): TableData {
-  if (resource.kind === 'table') return resource.data;
-  if (resource.kind === 'mermaid') return { headers: ['图表', '源码'], rows: [[resource.alt ?? 'Mermaid', resource.code]] };
-  if (resource.kind === 'code') return { headers: ['语言', '代码'], rows: [[resource.language, resource.code]] };
-  const block = resource.presentation;
+function graphTable(block: Extract<Presentation, { type: 'tree' | 'workflow' }>): TableData {
   const nodes = 'nodes' in block ? block.nodes : [];
   const name = (id: string) => nodes.find((item) => item.id === id)?.label ?? id;
   switch (block.type) {
     case 'tree':
       return {
         headers: ['节点', '职责', '说明', '上级'],
-        rows: block.nodes.map((item) => [item.label, item.role ?? '', item.note ?? '', item.parent ? name(item.parent) : '—']),
+        rows: block.nodes.map((item) => [
+          item.label,
+          item.role ?? '',
+          item.note ?? '',
+          item.parent ? name(item.parent) : '—',
+        ]),
       };
     case 'workflow':
       return {
@@ -348,8 +348,23 @@ export function resourceTable(resource: VisualResource): TableData {
           edgesText(block.edges, item.id, name) || '—',
         ]),
       };
+  }
+}
+export function resourceTable(resource: VisualResource): TableData {
+  if (resource.kind === 'table') return resource.data;
+  if (resource.kind === 'mermaid')
+    return { headers: ['图表', '源码'], rows: [[resource.alt ?? 'Mermaid', resource.code]] };
+  if (resource.kind === 'code') return { headers: ['语言', '代码'], rows: [[resource.language, resource.code]] };
+  const block = resource.presentation;
+  switch (block.type) {
+    case 'tree':
+    case 'workflow':
+      return graphTable(block);
     case 'timeline':
-      return { headers: ['时间', '事件', '说明'], rows: block.items.map((item) => [item.label, item.title, item.text]) };
+      return {
+        headers: ['时间', '事件', '说明'],
+        rows: block.items.map((item) => [item.label, item.title, item.text]),
+      };
     case 'metrics':
       return {
         headers: ['指标', '当前值', '界限', '方向', '说明'],

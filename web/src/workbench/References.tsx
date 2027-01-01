@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, GripVertical, X, BookMarked } from 'lucide-react';
-import type { ChatChoice, Page, Part } from '@shared/contracts.ts';
-import { describe, request } from '../api.ts';
+import { imageSrc } from '@shared/media/images.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Page } from '@shared/chat/events.ts';
+import type { Part } from '@shared/chat/messages.ts';
+import { describe, request } from '../api/index.ts';
 import { RemotePictures } from '../reading/Pictures.tsx';
 import { Answer } from '../reading/Answer.tsx';
 import { CopyButton } from '../reading/CopyButton.tsx';
@@ -37,7 +40,13 @@ export function drag(e: DragEvent, item: Material) {
     const token = crypto.randomUUID();
     draggedDocument = { token, item };
     e.dataTransfer.setData(mime, JSON.stringify({ token }));
-    window.addEventListener('dragend', () => { draggedDocument = undefined; }, { once: true });
+    window.addEventListener(
+      'dragend',
+      () => {
+        draggedDocument = undefined;
+      },
+      { once: true }
+    );
   } else e.dataTransfer.setData(mime, JSON.stringify(item));
   e.dataTransfer.effectAllowed = 'copy';
 }
@@ -91,7 +100,8 @@ function QuoteDestination({ targets, value }: { targets: QuoteTarget[]; value: M
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        引用到<ChevronDown />
+        引用到
+        <ChevronDown />
       </button>
       <div
         ref={menu}
@@ -111,27 +121,29 @@ function QuoteDestination({ targets, value }: { targets: QuoteTarget[]; value: M
           e.stopPropagation();
           const items = Array.from(e.currentTarget.querySelectorAll('button'));
           const index = items.indexOf(document.activeElement as HTMLButtonElement);
-          const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : index + (e.key === 'ArrowDown' ? 1 : -1);
+          const next =
+            e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : index + (e.key === 'ArrowDown' ? 1 : -1);
           items[(next + items.length) % items.length].focus();
         }}
       >
-        {open && targets.map((target) => (
-          <button
-            type="button"
-            key={target.key}
-            role="menuitem"
-            tabIndex={-1}
-            title={target.label}
-            onClick={() => {
-              menu.current?.hidePopover();
-              trigger.current?.focus({ preventScroll: true });
-              target.insert(value);
-            }}
-          >
-            <small>{target.position}</small>
-            <span>{target.label}</span>
-          </button>
-        ))}
+        {open &&
+          targets.map((target) => (
+            <button
+              type="button"
+              key={target.key}
+              role="menuitem"
+              tabIndex={-1}
+              title={target.label}
+              onClick={() => {
+                menu.current?.hidePopover();
+                trigger.current?.focus({ preventScroll: true });
+                target.insert(value);
+              }}
+            >
+              <small>{target.position}</small>
+              <span>{target.label}</span>
+            </button>
+          ))}
       </div>
     </>
   );
@@ -251,7 +263,7 @@ export function asMaterial(session: string, part: Exclude<Part, { type: 'export'
     return { ...origin, category: '图片', title: part.alt, body: `![${part.alt}](${part.src})` };
   const body =
     part.type === 'user'
-      ? [part.text, ...part.images.map((id) => `![图片](/api/images/${id})`)].join('\n\n')
+      ? [part.text, ...part.images.map((id) => `![图片](${imageSrc(id)})`)].join('\n\n')
       : part.text;
   return {
     ...origin,
@@ -266,15 +278,9 @@ export function asMaterial(session: string, part: Exclude<Part, { type: 'export'
 }
 
 type RangeChoice = { node: string; selection: string; instruction: string };
-export function useRelays(id: string | undefined, chat: ChatChoice | undefined, visible: boolean) {
+function useRelayRecords(id: string | undefined, visible: boolean) {
   const [records, setRecords] = useState<Relay[]>([]);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState<string>();
-  const [show, setShow] = useState<string>();
-  const [latest, setLatest] = useState<string>();
-  const [editing, setEditing] = useState<Relay>();
-  const task = useRef<AbortController | null>(null);
-  const [range, choose] = useState<RangeChoice>();
   const [revision, refresh] = useState(0);
   const channel = useRef<BroadcastChannel | null>(null);
   const generation = useRef(0);
@@ -283,7 +289,6 @@ export function useRelays(id: string | undefined, chat: ChatChoice | undefined, 
     refresh((n) => n + 1);
     channel.current?.postMessage('update');
   }
-  useEffect(() => () => task.current?.abort(), [id]);
   useEffect(() => {
     if (!id) return;
     const bus = new BroadcastChannel('moji:relay:' + id);
@@ -314,6 +319,17 @@ export function useRelays(id: string | undefined, chat: ChatChoice | undefined, 
     );
     return () => job.abort();
   }, [id, visible, revision]);
+  return { records, setRecords, error, setError, changed, refresh };
+}
+export function useRelays(id: string | undefined, chat: ChatChoice | undefined, visible: boolean) {
+  const { records, setRecords, error, setError, changed, refresh } = useRelayRecords(id, visible);
+  const [busy, setBusy] = useState<string>();
+  const [show, setShow] = useState<string>();
+  const [latest, setLatest] = useState<string>();
+  const [editing, setEditing] = useState<Relay>();
+  const task = useRef<AbortController | null>(null);
+  const [range, choose] = useState<RangeChoice>();
+  useEffect(() => () => task.current?.abort(), [id]);
   async function generate(
     node?: string,
     selection = '',
@@ -595,7 +611,14 @@ export function Quotes({ values, hasSelection, ...actions }: QuoteProps) {
   );
 }
 
-function QuoteRow({ value, selected, index, disabled, change, remove }: Omit<QuoteProps, 'values' | 'hasSelection'> & {
+function QuoteRow({
+  value,
+  selected,
+  index,
+  disabled,
+  change,
+  remove,
+}: Omit<QuoteProps, 'values' | 'hasSelection'> & {
   value: Material;
   selected: boolean;
   index: number;
@@ -628,7 +651,9 @@ function QuoteRow({ value, selected, index, disabled, change, remove }: Omit<Quo
   const label = selected ? '选段' : '引用';
   return (
     <div className="quote-chip">
-      <span className="quote-mark" aria-hidden="true">“</span>
+      <span className="quote-mark" aria-hidden="true">
+        “
+      </span>
       <div className="quote-content">
         {(!selected || !expanded) && (
           <button type="button" className="quote-title" aria-expanded={expanded} onClick={toggle}>
@@ -648,7 +673,13 @@ function QuoteRow({ value, selected, index, disabled, change, remove }: Omit<Quo
         )}
       </div>
       {transfer && value.category === '文件' && <button onClick={() => transfer('collect', value)}>收藏</button>}
-      <button type="button" className="quote-toggle" aria-label={`${expanded ? '收起' : '展开'}${label}`} aria-expanded={expanded} onClick={toggle}>
+      <button
+        type="button"
+        className="quote-toggle"
+        aria-label={`${expanded ? '收起' : '展开'}${label}`}
+        aria-expanded={expanded}
+        onClick={toggle}
+      >
         <ChevronDown />
       </button>
       <button type="button" disabled={disabled} aria-label={`移除${label}`} onClick={() => remove(index)}>

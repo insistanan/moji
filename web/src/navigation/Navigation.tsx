@@ -65,7 +65,12 @@ function Drawer({ name, children, close }: { name: DrawerName; children: ReactNo
   );
 }
 
-export function MessageIndex({ questions, current, jump, label = '我的消息' }: Pick<NavigationProps, 'questions' | 'current' | 'jump'> & { label?: string }) {
+export function MessageIndex({
+  questions,
+  current,
+  jump,
+  label = '我的消息',
+}: Pick<NavigationProps, 'questions' | 'current' | 'jump'> & { label?: string }) {
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const box = list.current;
@@ -106,43 +111,14 @@ export function MessageIndex({ questions, current, jump, label = '我的消息' 
 
 const narrow = matchMedia('(max-width: 900px)');
 
-export function Navigation({
-  feed,
-  parents,
-  extras,
-  id,
-  disabled,
-  questions,
-  current,
-  open,
-  jump,
-  settings,
-  split,
-}: NavigationProps) {
-  const [mobile, setMobile] = useState(narrow.matches);
-  const normalRail = useState(true);
-  const splitRail = useState(false);
-  const [expanded, setExpanded] = split ? splitRail : normalRail;
-  const resetSplitRail = splitRail[1];
-  useLayoutEffect(() => {
-    if (!split) resetSplitRail(false);
-  }, [split, resetSplitRail]);
-  const [drawer, setDrawer] = useState<DrawerName>();
-  const [query, setQuery] = useState('');
-  const [inArchive, setInArchive] = useState(false);
-  const { items, error, reload } = feed;
-  const { archive, isArchived, archiveError } = feed.archive;
-  const history = useRef<HTMLDivElement>(null);
-  const archiveSwitch = useRef<HTMLButtonElement>(null);
-  const visible = mobile ? drawer === 'history' : expanded;
-  const term = query.trim().toLowerCase();
-  const archivedCount = items?.filter(isArchived).length ?? 0;
-  const active = items?.find((item) => item.id === id);
-  useEffect(() => {
-    if (active?.runId) setInArchive(false);
-  }, [active?.runId]);
-  const [expandedTrees, setExpandedTrees] = useState(new Set<string>());
-  const eligible = items?.filter((item) => isArchived(item) === inArchive);
+type HistoryItems = NonNullable<NavigationProps['feed']['items']>;
+function historyTree(
+  eligible: HistoryItems | undefined,
+  parents: NavigationProps['parents'],
+  expandedTrees: Set<string>,
+  term: string,
+  id?: string
+) {
   const ids = new Set(eligible?.map((item) => item.id));
   const children = new Map<string, NonNullable<typeof eligible>>();
   for (const item of eligible ?? []) {
@@ -173,6 +149,193 @@ export function Navigation({
     if (term ? (item.title || '未命名对话').toLowerCase().includes(term) : !ids.has(parents.get(item.id) ?? ''))
       append(item, 0);
   }
+  return { results, depth, reveal, children };
+}
+
+function HistoryRow({
+  item,
+  id,
+  select,
+  disabled,
+  archive,
+  archiveSwitch,
+  inArchive,
+  canExpand,
+  expanded,
+  depth,
+  toggle,
+}: Pick<NavigationProps, 'id' | 'disabled'> & {
+  item: HistoryItems[number];
+  select: NavigationProps['open'];
+  archive: NavigationProps['feed']['archive']['archive'];
+  archiveSwitch: React.RefObject<HTMLButtonElement | null>;
+  inArchive: boolean;
+  canExpand: boolean;
+  expanded: boolean;
+  depth: number;
+  toggle: () => void;
+}) {
+  const action = inArchive ? '恢复到对话列表' : '归档';
+  const title = item.title || '未命名对话';
+  const status = item.status === 'waiting' ? '待确认' : item.status === 'running' ? '进行中' : '';
+  const name = [item.forked && '分支', title, status].filter(Boolean).join(' · ');
+  return (
+    <motion.div className="rail-row" layout="position" transition={{ duration: 0.2 }}>
+      {canExpand && (
+        <button className="tree-toggle" aria-label="展开或收起分支" aria-expanded={expanded} onClick={toggle}>
+          {expanded ? '−' : '+'}
+        </button>
+      )}
+      <button
+        style={{
+          paddingLeft: 10 + Math.min(4, depth) * 10 + (canExpand ? 20 : 0),
+        }}
+        className="rail-item"
+        disabled={disabled}
+        title={name}
+        aria-label={name}
+        aria-current={item.id === id ? 'page' : undefined}
+        onClick={() => select(item.id)}
+      >
+        {item.status === 'running' ? (
+          <LoaderCircle className="chat-running" />
+        ) : item.status === 'waiting' ? (
+          <CirclePause className="chat-waiting" />
+        ) : item.forked ? (
+          <GitFork />
+        ) : (
+          <MessageCircle />
+        )}
+        <span>{title}</span>
+      </button>
+      <div className="rail-actions">
+        {item.id !== id && (
+          <button
+            title="设为主对话"
+            aria-label={`设为主对话：${title}`}
+            disabled={disabled}
+            onClick={() => select(item.id)}
+          >
+            <Maximize2 />
+          </button>
+        )}
+        {item.status === 'idle' && (
+          <button
+            title={action}
+            aria-label={`${action}：${title}`}
+            disabled={disabled}
+            onClick={(e) => {
+              if (!archive(item, !inArchive)) return;
+              if (e.detail === 0) {
+                const row = e.currentTarget.closest('.rail-row')!;
+                const neighbor = row.nextElementSibling ?? row.previousElementSibling;
+                const target = neighbor?.querySelector<HTMLButtonElement>('.rail-item') ?? archiveSwitch.current;
+                target?.focus({ preventScroll: true });
+              }
+            }}
+          >
+            {inArchive ? <ArchiveRestore /> : <Archive />}
+          </button>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+function useHistoryFilter(feed: NavigationProps['feed'], parents: NavigationProps['parents'], id?: string) {
+  const [query, setQuery] = useState('');
+  const [inArchive, setInArchive] = useState(false);
+  const {
+    items,
+    archive: { isArchived },
+  } = feed;
+  const history = useRef<HTMLDivElement>(null);
+  const term = query.trim().toLowerCase();
+  const archivedCount = items?.filter(isArchived).length ?? 0;
+  const active = items?.find((item) => item.id === id);
+  useEffect(() => {
+    if (active?.runId) setInArchive(false);
+  }, [active?.runId]);
+  const [expandedTrees, setExpandedTrees] = useState(new Set<string>());
+  const eligible = items?.filter((item) => isArchived(item) === inArchive);
+  const { results, children, depth, reveal } = historyTree(eligible, parents, expandedTrees, term, id);
+  function toggleTree(id: string) {
+    setExpandedTrees((old) => {
+      const next = new Set(old);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+  useLayoutEffect(() => {
+    if (history.current && results?.[0]?.id === id) history.current.scrollTop = 0;
+  }, [results?.[0]?.id, id]);
+  useLayoutEffect(() => {
+    if (history.current) history.current.scrollTop = 0;
+  }, [inArchive, term]);
+  return {
+    history,
+    query,
+    setQuery,
+    inArchive,
+    setInArchive,
+    term,
+    archivedCount,
+    results,
+    children,
+    depth,
+    reveal,
+    toggleTree,
+  };
+}
+
+function HistoryEmpty({ loading, filtered, inArchive }: { loading: boolean; filtered: boolean; inArchive: boolean }) {
+  return (
+    <p className="rail-empty" role="status">
+      {loading ? '正在加载…' : filtered ? '没有匹配的对话' : inArchive ? '暂无已归档对话' : '还没有对话'}
+    </p>
+  );
+}
+
+export function Navigation({
+  feed,
+  parents,
+  extras,
+  id,
+  disabled,
+  questions,
+  current,
+  open,
+  jump,
+  settings,
+  split,
+}: NavigationProps) {
+  const [mobile, setMobile] = useState(narrow.matches);
+  const normalRail = useState(true);
+  const splitRail = useState(false);
+  const [expanded, setExpanded] = split ? splitRail : normalRail;
+  const resetSplitRail = splitRail[1];
+  useLayoutEffect(() => {
+    if (!split) resetSplitRail(false);
+  }, [split, resetSplitRail]);
+  const [drawer, setDrawer] = useState<DrawerName>();
+  const { items, error, reload } = feed;
+  const { archive, archiveError } = feed.archive;
+  const archiveSwitch = useRef<HTMLButtonElement>(null);
+  const visible = mobile ? drawer === 'history' : expanded;
+  const {
+    history,
+    query,
+    setQuery,
+    inArchive,
+    setInArchive,
+    term,
+    archivedCount,
+    results,
+    children,
+    depth,
+    reveal,
+    toggleTree,
+  } = useHistoryFilter(feed, parents, id);
   useEffect(() => {
     function resize() {
       setMobile(narrow.matches);
@@ -181,12 +344,6 @@ export function Navigation({
     narrow.addEventListener('change', resize);
     return () => narrow.removeEventListener('change', resize);
   }, []);
-  useLayoutEffect(() => {
-    if (history.current && results?.[0]?.id === id) history.current.scrollTop = 0;
-  }, [results?.[0]?.id, id]);
-  useLayoutEffect(() => {
-    if (history.current) history.current.scrollTop = 0;
-  }, [inArchive, term]);
   function select(next?: string) {
     setDrawer(undefined);
     setQuery('');
@@ -195,7 +352,6 @@ export function Navigation({
   }
   const label = visible ? '收起侧栏' : '打开侧栏';
   const searchLabel = inArchive ? '搜索已归档对话' : '搜索对话';
-  const action = inArchive ? '恢复到对话列表' : '归档';
   const messageIndex = questions.length > 0 && (
     <MessageIndex
       key={id}
@@ -234,90 +390,23 @@ export function Navigation({
         )}
         {archiveError && <p role="alert">{archiveError}</p>}
         <motion.div layoutScroll className="rail-list" ref={history}>
-          {results?.map((item) => {
-            const title = item.title || '未命名对话';
-            const status = item.status === 'waiting' ? '待确认' : item.status === 'running' ? '进行中' : '';
-            const name = [item.forked && '分支', title, status].filter(Boolean).join(' · ');
-            return (
-              <motion.div key={item.id} className="rail-row" layout="position" transition={{ duration: 0.2 }}>
-                {!term && children.has(item.id) && (
-                  <button
-                    className="tree-toggle"
-                    aria-label="展开或收起分支"
-                    aria-expanded={reveal.has(item.id)}
-                    onClick={() =>
-                      setExpandedTrees((old) => {
-                        const next = new Set(old);
-                        if (!next.delete(item.id)) next.add(item.id);
-                        return next;
-                      })
-                    }
-                  >
-                    {reveal.has(item.id) ? '−' : '+'}
-                  </button>
-                )}
-                <button
-                  style={{
-                    paddingLeft:
-                      10 + Math.min(4, depth.get(item.id) ?? 0) * 10 + (!term && children.has(item.id) ? 20 : 0),
-                  }}
-                  className="rail-item"
-                  disabled={disabled}
-                  title={name}
-                  aria-label={name}
-                  aria-current={item.id === id ? 'page' : undefined}
-                  onClick={() => select(item.id)}
-                >
-                  {item.status === 'running' ? (
-                    <LoaderCircle className="chat-running" />
-                  ) : item.status === 'waiting' ? (
-                    <CirclePause className="chat-waiting" />
-                  ) : item.forked ? (
-                    <GitFork />
-                  ) : (
-                    <MessageCircle />
-                  )}
-                  <span>{title}</span>
-                </button>
-                <div className="rail-actions">
-                  {item.id !== id && (
-                    <button
-                      title="设为主对话"
-                      aria-label={`设为主对话：${title}`}
-                      disabled={disabled}
-                      onClick={() => select(item.id)}
-                    >
-                      <Maximize2 />
-                    </button>
-                  )}
-                  {item.status === 'idle' && (
-                    <button
-                      title={action}
-                      aria-label={`${action}：${title}`}
-                      disabled={disabled}
-                      onClick={(e) => {
-                        if (!archive(item, !inArchive)) return;
-                        if (e.detail === 0) {
-                          const row = e.currentTarget.closest('.rail-row')!;
-                          const neighbor = row.nextElementSibling ?? row.previousElementSibling;
-                          const target =
-                            neighbor?.querySelector<HTMLButtonElement>('.rail-item') ?? archiveSwitch.current;
-                          target?.focus({ preventScroll: true });
-                        }
-                      }}
-                    >
-                      {inArchive ? <ArchiveRestore /> : <Archive />}
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            );
-          })}
-          {!error && !results?.length && (
-            <p className="rail-empty" role="status">
-              {!items ? '正在加载…' : term ? '没有匹配的对话' : inArchive ? '暂无已归档对话' : '还没有对话'}
-            </p>
-          )}
+          {results.map((item) => (
+            <HistoryRow
+              key={item.id}
+              item={item}
+              id={id}
+              select={select}
+              disabled={disabled}
+              archive={archive}
+              archiveSwitch={archiveSwitch}
+              inArchive={inArchive}
+              canExpand={!term && children.has(item.id)}
+              expanded={reveal.has(item.id)}
+              depth={depth.get(item.id) ?? 0}
+              toggle={() => toggleTree(item.id)}
+            />
+          ))}
+          {!error && !results?.length && <HistoryEmpty loading={!items} filtered={!!term} inArchive={inArchive} />}
         </motion.div>
       </section>
       <button

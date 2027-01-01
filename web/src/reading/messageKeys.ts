@@ -1,4 +1,5 @@
-import type { Page, Part } from '@shared/contracts.ts';
+import type { Page } from '@shared/chat/events.ts';
+import type { Part } from '@shared/chat/messages.ts';
 import { pinKey, readPins, writePins } from './pinStorage.ts';
 
 // 撤回后下标会复用，卡片和清单还需要所属提问的唯一标识。

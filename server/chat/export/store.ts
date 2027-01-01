@@ -1,6 +1,6 @@
 import { ZodError } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
-import { AgentServiceError } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import {
   exportCardSchema,
   exportRecordSchema,
@@ -8,7 +8,7 @@ import {
   type ExportCard,
   type ExportRecord,
 } from '@shared/export/protocol.ts';
-import { mergeVisualClues } from '@shared/export/visuals.ts';
+import { mergeVisualClues } from '@shared/visual/visuals.ts';
 export function fail(code: string, message: string, status = 400): never {
   throw new AgentServiceError(code, message, status);
 }

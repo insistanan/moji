@@ -30,7 +30,7 @@ import { RunClock } from '#agent/runtime/guards/run-clock.ts';
 import {
   validateOutputSchemaDefinition,
   validateStructuredOutputText,
-} from '#agent/runtime/guards/structured-output.ts';
+} from '#agent/core/structured-output.ts';
 import {
   type RecoveredApproval,
   RunSuspendedForApprovalError,

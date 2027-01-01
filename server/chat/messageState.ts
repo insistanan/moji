@@ -1,7 +1,8 @@
 import { createDocuments } from './documents.ts';
 import { DatabaseSync } from 'node:sqlite';
-import type { InternalMessage } from '@agent/index.ts';
-import type { Recovery, ToolAccess } from '@shared/contracts.ts';
+import type { InternalMessage } from '@agent/host.ts';
+import type { Recovery } from '@shared/chat/events.ts';
+import type { ToolAccess } from '@shared/chat/tools.ts';
 
 export function createMessageState() {
   const db = new DatabaseSync('data/message-state.db');

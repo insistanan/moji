@@ -1,7 +1,7 @@
 import { walkNodes } from './nodes.ts';
 import { numeric, axisValues, supportedData } from './numbers.ts';
 import { interactionIssues } from './interactions.ts';
-import { isSupportedMermaid, mermaidTooLarge, mermaidTypeList } from './mermaid.ts';
+import { isSupportedMermaid, mermaidTooLarge, mermaidTypeList } from '../visual/mermaid.ts';
 import { explainerIssues } from './explainer.ts';
 import type { VisualResource } from '../visual/resource.ts';
 import type { ExportMode } from './protocol.ts';
@@ -132,13 +132,31 @@ export function validatePageSpec(
     return { issues };
   }
   const page = parsed.data;
+
+  const index = indexPage(page, issues);
+  checkNodeBudget(page, issues);
+  const allowedLinks = ctx.allowedLinks ?? new Set<string>();
+  checkScenes(page, ctx, index, allowedLinks, issues);
+  checkContent(page, ctx, index.assetIds, issues);
+  checkAssets(page, ctx, issues);
+  checkDataViews(page, index.contentIds, issues);
+  issues.push(...interactionIssues(page, index.nodeById));
+  checkCoverage(page, ctx, index, allowedLinks, issues);
+  if (ctx.mode === 'explainer' && !issues.length) {
+    issues.push(
+      ...explainerIssues(page, {
+        hasVisualMaterials: [...(ctx.resources?.values() ?? [])].some((resource) => resource.kind !== 'code'),
+      })
+    );
+  }
+  return { page: issues.length ? undefined : page, issues };
+}
+
+function indexPage(page: PageSpec, issues: ValidationIssue[]) {
   const sceneIds = new Set<string>();
   const contentIds = new Map<string, ContentItem>();
   const assetIds = new Map<string, PageSpec['assets'][number]>();
   const interactionIds = new Map<string, Interaction>();
-  const nodeIds = new Set<string>();
-  const nodeById = new Map<string, StoryNode>();
-
   for (const scene of page.scenes) {
     if (sceneIds.has(scene.id))
       issues.push({ code: 'SCENE_DUPLICATE', message: `场景 ${scene.id} 重复`, sceneId: scene.id });
@@ -158,6 +176,12 @@ export function validatePageSpec(
     interactionIds.set(interaction.id, interaction);
   }
 
+  return { sceneIds, contentIds, assetIds, interactionIds, nodeById: new Map<string, StoryNode>() };
+}
+
+type PageIndex = ReturnType<typeof indexPage>;
+
+function checkNodeBudget(page: PageSpec, issues: ValidationIssue[]) {
   let totalNodes = 0;
   for (const scene of page.scenes) {
     const { count, depth } = countNodes(scene);
@@ -179,219 +203,56 @@ export function validatePageSpec(
   }
   if (totalNodes > storyLimits.nodes)
     issues.push({ code: 'NODE_BUDGET', message: `总节点数超过预算（${totalNodes} > ${storyLimits.nodes}）` });
+}
 
-  const allowedLinkRefs = ctx.allowedLinks ?? new Set<string>();
-  // 第一遍：节点 id、引用与文本
+function checkScenes(
+  page: PageSpec,
+  ctx: ValidationContext,
+  index: PageIndex,
+  allowedLinkRefs: Set<string>,
+  issues: ValidationIssue[]
+) {
+  const { nodeById, contentIds, interactionIds } = index;
   for (const scene of page.scenes) {
     const texts: string[] = [];
     walkNodes(scene.layout, ({ node }) => {
-      if (node.id) {
-        if (!storyId.safeParse(node.id).success) {
-          issues.push({ code: 'NODE_ID', message: `节点 id「${node.id}」格式无效`, sceneId: scene.id });
-        } else if (nodeIds.has(node.id)) {
-          issues.push({ code: 'NODE_ID_DUPLICATE', message: `节点 id「${node.id}」重复`, sceneId: scene.id });
+      checkNodeReferences(node, scene, nodeById, contentIds, issues);
+      switch (node.type) {
+        case 'text':
+          checkText(node, scene, ctx, contentIds, issues);
+          break;
+        case 'sources': {
+          checkSourceLinks(node.items ?? page.sources ?? [], scene, allowedLinkRefs, issues);
+          break;
         }
-        nodeIds.add(node.id);
-        nodeById.set(node.id, node);
-      }
-      for (const ref of contentRefs(node)) {
-        if (!contentIds.has(ref)) {
-          issues.push({
-            code: 'CONTENT_MISSING',
-            message: `场景「${scene.name}」引用了不存在的内容 ${ref}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'text' && node.ref && !ctx.allowedRefs.has(node.ref)) {
-        issues.push({ code: 'REF_NOT_ALLOWED', message: '文字引用了未获准的材料。', sceneId: scene.id });
-      }
-      if (
-        node.type === 'text' &&
-        (node.role === 'quote' || node.variant === 'quote') &&
-        (!node.content || (contentIds.get(node.content) as { role?: string } | undefined)?.role !== 'quote')
-      ) {
-        issues.push({ code: 'QUOTE_NO_REF', message: '引文必须关联已核对的原话。', sceneId: scene.id });
-      }
-      if (node.type === 'text' && node.content) {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'text') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `文字节点不能引用 ${item.kind} 类型的内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'text' && [node.content, node.text, node.title].filter(Boolean).length > 1) {
-        issues.push({
-          code: 'TEXT_AMBIGUOUS',
-          message: `文字节点 ${node.id ?? node.content} 只能指定一种文字来源`,
-          sceneId: scene.id,
-        });
-      }
-      if (node.type === 'text' && !node.content && !node.text && !node.title) {
-        issues.push({ code: 'TEXT_EMPTY', message: `场景「${scene.name}」有空的文字节点`, sceneId: scene.id });
-      }
-      if (node.type === 'sources') {
-        const refs = node.items ?? page.sources ?? [];
-        if (!refs.length)
-          issues.push({ code: 'SOURCE_MISSING', message: '来源节点缺少已确认的链接。', sceneId: scene.id });
-        for (const ref of refs) {
-          if (!allowedLinkRefs.has(ref)) {
+        case 'figure':
+        case 'dataview':
+        case 'stat':
+        case 'formula':
+        case 'code':
+        case 'diagram': {
+          const item = contentIds.get(node.content);
+          const [kind, label] = nodeKinds[node.type];
+          if (item && item.kind !== kind)
             issues.push({
-              code: 'SOURCE_NOT_ALLOWED',
-              message: `来源节点引用了未获准的链接 ${ref}`,
+              code: 'CONTENT_KIND',
+              message: `${label}只能引用 ${kind} 内容 ${node.content}`,
               sceneId: scene.id,
             });
-          }
+          break;
         }
-      }
-      if (node.type === 'figure') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'image') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `图片节点只能引用 image 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
+        case 'list':
+          checkList(node, scene, ctx, contentIds, issues);
+          break;
+        case 'control': {
+          checkControl(node, scene, interactionIds, issues);
+          break;
         }
-      }
-      if (node.type === 'dataview') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'table') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `数据视图只能引用 table 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'stat') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'stat') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `数字节点只能引用 stat 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'formula') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'formula') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `公式节点只能引用 formula 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'code') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'code') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `代码节点只能引用 code 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'diagram') {
-        const item = contentIds.get(node.content);
-        if (item && item.kind !== 'mermaid') {
-          issues.push({
-            code: 'CONTENT_KIND',
-            message: `图表节点只能引用 mermaid 内容 ${node.content}`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'list') {
-        for (const entry of node.items) {
-          if (entry.content && contentIds.get(entry.content)?.kind !== 'text') {
-            issues.push({
-              code: 'CONTENT_MISSING',
-              message: `列表引用了不存在的内容 ${entry.content}`,
-              sceneId: scene.id,
-            });
-          }
-          if (entry.ref && !ctx.allowedRefs.has(entry.ref)) {
-            issues.push({ code: 'REF_NOT_ALLOWED', message: `列表引用了未获准的材料 ${entry.ref}`, sceneId: scene.id });
-          }
-        }
-      }
-      if (node.type === 'control') {
-        const interaction = interactionIds.get(node.interaction);
-        if (!interaction) {
-          issues.push({
-            code: 'INTERACTION_MISSING',
-            message: `控件引用了不存在的交互 ${node.interaction}`,
-            sceneId: scene.id,
-          });
-        } else if (interaction.kind === 'scroll' || interaction.kind === 'hover') {
-          issues.push({
-            code: 'INTERACTION_CONTROL',
-            message: `交互 ${node.interaction} 由${interaction.kind === 'scroll' ? '滚动' : '悬停'}触发，不需要 control 控件`,
-            sceneId: scene.id,
-          });
-        }
-      }
-      if (node.type === 'shape' && node.shape === 'path' && !node.points) {
-        issues.push({ code: 'SHAPE_INVALID', message: '路径图元需要 points', sceneId: scene.id });
-      }
-      if (node.type === 'layers') {
-        for (const item of node.items) {
-          if ((item.x ?? 0) < -20 || (item.x ?? 0) > 80 || (item.y ?? 0) < -20 || (item.y ?? 0) > 80) {
-            issues.push({ code: 'LAYER_BOUNDS', message: '层叠位置超出允许范围', sceneId: scene.id });
-          }
-        }
-      }
-      if (node.type === 'visual') {
-        const where = { sceneId: scene.id, ...(node.id ? { nodeId: node.id } : {}), ref: node.ref };
-        if (!node.id) {
-          issues.push({ code: 'VISUAL_ID', message: `资源展示 ${node.ref} 需要 id，才能在预览中切换视图`, ...where });
-        }
-        if (!ctx.allowedRefs.has(node.ref)) {
-          issues.push({ code: 'REF_NOT_ALLOWED', message: `资源展示引用了未获准的材料 ${node.ref}`, ...where });
-        } else {
-          const resource = ctx.resources?.get(node.ref);
-          if (!resource || resource.kind === 'code') {
-            issues.push({ code: 'VISUAL_SOURCE', message: `资源展示引用的材料 ${node.ref} 不是完整可用的表格或视图`, ...where });
-          } else {
-            const view = node.view ?? resource.defaultView;
-            if (resource.kind === 'mermaid' && mermaidTooLarge(resource.code)) {
-              issues.push({
-                code: 'DIAGRAM_SIZE',
-                message: `材料 ${node.ref} 的关系图过大，请精简节点或拆分成多张图。`,
-                ...where,
-              });
-            }
-            if (!resource.views.includes(view)) {
-              issues.push({
-                code: 'VISUAL_VIEW',
-                message: `材料 ${node.ref} 不支持视图「${view}」，可用：${resource.views.join('、') || '无'}`,
-                ...where,
-              });
-            }
-            if (node.column) {
-              if (resource.kind !== 'table') {
-                issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 不是数据表，不能按列聚焦`, ...where });
-              } else if (view !== 'matrix') {
-                issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 只能在比较矩阵中突出列`, ...where });
-              } else if (!resource.data.headers.slice(1).includes(node.column)) {
-                issues.push({
-                  code: 'VISUAL_COLUMN',
-                  message: `材料 ${node.ref} 找不到可聚焦的列「${node.column}」`,
-                  ...where,
-                });
-              }
-            }
-          }
-        }
-      }
-      if (node.type === 'grid' && node.columns !== undefined && node.columns > 12) {
-        issues.push({ code: 'GRID_COLUMNS', message: '网格列数不能超过 12', sceneId: scene.id });
+        case 'visual':
+          checkVisual(node, scene, ctx, issues);
+          break;
+        default:
+          checkLayout(node, scene, issues);
       }
     });
     collectText(scene.layout, texts);
@@ -404,7 +265,221 @@ export function validatePageSpec(
       });
     }
   }
+}
 
+function checkNodeReferences(
+  node: StoryNode,
+  scene: Scene,
+  nodeById: PageIndex['nodeById'],
+  contentIds: PageIndex['contentIds'],
+  issues: ValidationIssue[]
+) {
+  if (node.id) {
+    if (!storyId.safeParse(node.id).success) {
+      issues.push({ code: 'NODE_ID', message: `节点 id「${node.id}」格式无效`, sceneId: scene.id });
+    } else if (nodeById.has(node.id)) {
+      issues.push({ code: 'NODE_ID_DUPLICATE', message: `节点 id「${node.id}」重复`, sceneId: scene.id });
+    }
+    nodeById.set(node.id, node);
+  }
+  for (const ref of contentRefs(node)) {
+    if (!contentIds.has(ref)) {
+      issues.push({
+        code: 'CONTENT_MISSING',
+        message: `场景「${scene.name}」引用了不存在的内容 ${ref}`,
+        sceneId: scene.id,
+      });
+    }
+  }
+}
+
+function checkSourceLinks(
+  refs: readonly string[],
+  scene: Scene,
+  allowedLinkRefs: Set<string>,
+  issues: ValidationIssue[]
+) {
+  if (!refs.length) issues.push({ code: 'SOURCE_MISSING', message: '来源节点缺少已确认的链接。', sceneId: scene.id });
+  for (const ref of refs) {
+    if (!allowedLinkRefs.has(ref)) {
+      issues.push({
+        code: 'SOURCE_NOT_ALLOWED',
+        message: `来源节点引用了未获准的链接 ${ref}`,
+        sceneId: scene.id,
+      });
+    }
+  }
+}
+
+function checkList(
+  node: Extract<StoryNode, { type: 'list' }>,
+  scene: Scene,
+  ctx: ValidationContext,
+  contentIds: PageIndex['contentIds'],
+  issues: ValidationIssue[]
+) {
+  for (const entry of node.items) {
+    if (entry.content && contentIds.get(entry.content)?.kind !== 'text') {
+      issues.push({
+        code: 'CONTENT_MISSING',
+        message: `列表引用了不存在的内容 ${entry.content}`,
+        sceneId: scene.id,
+      });
+    }
+    if (entry.ref && !ctx.allowedRefs.has(entry.ref)) {
+      issues.push({
+        code: 'REF_NOT_ALLOWED',
+        message: `列表引用了未获准的材料 ${entry.ref}`,
+        sceneId: scene.id,
+      });
+    }
+  }
+}
+
+function checkControl(
+  node: Extract<StoryNode, { type: 'control' }>,
+  scene: Scene,
+  interactionIds: PageIndex['interactionIds'],
+  issues: ValidationIssue[]
+) {
+  const interaction = interactionIds.get(node.interaction);
+  if (!interaction) {
+    issues.push({
+      code: 'INTERACTION_MISSING',
+      message: `控件引用了不存在的交互 ${node.interaction}`,
+      sceneId: scene.id,
+    });
+  } else if (interaction.kind === 'scroll' || interaction.kind === 'hover') {
+    issues.push({
+      code: 'INTERACTION_CONTROL',
+      message: `交互 ${node.interaction} 由${interaction.kind === 'scroll' ? '滚动' : '悬停'}触发，不需要 control 控件`,
+      sceneId: scene.id,
+    });
+  }
+}
+
+const nodeKinds = {
+  figure: ['image', '图片节点'],
+  dataview: ['table', '数据视图'],
+  stat: ['stat', '数字节点'],
+  formula: ['formula', '公式节点'],
+  code: ['code', '代码节点'],
+  diagram: ['mermaid', '图表节点'],
+} as const;
+
+function checkText(
+  node: Extract<StoryNode, { type: 'text' }>,
+  scene: Scene,
+  ctx: ValidationContext,
+  contentIds: PageIndex['contentIds'],
+  issues: ValidationIssue[]
+) {
+  if (node.ref && !ctx.allowedRefs.has(node.ref)) {
+    issues.push({ code: 'REF_NOT_ALLOWED', message: '文字引用了未获准的材料。', sceneId: scene.id });
+  }
+  if (
+    (node.role === 'quote' || node.variant === 'quote') &&
+    (!node.content || (contentIds.get(node.content) as { role?: string } | undefined)?.role !== 'quote')
+  ) {
+    issues.push({ code: 'QUOTE_NO_REF', message: '引文必须关联已核对的原话。', sceneId: scene.id });
+  }
+  if (node.content) {
+    const item = contentIds.get(node.content);
+    if (item && item.kind !== 'text') {
+      issues.push({
+        code: 'CONTENT_KIND',
+        message: `文字节点不能引用 ${item.kind} 类型的内容 ${node.content}`,
+        sceneId: scene.id,
+      });
+    }
+  }
+  if ([node.content, node.text, node.title].filter(Boolean).length > 1) {
+    issues.push({
+      code: 'TEXT_AMBIGUOUS',
+      message: `文字节点 ${node.id ?? node.content} 只能指定一种文字来源`,
+      sceneId: scene.id,
+    });
+  }
+  if (!node.content && !node.text && !node.title) {
+    issues.push({ code: 'TEXT_EMPTY', message: `场景「${scene.name}」有空的文字节点`, sceneId: scene.id });
+  }
+}
+
+function checkLayout(node: StoryNode, scene: Scene, issues: ValidationIssue[]) {
+  if (node.type === 'shape' && node.shape === 'path' && !node.points) {
+    issues.push({ code: 'SHAPE_INVALID', message: '路径图元需要 points', sceneId: scene.id });
+  }
+  if (node.type === 'layers') {
+    for (const item of node.items) {
+      if ((item.x ?? 0) < -20 || (item.x ?? 0) > 80 || (item.y ?? 0) < -20 || (item.y ?? 0) > 80) {
+        issues.push({ code: 'LAYER_BOUNDS', message: '层叠位置超出允许范围', sceneId: scene.id });
+      }
+    }
+  }
+  if (node.type === 'grid' && node.columns !== undefined && node.columns > 12) {
+    issues.push({ code: 'GRID_COLUMNS', message: '网格列数不能超过 12', sceneId: scene.id });
+  }
+}
+
+function checkVisual(
+  node: Extract<StoryNode, { type: 'visual' }>,
+  scene: Scene,
+  ctx: ValidationContext,
+  issues: ValidationIssue[]
+) {
+  const where = { sceneId: scene.id, ...(node.id ? { nodeId: node.id } : {}), ref: node.ref };
+  if (!node.id) {
+    issues.push({ code: 'VISUAL_ID', message: `资源展示 ${node.ref} 需要 id，才能在预览中切换视图`, ...where });
+  }
+  if (!ctx.allowedRefs.has(node.ref)) {
+    issues.push({ code: 'REF_NOT_ALLOWED', message: `资源展示引用了未获准的材料 ${node.ref}`, ...where });
+    return;
+  }
+  const resource = ctx.resources?.get(node.ref);
+  if (!resource || resource.kind === 'code') {
+    issues.push({
+      code: 'VISUAL_SOURCE',
+      message: `资源展示引用的材料 ${node.ref} 不是完整可用的表格或视图`,
+      ...where,
+    });
+    return;
+  }
+  const view = node.view ?? resource.defaultView;
+  if (resource.kind === 'mermaid' && mermaidTooLarge(resource.code)) {
+    issues.push({
+      code: 'DIAGRAM_SIZE',
+      message: `材料 ${node.ref} 的关系图过大，请精简节点或拆分成多张图。`,
+      ...where,
+    });
+  }
+  if (!resource.views.includes(view)) {
+    issues.push({
+      code: 'VISUAL_VIEW',
+      message: `材料 ${node.ref} 不支持视图「${view}」，可用：${resource.views.join('、') || '无'}`,
+      ...where,
+    });
+  }
+  if (node.column) {
+    if (resource.kind !== 'table') {
+      issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 不是数据表，不能按列聚焦`, ...where });
+    } else if (view !== 'matrix') {
+      issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 只能在比较矩阵中突出列`, ...where });
+    } else if (!resource.data.headers.slice(1).includes(node.column)) {
+      issues.push({
+        code: 'VISUAL_COLUMN',
+        message: `材料 ${node.ref} 找不到可聚焦的列「${node.column}」`,
+        ...where,
+      });
+    }
+  }
+}
+
+function checkContent(
+  page: PageSpec,
+  ctx: ValidationContext,
+  assetIds: PageIndex['assetIds'],
+  issues: ValidationIssue[]
+) {
   // 内容条目：引用、数据、资源与引语一致性
   let totalChars = 0;
   let usedImages = 0;
@@ -423,12 +498,7 @@ export function validatePageSpec(
     }
     if (item.kind === 'table') {
       totalChars += item.rows.flat().join('').length + item.headers.join('').length;
-      const width = item.headers.length;
-      if (item.rows.some((row) => row.length !== width)) {
-        issues.push({ code: 'TABLE_SHAPE', message: `表格 ${item.id} 的行列数不一致` });
-      }
-      if (new Set(item.headers).size !== width) issues.push({ code: 'TABLE_HEADERS', message: '表格列名不能重复。' });
-      if (item.rows.length > 60) issues.push({ code: 'TABLE_BUDGET', message: `表格 ${item.id} 行数过多` });
+      checkTable(item, issues);
     }
     if (item.kind === 'formula') totalChars += item.tex.length;
     if (item.kind === 'code') totalChars += item.code.length;
@@ -451,15 +521,7 @@ export function validatePageSpec(
         issues.push({ code: 'ASSET_MISSING', message: `图片内容 ${item.id} 引用了不存在的资源 ${item.asset}` });
       } else {
         usedImages++;
-        if (!ctx.allowedRefs.has(asset.source)) {
-          issues.push({ code: 'ASSET_NOT_ALLOWED', message: `资源 ${asset.id} 使用了未获准的材料 ${asset.source}` });
-        }
-        if (item.ref && item.ref !== asset.source) {
-          issues.push({ code: 'IMAGE_REF_MISMATCH', message: `图片内容 ${item.id} 的 ref 与资源来源不一致` });
-        }
-        if (ctx.imageRefs && !ctx.imageRefs.has(asset.source)) {
-          issues.push({ code: 'ASSET_NOT_IMAGE', message: `资源 ${asset.id} 的来源 ${asset.source} 不是已获准的图片` });
-        }
+        checkImageReference(item, asset, ctx, issues);
       }
     }
   }
@@ -467,8 +529,35 @@ export function validatePageSpec(
     issues.push({ code: 'TEXT_BUDGET', message: `页面文字总量超过预算（${totalChars}）` });
   if (usedImages > storyLimits.assets)
     issues.push({ code: 'ASSET_BUDGET', message: `图片数量超过预算（${usedImages} > ${storyLimits.assets}）` });
+}
 
-  // 资源条目
+function checkImageReference(
+  item: Extract<ContentItem, { kind: 'image' }>,
+  asset: PageSpec['assets'][number],
+  ctx: ValidationContext,
+  issues: ValidationIssue[]
+) {
+  if (!ctx.allowedRefs.has(asset.source)) {
+    issues.push({ code: 'ASSET_NOT_ALLOWED', message: `资源 ${asset.id} 使用了未获准的材料 ${asset.source}` });
+  }
+  if (item.ref && item.ref !== asset.source) {
+    issues.push({ code: 'IMAGE_REF_MISMATCH', message: `图片内容 ${item.id} 的 ref 与资源来源不一致` });
+  }
+  if (ctx.imageRefs && !ctx.imageRefs.has(asset.source)) {
+    issues.push({ code: 'ASSET_NOT_IMAGE', message: `资源 ${asset.id} 的来源 ${asset.source} 不是已获准的图片` });
+  }
+}
+
+function checkTable(item: Extract<ContentItem, { kind: 'table' }>, issues: ValidationIssue[]) {
+  const width = item.headers.length;
+  if (item.rows.some((row) => row.length !== width)) {
+    issues.push({ code: 'TABLE_SHAPE', message: `表格 ${item.id} 的行列数不一致` });
+  }
+  if (new Set(item.headers).size !== width) issues.push({ code: 'TABLE_HEADERS', message: '表格列名不能重复。' });
+  if (item.rows.length > 60) issues.push({ code: 'TABLE_BUDGET', message: `表格 ${item.id} 行数过多` });
+}
+
+function checkAssets(page: PageSpec, ctx: ValidationContext, issues: ValidationIssue[]) {
   for (const asset of page.assets) {
     if (!ctx.allowedRefs.has(asset.source)) {
       issues.push({ code: 'ASSET_NOT_ALLOWED', message: `资源 ${asset.id} 使用了未获准的材料 ${asset.source}` });
@@ -483,8 +572,9 @@ export function validatePageSpec(
       }
     }
   }
+}
 
-  // 内容引用到的 dataview 列
+function checkDataViews(page: PageSpec, contentIds: PageIndex['contentIds'], issues: ValidationIssue[]) {
   for (const scene of page.scenes) {
     walkNodes(scene.layout, ({ node }) => {
       if (node.type === 'dataview') {
@@ -504,44 +594,60 @@ export function validatePageSpec(
           return;
         }
         if (node.view === 'bars' || node.view === 'share' || node.view === 'line' || node.view === 'points') {
-          const values = item.rows.map((row) => numeric(row[yIndex] ?? ''));
-          if (values.some((value) => !value)) {
-            issues.push({
-              code: 'DATA_NUMERIC',
-              message: `数据视图 ${node.content} 的列「${item.headers[yIndex]}」不是可绘制的数值，只能作为表格展示`,
-              sceneId: scene.id,
-            });
-            return;
-          }
-          if (new Set(values.map((value) => value!.unit)).size > 1) {
-            issues.push({ code: 'DATA_UNIT', message: '同一数据列中的单位必须一致。', sceneId: scene.id });
-          }
-          const parsed = values.map((value) => value!.value);
-          if (node.view === 'line' || node.view === 'points') {
-            const labels = item.rows.map((row) => row[0] ?? '');
-            const xs = axisValues(labels);
-            if (!xs || (node.view === 'line' && (xs.length < 2 || xs.some((x, i) => i > 0 && x <= xs[i - 1])))) {
-              issues.push({
-                code: 'DATA_AXIS',
-                message: `数据视图 ${node.content} 的 {view:${node.view}} 需要日期或数值横轴，折线图需按递增顺序排列，横轴「${item.headers[0]}」不符合`,
-                sceneId: scene.id,
-              });
-            }
-          }
-          if (node.view === 'share' && (!parsed.some((value) => value > 0) || parsed.some((value) => value < 0))) {
-            issues.push({
-              code: 'DATA_NEGATIVE',
-              message: `数据视图 ${node.content} 的占比不能为负且合计须大于零`,
-              sceneId: scene.id,
-            });
-          }
+          checkSeries(node, item, scene, yIndex, issues);
         }
       }
     });
   }
+}
 
-  issues.push(...interactionIssues(page, nodeById));
+function checkSeries(
+  node: Extract<StoryNode, { type: 'dataview' }>,
+  item: Extract<ContentItem, { kind: 'table' }>,
+  scene: Scene,
+  yIndex: number,
+  issues: ValidationIssue[]
+) {
+  const values = item.rows.map((row) => numeric(row[yIndex] ?? ''));
+  if (values.some((value) => !value)) {
+    issues.push({
+      code: 'DATA_NUMERIC',
+      message: `数据视图 ${node.content} 的列「${item.headers[yIndex]}」不是可绘制的数值，只能作为表格展示`,
+      sceneId: scene.id,
+    });
+    return;
+  }
+  if (new Set(values.map((value) => value!.unit)).size > 1) {
+    issues.push({ code: 'DATA_UNIT', message: '同一数据列中的单位必须一致。', sceneId: scene.id });
+  }
+  const parsed = values.map((value) => value!.value);
+  if (node.view === 'line' || node.view === 'points') {
+    const labels = item.rows.map((row) => row[0] ?? '');
+    const xs = axisValues(labels);
+    if (!xs || (node.view === 'line' && (xs.length < 2 || xs.some((x, i) => i > 0 && x <= xs[i - 1])))) {
+      issues.push({
+        code: 'DATA_AXIS',
+        message: `数据视图 ${node.content} 的 {view:${node.view}} 需要日期或数值横轴，折线图需按递增顺序排列，横轴「${item.headers[0]}」不符合`,
+        sceneId: scene.id,
+      });
+    }
+  }
+  if (node.view === 'share' && (!parsed.some((value) => value > 0) || parsed.some((value) => value < 0))) {
+    issues.push({
+      code: 'DATA_NEGATIVE',
+      message: `数据视图 ${node.content} 的占比不能为负且合计须大于零`,
+      sceneId: scene.id,
+    });
+  }
+}
 
+function checkCoverage(
+  page: PageSpec,
+  ctx: ValidationContext,
+  { sceneIds, contentIds }: PageIndex,
+  allowedLinkRefs: Set<string>,
+  issues: ValidationIssue[]
+) {
   // 来源链接
   if (page.sources) {
     for (const ref of page.sources) {
@@ -581,17 +687,8 @@ export function validatePageSpec(
   if (page.ending?.quote && (!ending || ending.kind !== 'text' || ending.role !== 'quote')) {
     issues.push({ code: 'ENDING_MISSING', message: `结尾必须引用已标记的原话： ${page.ending.quote}` });
   }
-  if (ctx.mode === 'explainer' && !issues.length) {
-    issues.push(
-      ...explainerIssues(page, {
-        hasVisualMaterials: [...(ctx.resources?.values() ?? [])].some((resource) => resource.kind !== 'code'),
-      })
-    );
-  }
-  return { page: issues.length ? undefined : page, issues };
 }
 
-// 引语一致性：quote 必须能在原话材料中找到，paraphrase 必须注明是改写。
 export function verifyQuotes(page: PageSpec, texts: Map<string, string>): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   for (const item of page.content) {

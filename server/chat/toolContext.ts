@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import type { InternalMessage } from '@agent/index.ts';
-import { imageSrc, type Source, type WebImage } from '@shared/contracts.ts';
+import type { InternalMessage } from '@agent/host.ts';
+import { imageSrc, type WebImage } from '@shared/media/images.ts';
+import type { Source } from '@shared/chat/messages.ts';
 
 const searchResult = z.object({
   results: z.array(
@@ -52,6 +53,19 @@ function searchContext(data: z.infer<typeof searchResult>, current: boolean, see
   return JSON.stringify({ results, images: data.images && images, repeated: repeated || undefined });
 }
 
+function pageContext(data: unknown, text: string, current: boolean, seen: Set<string>) {
+  const parsed = pageResult.safeParse(data);
+  if (!parsed.success) return text;
+  const page = parsed.data;
+  if (!current && page.content.length > 800) {
+    page.content = excerpt(page.content, 800);
+    page.truncated = true;
+  }
+  const key = JSON.stringify(page);
+  if (seen.has(key)) return JSON.stringify({ url: page.url, repeated: true });
+  seen.add(key);
+  return key;
+}
 function compact(name: string, text: string, current: boolean, seen: Set<string>) {
   if (name === 'export_html' && current) return text;
   let data: unknown;
@@ -67,19 +81,7 @@ function compact(name: string, text: string, current: boolean, seen: Set<string>
     const parsed = searchResult.safeParse(data);
     return parsed.success ? searchContext(parsed.data, current, seen) : text;
   }
-  if (name === 'web_read') {
-    const parsed = pageResult.safeParse(data);
-    if (!parsed.success) return text;
-    const page = parsed.data;
-    if (!current && page.content.length > 800) {
-      page.content = excerpt(page.content, 800);
-      page.truncated = true;
-    }
-    const key = JSON.stringify(page);
-    if (seen.has(key)) return JSON.stringify({ url: page.url, repeated: true });
-    seen.add(key);
-    return key;
-  }
+  if (name === 'web_read') return pageContext(data, text, current, seen);
   if (name === 'export_html') {
     if (!data || typeof data !== 'object') return '{}';
     const summary: Record<string, unknown> = {};

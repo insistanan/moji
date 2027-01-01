@@ -3,7 +3,7 @@ import type { PageSpec } from '@shared/export/page.ts';
 import { type ExportRecord, type ExportVersionMeta, type ExportError } from '@shared/export/protocol.ts';
 import { walkNodes, type ValidationIssue } from '@shared/export/validate.ts';
 import { materialClues } from '@shared/visual/resource.ts';
-import { AgentServiceError } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import { revisionBrief, validateOutput } from './output.ts';
 import { designPrompt, mergeRevision, parseModelJson, revisePrompt, designSystem, revisionSystem } from './design.ts';
 import { cardsFor } from './techniques.ts';
@@ -37,6 +37,86 @@ export type Job = {
   instruction?: string;
   baseVersion?: number;
 };
+function lockedResourceViolation(
+  baseSpec: PageSpec,
+  page: PageSpec,
+  lockedContent: Set<string>,
+  lockedInteractions: Set<string>
+): ExportError | undefined {
+  for (const contentId of lockedContent) {
+    const before = baseSpec.content.find((item) => item.id === contentId);
+    const after = page.content.find((item) => item.id === contentId);
+    if (before && JSON.stringify(before) !== JSON.stringify(after)) {
+      return {
+        code: 'LOCK_VIOLATION',
+        message: `局部修改改动了未选中场景使用的文案或数据 ${contentId}，已保留上一版本。`,
+        retryable: true,
+      };
+    }
+  }
+  for (const interactionId of lockedInteractions) {
+    const before = (baseSpec.interactions ?? []).find((item) => item.id === interactionId);
+    const after = (page.interactions ?? []).find((item) => item.id === interactionId);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      return {
+        code: 'LOCK_VIOLATION',
+        message: `局部修改改动了未选中场景使用的交互 ${interactionId}，已保留上一版本。`,
+        retryable: true,
+      };
+    }
+  }
+  const lockedAssets = new Set<string>();
+  for (const contentId of lockedContent) {
+    const item = baseSpec.content.find((entry) => entry.id === contentId);
+    if (item?.kind === 'image') lockedAssets.add(item.asset);
+  }
+  for (const assetId of lockedAssets) {
+    const before = baseSpec.assets.find((item) => item.id === assetId);
+    const after = page.assets.find((item) => item.id === assetId);
+    if (before && JSON.stringify(before) !== JSON.stringify(after)) {
+      return {
+        code: 'LOCK_VIOLATION',
+        message: `局部修改改动了未选中场景使用的图片 ${assetId}，已保留上一版本。`,
+        retryable: true,
+      };
+    }
+  }
+}
+// 未选中的场景、内容、数据与图片保持锁定：仅允许替换指定场景与新增被引用内容。
+function revisionViolation(baseSpec: PageSpec, page: PageSpec, sceneIds: string[]): ExportError | undefined {
+  if (!sceneIds.length) return;
+  const lockedContent = new Set<string>(baseSpec.ending?.quote ? [baseSpec.ending.quote] : []);
+  const lockedInteractions = new Set<string>();
+  for (const scene of baseSpec.scenes) {
+    if (sceneIds.includes(scene.id)) continue;
+    const nextScene = page.scenes.find((item) => item.id === scene.id);
+    if (!nextScene || JSON.stringify(nextScene) !== JSON.stringify(scene)) {
+      return {
+        code: 'LOCK_VIOLATION',
+        message: `局部修改改动了未选中的场景「${scene.name}」，已保留上一版本。`,
+        sceneId: scene.id,
+        retryable: true,
+      };
+    }
+    walkNodes(scene.layout, ({ node }) => {
+      if (node.type === 'control') lockedInteractions.add(node.interaction);
+      if (node.id) {
+        for (const interaction of [...(baseSpec.interactions ?? []), ...(page.interactions ?? [])]) {
+          if (
+            ('target' in interaction && interaction.target === node.id) ||
+            interaction.bindings.some((binding) => binding.target === node.id)
+          ) {
+            lockedInteractions.add(interaction.id);
+          }
+        }
+      }
+      if (node.type === 'list') for (const entry of node.items) if (entry.content) lockedContent.add(entry.content);
+      if ('content' in node && typeof node.content === 'string') lockedContent.add(node.content);
+    });
+  }
+  return lockedResourceViolation(baseSpec, page, lockedContent, lockedInteractions);
+}
+
 export function createJobs(
   kernel: Kernel,
   store: ExportStore,
@@ -242,12 +322,17 @@ export function createJobs(
     const instruction = job.instruction ?? '';
     const sceneIds = job.sceneIds ?? [];
     try {
-      const text = await askJson(record.chat, revisionSystem(index.mode), revisePrompt(baseSpec, sceneIds, instruction, index), {
-        signal: job.controller.signal,
-        maxTokens: 9000,
-        timeoutMs: 150000,
-        effort: 'high',
-      });
+      const text = await askJson(
+        record.chat,
+        revisionSystem(index.mode),
+        revisePrompt(baseSpec, sceneIds, instruction, index),
+        {
+          signal: job.controller.signal,
+          maxTokens: 9000,
+          timeoutMs: 150000,
+          effort: 'high',
+        }
+      );
       if (job.controller.signal.aborted) return finishJob(record, job, { cancelled: true });
       let raw: unknown;
       try {
@@ -283,85 +368,8 @@ export function createJobs(
       });
       if (!checked.page) return finishJob(record, job, { error: issueError(checked.issues, 'designing') });
       const page = checked.page;
-      // 未选中的场景、内容、数据与图片保持锁定：仅允许替换指定场景与新增被引用内容。
-      if (sceneIds.length) {
-        const lockedContent = new Set<string>(baseSpec.ending?.quote ? [baseSpec.ending.quote] : []);
-        const lockedInteractions = new Set<string>();
-        for (const scene of baseSpec.scenes) {
-          if (sceneIds.includes(scene.id)) continue;
-          const nextScene = page.scenes.find((item) => item.id === scene.id);
-          if (!nextScene || JSON.stringify(nextScene) !== JSON.stringify(scene)) {
-            return finishJob(record, job, {
-              error: {
-                code: 'LOCK_VIOLATION',
-                message: `局部修改改动了未选中的场景「${scene.name}」，已保留上一版本。`,
-                sceneId: scene.id,
-                retryable: true,
-              },
-            });
-          }
-          walkNodes(scene.layout, ({ node }) => {
-            if (node.type === 'control') lockedInteractions.add(node.interaction);
-            if (node.id) {
-              for (const interaction of [...(baseSpec.interactions ?? []), ...(page.interactions ?? [])]) {
-                if (
-                  ('target' in interaction && interaction.target === node.id) ||
-                  interaction.bindings.some((binding) => binding.target === node.id)
-                ) {
-                  lockedInteractions.add(interaction.id);
-                }
-              }
-            }
-            if (node.type === 'list')
-              for (const entry of node.items) if (entry.content) lockedContent.add(entry.content);
-            if ('content' in node && typeof node.content === 'string') lockedContent.add(node.content);
-          });
-        }
-        for (const contentId of lockedContent) {
-          const before = baseSpec.content.find((item) => item.id === contentId);
-          const after = page.content.find((item) => item.id === contentId);
-          if (before && JSON.stringify(before) !== JSON.stringify(after)) {
-            return finishJob(record, job, {
-              error: {
-                code: 'LOCK_VIOLATION',
-                message: `局部修改改动了未选中场景使用的文案或数据 ${contentId}，已保留上一版本。`,
-                retryable: true,
-              },
-            });
-          }
-        }
-        for (const interactionId of lockedInteractions) {
-          const before = (baseSpec.interactions ?? []).find((item) => item.id === interactionId);
-          const after = (page.interactions ?? []).find((item) => item.id === interactionId);
-          if (JSON.stringify(before) !== JSON.stringify(after)) {
-            return finishJob(record, job, {
-              error: {
-                code: 'LOCK_VIOLATION',
-                message: `局部修改改动了未选中场景使用的交互 ${interactionId}，已保留上一版本。`,
-                retryable: true,
-              },
-            });
-          }
-        }
-        const lockedAssets = new Set<string>();
-        for (const contentId of lockedContent) {
-          const item = baseSpec.content.find((entry) => entry.id === contentId);
-          if (item?.kind === 'image') lockedAssets.add(item.asset);
-        }
-        for (const assetId of lockedAssets) {
-          const before = baseSpec.assets.find((item) => item.id === assetId);
-          const after = page.assets.find((item) => item.id === assetId);
-          if (before && JSON.stringify(before) !== JSON.stringify(after)) {
-            return finishJob(record, job, {
-              error: {
-                code: 'LOCK_VIOLATION',
-                message: `局部修改改动了未选中场景使用的图片 ${assetId}，已保留上一版本。`,
-                retryable: true,
-              },
-            });
-          }
-        }
-      }
+      const violation = revisionViolation(baseSpec, page, sceneIds);
+      if (violation) return finishJob(record, job, { error: violation });
       await deliver(record, job, page);
     } catch (error) {
       if (job.controller.signal.aborted) return finishJob(record, job, { cancelled: true });

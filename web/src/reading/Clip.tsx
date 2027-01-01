@@ -15,7 +15,7 @@ import {
   Table2,
   type LucideIcon,
 } from 'lucide-react';
-import type { Presentation } from '@shared/presentation.ts';
+import type { Presentation } from '@shared/visual/content.ts';
 
 export type Kind = Presentation['type'] | 'table' | 'image' | 'code' | 'sources' | 'formula' | 'diagram';
 export const kinds: Record<Kind, [string, LucideIcon]> = {

@@ -1,5 +1,5 @@
 import { Undo2 } from 'lucide-react';
-import type { UserMessage } from '@shared/contracts.ts';
+import type { UserMessage } from '@shared/chat/messages.ts';
 import { Dialog } from '../ui/Dialog.tsx';
 import { AttachmentTray } from './AttachmentTray.tsx';
 

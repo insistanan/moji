@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { observeHook } from '#agent/core/hook-observer.ts';
 import { cancelledToolResult } from '#agent/core/tool-results.ts';
 import { createIoCheckpoint } from '#agent/runtime/guards/io-checkpoint.ts';
-import { validateOutputSchemaDefinition } from '#agent/runtime/guards/structured-output.ts';
+import { validateOutputSchemaDefinition } from '#agent/core/structured-output.ts';
 import type { ResolvedModelTarget } from '#agent/model/adapter.ts';
 import type {
   AgentEvent,

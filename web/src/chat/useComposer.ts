@@ -1,14 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import {
-  imageId,
-  imageTypes,
-  maxImageBytes,
-  maxImages,
-  type Page,
-  type UserMessage,
-} from '@shared/contracts.ts';
-import { api, describe } from '../api.ts';
+import { imageId, isImageType, maxImageBytes, maxImages } from '@shared/media/images.ts';
+import type { Page } from '@shared/chat/events.ts';
+import type { UserMessage } from '@shared/chat/messages.ts';
+import { api, describe } from '../api/index.ts';
 
 import { documentHandle, type DocumentHandle } from '@shared/documents.ts';
 import { attachmentLimit, saveDocument, type LocalDocument } from '../workbench/documents.ts';
@@ -51,6 +46,25 @@ function load(name: string) {
   return value === null ? undefined : backup.parse(JSON.parse(value));
 }
 
+function hasLocalChanges(current: Input, record: Backup) {
+  if (current.documents.some((d) => 'snapshot' in d && !d.saved)) return true;
+  // 其他标签页也会收到分支变更，不能用共享备份覆盖本页独立编写的内容。
+  return !!(
+    (current.text || current.images.length || current.documents.length) &&
+    current.text !== record.before.text &&
+    current.text !== record.restoredText &&
+    current.text !== record.edited?.text
+  );
+}
+function previousDraft(record: Backup) {
+  const edited = record.edited;
+  return edited &&
+    (edited.text !== record.restoredText ||
+      edited.images.join() !== record.restoredImages.join() ||
+      edited.documents.map((d) => d.id).join() !== record.restoredDocuments.map((d) => d.id).join())
+    ? edited
+    : record.before;
+}
 export function useComposer(id: string, page?: Page) {
   const [values, setValues] = useState<Record<string, Input>>({});
   const [notice, setNotice] = useState('');
@@ -68,16 +82,7 @@ export function useComposer(id: string, page?: Page) {
       const pending = load(pendingKey(id));
       const active = load(key(id));
       const record = pending && pending.token === token ? pending : active;
-      if (record && current.documents.some((d) => 'snapshot' in d && !d.saved)) return;
-      // 其他标签页也会收到分支变更，不能用共享备份覆盖本页独立编写的内容。
-      if (
-        record &&
-        (current.text || current.images.length || current.documents.length) &&
-        current.text !== record.before.text &&
-        current.text !== record.restoredText &&
-        current.text !== record.edited?.text
-      )
-        return;
+      if (record && hasLocalChanges(current, record)) return;
       if (record && record.token === token && page?.recovery) {
         const restored = record.edited ?? {
           text: record.restoredText,
@@ -96,14 +101,7 @@ export function useComposer(id: string, page?: Page) {
         setValues((prev) => (prev[id] ? prev : { ...prev, [id]: pending.before }));
       } else {
         if (record && leaf === record.previousLeaf) {
-          const edited = record.edited;
-          const restored =
-            edited &&
-            (edited.text !== record.restoredText ||
-              edited.images.join() !== record.restoredImages.join() ||
-              edited.documents.map((d) => d.id).join() !== record.restoredDocuments.map((d) => d.id).join())
-              ? edited
-              : record.before;
+          const restored = previousDraft(record);
           setValues((prev) => ({ ...prev, [id]: restored }));
         }
         if (active) localStorage.removeItem(key(id));
@@ -178,7 +176,7 @@ export function useComposer(id: string, page?: Page) {
       throw new Error(`每条消息最多添加 ${attachmentLimit()} 份资料。`);
     if (files.length + current.images.length > maxImages) throw new Error(`每条消息最多添加 ${maxImages} 张图片。`);
     for (const file of files) {
-      if (!imageTypes.some((type) => type === file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
+      if (!isImageType(file.type)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
       if (!file.size || file.size > maxImageBytes) throw new Error(`${file.name} 为空或超过 10 MB，请重新选择。`);
     }
     // 普通输入只在浏览器预览；需要持久化撤回备份时才提前保存原图。

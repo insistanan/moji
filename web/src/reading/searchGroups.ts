@@ -1,5 +1,6 @@
 import { webUrl } from '@shared/urls.ts';
-import type { Part, Source, WebImage } from '@shared/contracts.ts';
+import type { Part, Source } from '@shared/chat/messages.ts';
+import type { WebImage } from '@shared/media/images.ts';
 import { messageKeys } from './messageKeys.ts';
 
 export type SearchGroup = {

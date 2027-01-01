@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Eye, Sparkles } from 'lucide-react';
-import type { ChatChoice, Settings } from '@shared/contracts.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Settings } from '@shared/settings/channels.ts';
 import type { ExportSummary } from '@shared/export/protocol.ts';
-import { visualClueLabels } from '@shared/export/visuals.ts';
+import { visualClueLabels } from '@shared/visual/visuals.ts';
 import { LazyStudio } from './LazyStudio.tsx';
 // 对话中的轻量导出卡片：展示待选要点、真实阶段与入口；点击后才加载作品编辑代码（ExportStudio）。
 // 卡片不执行作品脚本，也不在聊天窗口里渲染作品。
@@ -16,17 +17,7 @@ type Props = {
   onOpenTextExport?: () => void;
 };
 
-export function ExportCard({ sessionId, card, chat, settings, onOpenTextExport }: Props) {
-  const [open, setOpen] = useState(false);
-  function openStudio() {
-    try {
-      localStorage.setItem(`talk:export:${sessionId}`, card.id);
-    } catch {
-      // 仅用于恢复入口，失败不影响导出。
-    }
-    setOpen(true);
-  }
-  const pending = card.pending && card.state === 'awaiting_selection';
+function stateLabel(card: ExportSummary) {
   const progress =
     card.state === 'designing'
       ? card.stage === 'preparing_assets'
@@ -37,7 +28,7 @@ export function ExportCard({ sessionId, card, chat, settings, onOpenTextExport }
       : card.state === 'preparing_assets'
         ? '正在处理图片…'
         : '';
-  const label =
+  return (
     progress ||
     (card.state === 'awaiting_selection'
       ? '待确认要点'
@@ -49,7 +40,21 @@ export function ExportCard({ sessionId, card, chat, settings, onOpenTextExport }
             ? '已取消'
             : card.state === 'stale'
               ? '来源已变化'
-              : '');
+              : '')
+  );
+}
+export function ExportCard({ sessionId, card, chat, settings, onOpenTextExport }: Props) {
+  const [open, setOpen] = useState(false);
+  function openStudio() {
+    try {
+      localStorage.setItem(`talk:export:${sessionId}`, card.id);
+    } catch {
+      // 仅用于恢复入口，失败不影响导出。
+    }
+    setOpen(true);
+  }
+  const pending = card.pending && card.state === 'awaiting_selection';
+  const label = stateLabel(card);
 
   return (
     <>

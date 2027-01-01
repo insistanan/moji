@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { InternalMessage } from '@agent/index.ts';
-import { AgentServiceError } from '@agent/index.ts';
-import { imageId as IMAGE_ID } from '@shared/contracts.ts';
+import type { InternalMessage } from '@agent/host.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { imageId as IMAGE_ID } from '@shared/media/images.ts';
 import { webUrl } from '@shared/urls.ts';
 import type { ExportScope, PublicSource, SourceItem, SourceSet } from '@shared/export/protocol.ts';
 import {
@@ -85,18 +85,58 @@ export function committedBranch(state: {
 
 type Counter = { t: number; i: number; l: number };
 
-export function buildSourceSet(
-  sessionId: string,
-  state: { activeBranch: InternalMessage[]; activeRunId: string | null },
-  scope: ExportScope
-): SourceSet {
+function exportMessages(state: Parameters<typeof committedBranch>[0], scope: ExportScope) {
   const branch = committedBranch(state);
   const eligible = branch.filter(
     (message) =>
       !message.reference && !message.branchSummary && (!message.modelOutcome || message.modelOutcome === 'complete')
   );
   const recentStart = scope.kind === 'recent' ? eligible.filter((m) => m.role === 'user').at(-scope.turns) : undefined;
-  const path = recentStart ? eligible.slice(eligible.indexOf(recentStart)) : eligible;
+  return recentStart ? eligible.slice(eligible.indexOf(recentStart)) : eligible;
+}
+
+function collectToolOutput(
+  message: InternalMessage,
+  pushImage: (messageId: string, block: number, blob: string, role: '图片') => void,
+  pushLink: (messageId: string, block: number, url: string, title: string) => void
+) {
+  for (const [blockIndex, block] of message.content.entries()) {
+    if (block.type !== 'tool_result' || block.isError) continue;
+    const raw = block.content
+      .filter((part) => part.type === 'text')
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .join('');
+    if (block.toolName === 'image_generate' || block.toolName === 'image_edit') {
+      let data: { imageId?: unknown };
+      try {
+        data = JSON.parse(raw);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        continue;
+      }
+      if (typeof data?.imageId === 'string') pushImage(message.id, blockIndex, data.imageId, '图片');
+    } else if (block.toolName === 'web_search') {
+      let data: { results?: { url?: unknown; title?: unknown }[] };
+      try {
+        data = JSON.parse(raw);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        continue;
+      }
+      if (!Array.isArray(data?.results)) continue;
+      for (const result of data.results) {
+        if (typeof result?.url === 'string') pushLink(message.id, blockIndex, result.url, String(result.title ?? ''));
+      }
+    }
+  }
+}
+
+export function buildSourceSet(
+  sessionId: string,
+  state: { activeBranch: InternalMessage[]; activeRunId: string | null },
+  scope: ExportScope
+): SourceSet {
+  const path = exportMessages(state, scope);
   const selectedImages = new Set(scope.kind === 'selection' ? scope.entries.flatMap((entry) => entry.images) : []);
   const selectedLinks = new Set(scope.kind === 'selection' ? scope.entries.flatMap((entry) => entry.links ?? []) : []);
   const visibleImages = new Map<string, Set<string>>();
@@ -167,7 +207,12 @@ export function buildSourceSet(
   }
 
   function appendText(
-    target: SourceItem[], messageId: string, block: number, title: SourceItem['role'], text: string, itemTurn: number
+    target: SourceItem[],
+    messageId: string,
+    block: number,
+    title: SourceItem['role'],
+    text: string,
+    itemTurn: number
   ) {
     const selected = scope.kind === 'selection';
     let segmentIndex = 0;
@@ -187,7 +232,14 @@ export function buildSourceSet(
           ? [sessionId, structured ? 'selection-block' : 'selection', title, messageId, segmentIndex, segment]
           : [sessionId, messageId, block, segmentIndex, structured ? 'block' : 'text', segment];
         const added = pushTextItem(
-          target, messageId, block, segmentIndex, title, segment, itemTurn, key.join('\u0001'),
+          target,
+          messageId,
+          block,
+          segmentIndex,
+          title,
+          segment,
+          itemTurn,
+          key.join('\u0001'),
           structured ? resourceFromMarkdown(segment) : undefined
         );
         if (added) continue;
@@ -251,7 +303,7 @@ export function buildSourceSet(
     addItem({ ref, kind: 'link', role: '来源', title: label, summary: safe.hostname, url: href, messageId, block });
   }
 
-  for (const message of path) {
+  function collectMessage(message: InternalMessage) {
     const selected = !selectedIds || selectedIds.has(message.id);
     if (message.role === 'user') {
       const uploads = message.content.filter((b) => b.type === 'image');
@@ -259,59 +311,25 @@ export function buildSourceSet(
         .filter((b) => b.type === 'text')
         .map((b) => b.text)
         .join('\n');
-      if (!text.trim() && !uploads.length) continue;
+      if (!text.trim() && !uploads.length) return;
       turn++;
-      if (!selected) continue;
+      if (!selected) return;
       pushText(message.id, 0, '提问', text);
       for (const block of uploads) {
         if (block.type === 'image' && block.blobId) pushImage(message.id, 0, block.blobId, '提问');
       }
-      continue;
+      return;
     }
-    if (message.role === 'tool') {
-      for (const [blockIndex, block] of message.content.entries()) {
-        if (block.type !== 'tool_result' || block.isError) continue;
-        const raw = block.content
-          .filter((part) => part.type === 'text')
-          .map((part) => (part.type === 'text' ? part.text : ''))
-          .join('');
-        if (block.toolName === 'image_generate' || block.toolName === 'image_edit') {
-          if (!selected) continue;
-          let data: { imageId?: unknown };
-          try {
-            data = JSON.parse(raw);
-          } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error;
-            continue;
-          }
-          if (typeof data?.imageId === 'string') pushImage(message.id, blockIndex, data.imageId, '图片');
-        } else if (block.toolName === 'web_search' && selected) {
-          let data: { results?: { url?: unknown; title?: unknown }[] };
-          try {
-            data = JSON.parse(raw);
-          } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error;
-            continue;
-          }
-          if (!Array.isArray(data?.results)) continue;
-          for (const result of data.results) {
-            if (typeof result?.url === 'string')
-              pushLink(message.id, blockIndex, result.url, String(result.title ?? ''));
-          }
-        }
-      }
-      continue;
-    }
-    if (message.role !== 'assistant') continue;
+    if (!selected) return;
+    if (message.role === 'tool') return collectToolOutput(message, pushImage, pushLink);
+    if (message.role !== 'assistant') return;
     for (const [blockIndex, block] of message.content.entries()) {
-      if (block.type === 'text') {
-        if (selected) pushText(message.id, blockIndex, '回答', block.text);
-        continue;
-      }
+      if (block.type === 'text') pushText(message.id, blockIndex, '回答', block.text);
     }
   }
+  for (const message of path) collectMessage(message);
   const last = path.at(-1)?.id ?? null;
-  if (scope.kind === 'selection') {
+  function collectSelection(entries: Extract<ExportScope, { kind: 'selection' }>['entries']): SourceSet {
     if (selectedLinks.size !== publicSeen.size)
       throw new AgentServiceError('SOURCE_CHANGED', '部分网页来源无法使用，请重新选择。', 409);
     const selectionItems: SourceItem[] = [...items];
@@ -323,7 +341,7 @@ export function buildSourceSet(
     const byId = new Map(path.map((message) => [message.id, message]));
     const anchors = new Set(items.map((item) => item.messageId));
     let unmapped = false;
-    for (const entry of scope.entries) {
+    for (const entry of entries) {
       if (selectionItems.length >= MAX_ITEMS) {
         truncated = true;
         break;
@@ -369,7 +387,7 @@ export function buildSourceSet(
     }
     if (truncated) throw new AgentServiceError('SELECTION_LIMIT', '选段过长，请减少内容后再试。', 400);
     return {
-      id: `s-${shortHash(sessionId + JSON.stringify(scope.entries)).slice(0, 10)}`,
+      id: `s-${shortHash(sessionId + JSON.stringify(entries)).slice(0, 10)}`,
       sessionId,
       anchorMessageId: unmapped ? last : (path.findLast((message) => anchors.has(message.id))?.id ?? last),
       scope: 'selection',
@@ -380,17 +398,18 @@ export function buildSourceSet(
       publicSources,
     };
   }
-  const filtered = items;
+  if (scope.kind === 'selection') return collectSelection(scope.entries);
+
   const usedRefs = new Set(items.map((item) => item.ref));
   const anchor = selectedIds ? (path.findLast((m) => selectedIds.has(m.id))?.id ?? null) : last;
   return {
-    id: `s-${shortHash(sessionId + JSON.stringify(filtered.map((item) => [item.ref, item.fingerprint]))).slice(0, 10)}`,
+    id: `s-${shortHash(sessionId + JSON.stringify(items.map((item) => [item.ref, item.fingerprint]))).slice(0, 10)}`,
     sessionId,
     anchorMessageId: anchor,
     scope: scope.kind,
-    fingerprint: shortHash(JSON.stringify(filtered.map((item) => [item.ref, item.fingerprint])), 32),
-    items: filtered,
-    totalChars: filtered.reduce((sum, item) => sum + item.chars, 0),
+    fingerprint: shortHash(JSON.stringify(items.map((item) => [item.ref, item.fingerprint])), 32),
+    items: items,
+    totalChars: items.reduce((sum, item) => sum + item.chars, 0),
     truncated: truncated || undefined,
     note: truncated ? '内容较长，仅整理了可覆盖的部分。' : undefined,
     publicSources: publicSources.filter((source) => !source.ref || usedRefs.has(source.ref)),

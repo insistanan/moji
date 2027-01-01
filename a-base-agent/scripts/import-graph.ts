@@ -2,7 +2,14 @@ import { isBuiltin } from 'node:module';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 
-const aliases = { '#agent/': 'src/agent/', '#server/': 'src/server/', '#tests/': 'tests/', '#examples/': 'examples/' };
+// 与 package.json#imports 保持一致；优先解析更具体的协议路径。
+const aliases = {
+  '#agent/protocol/': 'src/protocol/',
+  '#agent/': 'src/agent/',
+  '#server/': 'src/server/',
+  '#tests/': 'tests/',
+  '#examples/': 'examples/',
+};
 const ignored = new Set(['node_modules', 'dist', 'build', 'coverage', 'tmp']);
 
 export function normalizePath(file: string): string {
@@ -131,6 +138,9 @@ export function readImports(root: string, file: string) {
 
 export const entryPaths = {
   total: 'src/agent/index.ts',
+  errors: 'src/agent/errors.ts',
+  host: 'src/agent/host.ts',
+  tools: 'src/agent/tools/index.ts',
   client: 'src/agent/client/index.ts',
   cli: 'src/cli/main.ts',
   server: 'src/server/index.ts',

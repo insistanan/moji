@@ -99,8 +99,8 @@ git push origin v1.0.0
 ## 代码入口
 
 - `web/src/main.tsx` 挂载 React，`App.tsx` 协调当前对话、导航与弹窗。`home/` 负责首页水墨风景与交互；`chat/` 管理输入、权限、撤回与实时快照；`reading/` 渲染回答、来源和内容库；`export/` 分别负责内容截取、文档构造和预览。`settings/` 管理连接和偏好，`ui/` 放跨功能复用的界面元素。
-- `web/src/api.ts` 集中访问 HTTP 与 SSE。`styles/index.css` 决定样式加载顺序；导出的独立文档单独内联 `pictureLayout.css` 和 `exportDocument.css`。
-- `shared/requests.ts` 定义请求校验和推导类型；`shared/contracts.ts` 定义公开数据与 SSE 事件。修改接口时同步更新服务端路由和前端调用，密钥不属于公开配置。
+- `web/src/api/index.ts` 集中访问 HTTP 与 SSE。`styles/index.css` 决定样式加载顺序；导出的独立文档单独内联 `pictureLayout.css` 和 `exportDocument.css`。
+- `shared/chat/` 定义消息、SSE 事件、工具权限和聊天请求；`shared/settings/` 定义渠道配置、模型选择和设置校验；`shared/media/images.ts` 统一图片标识与限制。修改接口时同步更新服务端路由和前端调用，密钥不属于公开配置。
 - `server/main.ts` 负责启动与关闭。`http/` 处理 HTTP、错误和 SSE 连接；`chat/` 处理会话操作、列表索引、消息投影与本地状态；`agent.ts` 对接 `a-base-agent/` 内核，`providers/` 处理外部服务协议。
 
 ## 维护

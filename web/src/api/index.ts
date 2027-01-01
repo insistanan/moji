@@ -1,5 +1,9 @@
-import type { ApprovalKind, ChatChoice, SendResult, Settings, ToolAccess } from '@shared/contracts.ts';
-import type { ApprovalRequest, Credentials, MessageAction, SendRequest, SettingsEdit } from '@shared/requests.ts';
+import type { ApprovalKind, Settings } from '@shared/settings/channels.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { SendResult } from '@shared/chat/events.ts';
+import type { ToolAccess } from '@shared/chat/tools.ts';
+import type { ApprovalRequest, MessageAction, SendRequest } from '@shared/chat/requests.ts';
+import type { Credentials, SettingsEdit } from '@shared/settings/schema.ts';
 import type {
   CompiledRequest,
   ConfirmRequest,

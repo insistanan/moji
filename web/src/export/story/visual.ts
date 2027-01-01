@@ -200,7 +200,10 @@ function tableResource(
       status.setAttribute('aria-live', 'polite');
       wrap.append(status);
     }
-    const table = tableElement(resource.data, view === 'matrix' ? 'st-data-table st-visual-matrix-table' : 'st-data-table');
+    const table = tableElement(
+      resource.data,
+      view === 'matrix' ? 'st-data-table st-visual-matrix-table' : 'st-data-table'
+    );
     if (active) {
       const index = resource.data.headers.indexOf(active);
       table.querySelectorAll('[data-st-col]').forEach((node) => {
@@ -223,32 +226,42 @@ function tableResource(
   return narrativeTable(resource.data);
 }
 
-function graphBlock(block: GraphBlock, title: string, instance: string) {
+function graphText(block: GraphBlock, nodes: ReadonlyMap<string, { label: string }>) {
+  const text = h('details', 'st-details st-visual-text');
+  text.append(h('summary', undefined, '文字说明'));
+  const nodeList = h('ul');
+  for (const item of block.nodes) {
+    const li = h('li');
+    li.append(h('strong', undefined, item.label));
+    if (item.role) li.append(document.createTextNode(`（${item.role}）`));
+    if (block.type === 'tree' && 'parent' in item && item.parent) {
+      li.append(document.createTextNode(` · 上级：${nodes.get(item.parent)?.label ?? item.parent}`));
+    }
+    if (item.note) li.append(h('p', undefined, item.note));
+    nodeList.append(li);
+  }
+  text.append(nodeList);
+  if (block.type === 'workflow') {
+    const edgeList = h('ul');
+    block.edges.forEach((edge) => {
+      const li = h(
+        'li',
+        undefined,
+        `${nodes.get(edge.from)?.label ?? edge.from} → ${nodes.get(edge.to)?.label ?? edge.to}${
+          edge.label ? `（${edge.label}）` : ''
+        }`
+      );
+      edgeList.append(li);
+    });
+    text.append(edgeList);
+  }
+  return text;
+}
+function graphDrawing(block: GraphBlock, title: string, instance: string) {
   const layout = layoutGraph(block);
   const routes = block.type === 'workflow' ? workflowRoutes(block) : undefined;
-  const steps = block.type === 'workflow' ? block.steps ?? [] : [];
+  const steps = block.type === 'workflow' ? (block.steps ?? []) : [];
   const nodes = new Map(block.nodes.map((item) => [item.id, item]));
-  const figure = h('div', 'st-visual-graph');
-  figure.dataset.visualKind = block.type;
-  const tools = h('div', 'st-visual-tools');
-  tools.setAttribute('role', 'group');
-  tools.setAttribute('aria-label', '图操作');
-  if (block.type === 'workflow') {
-    const path = h('button', 'st-visual-tool', '追踪路径');
-    path.type = 'button';
-    path.dataset.stAction = 'path';
-    path.setAttribute('aria-pressed', 'false');
-    tools.append(path);
-  }
-  const reset = h('button', 'st-visual-tool', '恢复全图');
-  reset.type = 'button';
-  reset.dataset.stAction = 'reset';
-  tools.append(reset);
-  figure.append(tools);
-  const hint = h('p', 'st-visual-hint');
-  hint.setAttribute('role', 'status');
-  figure.append(hint);
-
   const markerId = `${instance}-arrow`;
   const svg = svgEl('svg', {
     xmlns: 'http://www.w3.org/2000/svg',
@@ -306,7 +319,12 @@ function graphBlock(block: GraphBlock, title: string, instance: string) {
     if (steps.length) group.dataset.relatedStep = String(relatedStep(steps, item.id));
     group.append(svgEl('rect', { x: item.x, y: item.y, width: item.w, height: item.h, rx: 8 }));
     if (source.role) {
-      const role = svgEl('text', { x: item.x + item.w / 2, y: item.y + 16, 'text-anchor': 'middle', class: 'st-visual-role' });
+      const role = svgEl('text', {
+        x: item.x + item.w / 2,
+        y: item.y + 16,
+        'text-anchor': 'middle',
+        class: 'st-visual-role',
+      });
       role.textContent = source.role;
       group.append(role);
     }
@@ -326,6 +344,30 @@ function graphBlock(block: GraphBlock, title: string, instance: string) {
   scroll.tabIndex = 0;
   scroll.setAttribute('aria-label', `${block.type === 'tree' ? '知识树' : '流程图'}，可横向滚动`);
   scroll.append(svg);
+  return { scroll, nodes };
+}
+function graphBlock(block: GraphBlock, title: string, instance: string) {
+  const figure = h('div', 'st-visual-graph');
+  figure.dataset.visualKind = block.type;
+  const tools = h('div', 'st-visual-tools');
+  tools.setAttribute('role', 'group');
+  tools.setAttribute('aria-label', '图操作');
+  if (block.type === 'workflow') {
+    const path = h('button', 'st-visual-tool', '追踪路径');
+    path.type = 'button';
+    path.dataset.stAction = 'path';
+    path.setAttribute('aria-pressed', 'false');
+    tools.append(path);
+  }
+  const reset = h('button', 'st-visual-tool', '恢复全图');
+  reset.type = 'button';
+  reset.dataset.stAction = 'reset';
+  tools.append(reset);
+  figure.append(tools);
+  const hint = h('p', 'st-visual-hint');
+  hint.setAttribute('role', 'status');
+  figure.append(hint);
+  const { scroll, nodes } = graphDrawing(block, title, instance);
   figure.append(scroll);
 
   if (block.type === 'workflow' && block.steps?.length) {
@@ -370,35 +412,7 @@ function graphBlock(block: GraphBlock, title: string, instance: string) {
       : '选择节点查看说明与上下级。';
   figure.append(detail);
 
-  const text = h('details', 'st-details st-visual-text');
-  text.append(h('summary', undefined, '文字说明'));
-  const nodeList = h('ul');
-  for (const item of block.nodes) {
-    const li = h('li');
-    li.append(h('strong', undefined, item.label));
-    if (item.role) li.append(document.createTextNode(`（${item.role}）`));
-    if (block.type === 'tree' && 'parent' in item && item.parent) {
-      li.append(document.createTextNode(` · 上级：${nodes.get(item.parent)?.label ?? item.parent}`));
-    }
-    if (item.note) li.append(h('p', undefined, item.note));
-    nodeList.append(li);
-  }
-  text.append(nodeList);
-  if (block.type === 'workflow') {
-    const edgeList = h('ul');
-    block.edges.forEach((edge) => {
-      const li = h(
-        'li',
-        undefined,
-        `${nodes.get(edge.from)?.label ?? edge.from} → ${nodes.get(edge.to)?.label ?? edge.to}${
-          edge.label ? `（${edge.label}）` : ''
-        }`
-      );
-      edgeList.append(li);
-    });
-    text.append(edgeList);
-  }
-  figure.append(text);
+  figure.append(graphText(block, nodes));
   return figure;
 }
 
@@ -543,7 +557,9 @@ export function renderVisual(
   figure.dataset.resourceKind = resource.kind;
   if (node.column) figure.dataset.column = node.column;
   if (node.size) figure.dataset.size = node.size;
-  const title = node.title ?? ('presentation' in resource && 'title' in resource.presentation ? resource.presentation.title : undefined);
+  const title =
+    node.title ??
+    ('presentation' in resource && 'title' in resource.presentation ? resource.presentation.title : undefined);
   if (title) figure.append(h('div', 'st-visual-title', title));
 
   if (resource.kind === 'mermaid') {

@@ -1,7 +1,9 @@
 import { useRef, useState, type RefObject } from 'react';
 import { motion } from 'motion/react';
 import { ArrowUp, Globe2, Image, Paperclip, Square, FolderPlus, X } from 'lucide-react';
-import { type ApprovalKind, type ChatChoice, type Page, type Settings } from '@shared/contracts.ts';
+import type { ApprovalKind, Settings } from '@shared/settings/channels.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Page } from '@shared/chat/events.ts';
 import { directory, dropped, type InputFile } from '../workbench/documents.ts';
 import { DocumentButton, Password } from '../workbench/DocumentReader.tsx';
 import { AttachmentTray } from './AttachmentTray.tsx';
@@ -26,6 +28,51 @@ interface Props {
   stop: (run: string) => void;
 }
 
+function DraftDocuments({ composer, inputLocked }: Pick<Props, 'composer'> & { inputLocked: boolean }) {
+  if (!composer.documents.length) return null;
+  return (
+    <div className="document-tray">
+      {composer.documents.map((doc, i) => (
+        <div className="document-draft" key={i}>
+          <DocumentButton doc={doc} />
+          {'snapshot' in doc && !doc.saved && <Password doc={doc} />}
+          <button disabled={inputLocked} aria-label="移除附件" onClick={() => composer.removeDocument(i)}>
+            <X />
+          </button>
+          {'snapshot' in doc && !!doc.snapshot.warnings.length && <small>部分内容未读取，点击查看</small>}
+        </div>
+      ))}
+      <small>发送、预览或备份撤回草稿时，原件会上传到当前服务。发送后模型可按需读取。</small>
+    </div>
+  );
+}
+function ToolChoices({ active, available, choose, page }: Pick<Props, 'active' | 'available' | 'choose' | 'page'>) {
+  const pending = page?.pending;
+  return (
+    <>
+      <button
+        aria-label="本对话自动搜索与读取网页"
+        title={active.search ? '已开启自动搜索，点击改为先询问' : '允许本对话自动搜索与读取网页'}
+        aria-pressed={active.search}
+        disabled={!available}
+        onClick={() => choose('search')}
+      >
+        <Globe2 />
+        <span>搜索</span>
+      </button>
+      <button
+        aria-label="本对话自动生图与改图，可能产生费用"
+        title={active.image ? '已开启自动生图，点击改为先询问' : '允许本对话自动生图与改图，可能产生费用'}
+        aria-pressed={active.image}
+        disabled={!available || (pending?.toolName === 'image_edit' && !pending.sourceImage)}
+        onClick={() => choose('image')}
+      >
+        <Image />
+        <span>生图</span>
+      </button>
+    </>
+  );
+}
 export function Composer({
   prompt,
   composer,
@@ -44,7 +91,6 @@ export function Composer({
   stop,
 }: Props) {
   const { text, images, change } = composer;
-  const pending = page?.pending;
   const running = page?.run;
   const inputLocked = busy || (!!id && !page);
   const folder = useRef<HTMLInputElement>(null);
@@ -103,21 +149,7 @@ export function Composer({
           e.currentTarget.value = '';
         }}
       />
-      {composer.documents.length > 0 && (
-        <div className="document-tray">
-          {composer.documents.map((doc, i) => (
-            <div className="document-draft" key={i}>
-              <DocumentButton doc={doc} />
-              {'snapshot' in doc && !doc.saved && <Password doc={doc} />}
-              <button disabled={inputLocked} aria-label="移除附件" onClick={() => composer.removeDocument(i)}>
-                <X />
-              </button>
-              {'snapshot' in doc && !!doc.snapshot.warnings.length && <small>部分内容未读取，点击查看</small>}
-            </div>
-          ))}
-          <small>发送、预览或备份撤回草稿时，原件会上传到当前服务。发送后模型可按需读取。</small>
-        </div>
-      )}
+      <DraftDocuments composer={composer} inputLocked={inputLocked} />
       <AttachmentTray images={images} remove={composer.removeImage} disabled={inputLocked} />
       <textarea
         rows={1}
@@ -154,26 +186,7 @@ export function Composer({
         >
           <FolderPlus />
         </button>
-        <button
-          aria-label="本对话自动搜索与读取网页"
-          title={active.search ? '已开启自动搜索，点击改为先询问' : '允许本对话自动搜索与读取网页'}
-          aria-pressed={active.search}
-          disabled={!available}
-          onClick={() => choose('search')}
-        >
-          <Globe2 />
-          <span>搜索</span>
-        </button>
-        <button
-          aria-label="本对话自动生图与改图，可能产生费用"
-          title={active.image ? '已开启自动生图，点击改为先询问' : '允许本对话自动生图与改图，可能产生费用'}
-          aria-pressed={active.image}
-          disabled={!available || (pending?.toolName === 'image_edit' && !pending.sourceImage)}
-          onClick={() => choose('image')}
-        >
-          <Image />
-          <span>生图</span>
-        </button>
+        <ToolChoices active={active} available={available} choose={choose} page={page} />
         <ModelPicker key={id} settings={settings} disabled={!settings || busy} connect={connect} select={select} />
         {running && !canSend ? (
           <button className="send" aria-label="停止" disabled={busy} onClick={() => stop(running)}>

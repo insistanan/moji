@@ -2,18 +2,11 @@ import express from 'express';
 import { library } from '../chat/library.ts';
 import { writing } from '../chat/writing.ts';
 import { exploration } from '../chat/exploration.ts';
-import { AgentServiceError } from '@agent/index.ts';
-import { validateImageBytes } from '@agent/runtime/context/model-images.ts';
-import { imageTypes, maxImageBytes } from '@shared/contracts.ts';
-import {
-  accessRequest,
-  approvalRequest,
-  credentials,
-  messageAction,
-  sendRequest,
-  stopRequest,
-  titleRequest,
-} from '@shared/requests.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { validateImageBytes } from '@agent/host.ts';
+import { imageTypes, maxImageBytes } from '@shared/media/images.ts';
+import { accessRequest, credentials } from '@shared/settings/schema.ts';
+import { approvalRequest, messageAction, sendRequest, stopRequest, titleRequest } from '@shared/chat/requests.ts';
 import { blobs, type Kernel } from '../agent.ts';
 import { createChatActions } from '../chat/actions.ts';
 import { createConversations } from '../chat/conversations.ts';

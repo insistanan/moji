@@ -1,21 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { EmptyTile, layouts } from './workbench/SplitPicker.tsx';
-import { type ChatChoice, type Settings } from '@shared/contracts.ts';
-import { api, describe, request } from './api.ts';
+import type { ChatChoice } from '@shared/settings/model.ts';
+import type { Settings } from '@shared/settings/channels.ts';
+import { api, describe, request } from './api/index.ts';
 import { Navigation } from './navigation/Navigation.tsx';
 import { useHistory } from './navigation/useHistory.ts';
 import { SettingsPanel, type Panel } from './settings/SettingsPanel.tsx';
-import {
-  arrange,
-  box,
-  type Branch,
-  type Index,
-  type Move,
-  type Open,
-  type Pane,
-  type Place,
-} from './workbench/Desktop.tsx';
+import { arrange, box, type Branch, type Index, type Move, type Pane, type Place } from './workbench/Desktop.tsx';
 import { QuoteTargets, type Material } from './workbench/References.tsx';
 import { useLibrary } from './workbench/Library.tsx';
 import { useSplit } from './workbench/useSplit.ts';
@@ -26,18 +18,10 @@ import './workbench/desktop.css';
 
 const blankIndex: Index = { questions: [], current: 0, jump: () => {} };
 
-export function App() {
-  const [settings, setSettings] = useState<Settings>();
-  const [menu, setMenu] = useState<Panel>();
-  const [error, setError] = useState('');
-  const [panes, setPanes] = useState<Pane[]>(() => [{ ...box('center'), id: history.state?.talkRewind }]);
+function useBranchFeed(center: Pane, setError: (error: string) => void) {
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [quotes, setQuotes] = useState<Record<string, Material[]>>({});
-  const [index, setIndex] = useState(blankIndex);
   const [unread, mark] = useState(new Set<string>());
-  const models = useRef(new Map<string, ChatChoice>());
   const feed = useHistory();
-  const center = panes.find((p) => p.place === 'center')!;
   const previous = useRef(feed.items);
   const items = feed.items ?? [];
   const ids = items
@@ -73,6 +57,31 @@ export function App() {
       return next;
     });
   }, [feed.items, center.id]);
+  return { branches, feed, items, unread, refreshTree };
+}
+function parkedPanes(panes: Pane[], branches: Branch[], quotes: Record<string, Material[]>) {
+  return panes.filter(
+    (p) =>
+      p.place === 'rest' &&
+      (p.origin || p.parked || quotes[p.key]?.length || p.dirty || (p.id && branches.some((b) => b.session === p.id)))
+  );
+}
+function libraryChat(center: Pane, settings?: Settings) {
+  const model = center.model;
+  return model && settings?.chatChannels.some((c) => c.id === model.channelId && c.models.includes(model.model))
+    ? model
+    : settings?.chat;
+}
+export function App() {
+  const [settings, setSettings] = useState<Settings>();
+  const [menu, setMenu] = useState<Panel>();
+  const [error, setError] = useState('');
+  const [panes, setPanes] = useState<Pane[]>(() => [{ ...box('center'), id: history.state?.talkRewind }]);
+  const [quotes, setQuotes] = useState<Record<string, Material[]>>({});
+  const [index, setIndex] = useState(blankIndex);
+  const models = useRef(new Map<string, ChatChoice>());
+  const center = panes.find((p) => p.place === 'center')!;
+  const { branches, feed, items, unread, refreshTree } = useBranchFeed(center, setError);
   function load() {
     setError('');
     api.settings().then(
@@ -95,7 +104,7 @@ export function App() {
     isArchived: feed.archive.isArchived,
     hasQuotes: (key) => !!quotes[key]?.length,
   });
-  const move: Move = (key, patch) => {
+  function move(key: string, patch: Parameters<Move>[1]) {
     if (split.count && patch.place === 'rest') {
       split.remove(key);
       setPanes((all) => all.map((p) => (p.key === key ? { ...p, place: 'rest', parked: true } : p)));
@@ -106,7 +115,7 @@ export function App() {
     const home = patch.place && patch.place !== 'center' && center.key === key ? box('center') : undefined;
     setPanes((all) => arrange(all, key, patch, home));
     if (patch.place) split.exit();
-  };
+  }
   function add(place: Place, seed: Seed, id?: string, locate?: string) {
     if ((place === 'left' || place === 'right') && innerWidth > 900) {
       const slots = canvas.current?.querySelectorAll(':scope > [data-place=' + place + ']').length ?? 0;
@@ -132,7 +141,7 @@ export function App() {
         ?.focus({ preventScroll: true })
     );
   }
-  const open: Open = (id, place = 'center', locate) => {
+  function open(id?: string, place: Place = 'center', locate?: string) {
     const target = panes.find((p) => (id ? p.id === id || (p.origin && id === `fork-${p.key}`) : !p.id && !p.origin));
     if (!target) return add(place, {}, id, locate);
     if (!id)
@@ -148,7 +157,7 @@ export function App() {
       const area = document.querySelector<HTMLElement>('[data-place=center] .scroll');
       area?.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
     }
-  };
+  }
   function quote(key: string, value: Material) {
     setQuotes((prev) => ({ ...prev, [key]: [...(prev[key] ?? []), { ...value }] }));
     requestAnimationFrame(() =>
@@ -160,11 +169,7 @@ export function App() {
   const library = useLibrary({
     open,
     quote: (value) => quote(center.key, value),
-    chat:
-      center.model &&
-      settings?.chatChannels.some((c) => c.id === center.model!.channelId && c.models.includes(center.model!.model))
-        ? center.model
-        : settings?.chat,
+    chat: libraryChat(center, settings),
   });
   const canvas = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -181,17 +186,7 @@ export function App() {
       area.style.setProperty('--' + side + '-size', `${widest}px`);
     }
   });
-  const parked = split.count
-    ? []
-    : panes.filter(
-        (p) =>
-          p.place === 'rest' &&
-          (p.origin ||
-            p.parked ||
-            quotes[p.key]?.length ||
-            p.dirty ||
-            (p.id && branches.some((b) => b.session === p.id)))
-      );
+  const parked = split.count ? [] : parkedPanes(panes, branches, quotes);
   const title = (p: Pane) => items.find((item) => item.id === p.id)?.title ?? p.quote?.slice(0, 22) ?? '待提问';
   const targets = split.views
     .filter((p) => p.place !== 'rest' || parked.includes(p))

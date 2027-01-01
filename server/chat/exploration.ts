@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
-import { buildPathToMessage } from '@agent/runtime/context/branch-navigation.ts';
-import type { PageEvent } from '@shared/contracts.ts';
-import { sendRequest } from '@shared/requests.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { buildPathToMessage } from '@agent/host.ts';
+import type { PageEvent } from '@shared/chat/events.ts';
+import { sendRequest } from '@shared/chat/requests.ts';
 import type { Service } from '../agent.ts';
 import { selectedChat } from '../config.ts';
 import { openEvents } from '../http/events.ts';

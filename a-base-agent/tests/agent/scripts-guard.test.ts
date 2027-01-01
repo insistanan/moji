@@ -14,7 +14,7 @@ test('@guardrail 架构门禁报告六条违规的文件、行号和规则', (t)
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const fixtures = [
     ['server.ts', "import type { Test } from '#agent/runtime/test.ts';"],
-    ['src/agent/protocol/check.ts', "export * from './types.ts';"],
+    ['src/protocol/check.ts', "export * from './types.ts';"],
     ['src/agent/prompts/check.ts', "import('#agent/storage/check.ts');"],
     ['src/agent/client/check.ts', "import 'node:fs';"],
     ['src/server/check.ts', "import '#examples/private.ts';"],
@@ -69,6 +69,10 @@ test('HTTP 装配、客户端与离线评测使用各自入口 @guardrail', () =
   assert.match(boundaryViolation('src/server/routes/misc.ts', '#agent/storage/media-codec.ts') ?? '', /^1：/);
   assert.match(boundaryViolation('hosts/app.ts', '#agent/transport.ts') ?? '', /^1：/);
   assert.equal(boundaryViolation('src/cli/main.ts', '#agent/client/index.ts'), undefined);
+  assert.equal(boundaryViolation('src/agent/client/http-client.ts', '#agent/protocol/types.ts'), undefined);
+  assert.match(boundaryViolation('src/protocol/messages.ts', '#agent/core/errors.ts') ?? '', /^2：/);
+  assert.match(boundaryViolation('hosts/app.ts', '#agent/protocol/types.ts') ?? '', /^1：/);
+  assert.match(boundaryViolation('src/agent/tools/output-schema.ts', '#agent/runtime/loop/agent-loop.ts') ?? '', /^22：/);
   assert.match(boundaryViolation('src/cli/main.ts', '#agent/index.ts') ?? '', /^19：/);
   assert.equal(boundaryViolation('benchmarks/run.ts', '#agent/evaluation.ts'), undefined);
   assert.match(boundaryViolation('src/agent/index.ts', './evaluation.ts') ?? '', /^18：/);

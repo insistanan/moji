@@ -1,5 +1,5 @@
 import type { Art } from '@shared/export/page.ts';
-import { isSupportedMermaid, mermaidTooLarge, normalizeMermaid } from '@shared/export/mermaid.ts';
+import { isSupportedMermaid, mermaidTooLarge, normalizeMermaid } from '@shared/visual/mermaid.ts';
 
 // 将受控 Mermaid 源码编译为净化后的 SVG 数据地址；导出页面只以图片加载，不执行图表脚本或外部资源。
 export async function renderDiagramImage(code: string, art: Art) {

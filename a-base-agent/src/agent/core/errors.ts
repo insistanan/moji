@@ -30,3 +30,6 @@ export class ModelConfigError extends Error {
     this.name = 'ModelConfigError';
   }
 }
+
+/** 仅图片源错误可在历史回放中标识为缺图。存储、依赖和编码故障仍应中断请求。 */
+export class ImageSourceError extends Error {}

@@ -1,10 +1,9 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
-import { ImageSourceError } from '@agent/runtime/context/model-images.ts';
-import { imageTypes } from '@shared/contracts.ts';
+import { AgentServiceError, ImageSourceError } from '@agent/errors.ts';
+import { imageTypes } from '@shared/media/images.ts';
 
-export function requestBoundary(port: number): RequestHandler {
+function proxyConfig() {
   const external = process.env.MOJI_ORIGIN;
   const secret = process.env.MOJI_PROXY_SECRET;
   if (external || secret) {
@@ -15,6 +14,10 @@ export function requestBoundary(port: number): RequestHandler {
       throw new Error('远程访问需要 32 至 128 位的 MOJI_PROXY_SECRET。');
   }
   const authority = external && new URL(external).host;
+  return { external, secret, authority };
+}
+export function requestBoundary(port: number): RequestHandler {
+  const { external, secret, authority } = proxyConfig();
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   return (req, res, next) => {
     const { host, origin } = req.headers;

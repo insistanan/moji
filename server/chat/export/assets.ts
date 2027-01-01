@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AgentServiceError } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import type { AssetManifest, ExportRecord } from '@shared/export/protocol.ts';
 import { processImage } from './media.ts';

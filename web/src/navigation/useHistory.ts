@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { Conversation, HistoryEvent } from '@shared/contracts.ts';
+import type { Conversation } from '@shared/chat/messages.ts';
+import type { HistoryEvent } from '@shared/chat/events.ts';
 import { useArchive } from './useArchive.ts';
-import { api } from '../api.ts';
+import { api } from '../api/index.ts';
 
 export function useHistory() {
   const [items, setItems] = useState<Conversation[]>();

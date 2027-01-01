@@ -19,24 +19,30 @@ export type {
   KernelModelSource,
 } from '#agent/application/kernel/kernel-config.ts';
 
-export { AgentServiceError } from '#agent/application/service/service-error.ts';
+export { AgentServiceError, ImageSourceError, ModelConfigError, ModelSelectionError } from './errors.ts';
 export type { CompactionTimeouts } from '#agent/application/compaction/timeouts.ts';
-export { ModelSelectionError } from '#agent/model/resolve-target.ts';
+export { normalizeProtocolBaseURL, validateImageBytes, buildPathToMessage, mimeForExt } from './host.ts';
 export {
   createMemoryModelResolver,
   createPassthroughModelResolver,
   resolveModelTarget,
 } from '#agent/model/resolve-target.ts';
 export type { InMemoryModelEntry } from '#agent/model/resolve-target.ts';
-export { ModelsStore, ModelConfigError } from '#agent/model/models-store.ts';
+export { ModelsStore } from '#agent/model/models-store.ts';
 export { ModeManager } from '#agent/application/modes/mode-manager.ts';
 export { createBuiltinModes } from '#agent/governance/modes/builtin-modes.ts';
 export { JsonModeStore } from '#agent/storage/json/mode-store.ts';
 export type { ModeStore } from '#agent/storage/mode-store.ts';
 // 通用工具定义 SDK；参考宿主实现位于 examples/。
-export { defineTool, toolResult } from '#agent/tools/define-tool.ts';
-export { createToolOutputReadTool, type ToolOutputReadOptions } from '#agent/tools/tool-output-read.ts';
-export { zodOutputSchema } from '#agent/tools/output-schema.ts';
+export {
+  defineTool,
+  toolResult,
+  createToolOutputReadTool,
+  zodOutputSchema,
+  type DefineToolOptions,
+  type ToolOutputReadOptions,
+  type ToolResultHelpers,
+} from './tools/index.ts';
 export type { RemoteToolChannel } from '#agent/application/remote-tools/remote-tool-broker.ts';
 export type { AgentKernelExtension, AgentKernelExtensionContext } from '#agent/application/kernel/kernel-config.ts';
 export type {
@@ -45,7 +51,6 @@ export type {
   ContextContribution,
   ContextContributor,
 } from '#agent/application/kernel/extension-contracts.ts';
-export type { DefineToolOptions, ToolResultHelpers } from '#agent/tools/define-tool.ts';
 // 供宿主通过 HTTP/SSE 连接已运行的服务，与进程内的 AgentService 不共享内存状态
 export { HttpAgentClient, AgentClientError } from '#agent/client/index.ts';
 export type { AgentTransportFrame } from '#agent/client/index.ts';

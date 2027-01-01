@@ -16,7 +16,7 @@ import { ProviderHttpError } from './providers/http.ts';
 import { edit, generation, makeImage } from './providers/images.ts';
 import type { z } from 'zod';
 import type { MessageState } from './chat/messageState.ts';
-import { isApprovalKind, needsSetup, toolKind } from '@shared/contracts.ts';
+import { isApprovalKind, needsSetup, toolKind } from '@shared/chat/tools.ts';
 import { exportHtmlInputSchema, exportToolSchema } from '@shared/export/protocol.ts';
 import type { ExportService } from './chat/export/service.ts';
 

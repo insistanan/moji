@@ -69,34 +69,88 @@ function credit(node?: RootContent): node is Element {
   );
 }
 
+function groupPhotos(root: Root) {
+  const blocks: RootContent[] = [];
+  let strip: Element | undefined;
+  for (const node of root.children) {
+    if (node.type === 'text' && !node.value.trim()) continue;
+    if (node.type !== 'element' || node.tagName !== 'p' || !node.children.some(isPhoto)) {
+      blocks.push(node);
+      strip = undefined;
+      continue;
+    }
+    const parts = node.children;
+    let end = 0;
+    while (end < parts.length && (isPhoto(parts[end]) || spacing(parts[end]))) end++;
+    const pictures = parts.slice(0, end).filter(isPhoto);
+    if (pictures.length) {
+      if (!strip) {
+        strip = { type: 'element', tagName: 'figure', properties: { className: ['prose-photos'] }, children: [] };
+        blocks.push(strip);
+      }
+      strip.children.push(...pictures);
+    }
+    if (end < parts.length) {
+      blocks.push(pictures.length ? { ...node, children: parts.slice(end) } : node);
+      strip = undefined;
+    }
+  }
+  return blocks;
+}
+function illustration(
+  blocks: RootContent[],
+  i: number,
+  title: Element,
+  image: Element,
+  description: RootContent | undefined
+) {
+  const media: Element = {
+    type: 'element',
+    tagName: 'div',
+    properties: { className: ['illustration-media'] },
+    children: [image],
+  };
+  const copy: Element = {
+    type: 'element',
+    tagName: 'div',
+    properties: { className: ['illustration-copy'] },
+    children: [],
+  };
+  const className = ['illustrated'];
+  let end = i + 2;
+  if (prose(description)) {
+    copy.children.push(description);
+    end++;
+  }
+  const list = blocks[end];
+  const width = textWidth(copy);
+  if (detailList(list)) {
+    const rows = list.children.filter((child) => child.type === 'element');
+    if (list.tagName === 'ul' && rows.every((row) => /^\p{Extended_Pictographic}/u.test(visibleText(row).trim()))) {
+      list.properties.className = ['icon-points'];
+    }
+    copy.children.push(list);
+    className.push(rows.length <= 2 && width <= 40 ? 'medium' : 'detailed');
+    end++;
+  } else if (width > 120 || textWidth(title) > 32) className.push('long');
+  else if (width > 50) className.push('medium');
+  const source = blocks[end];
+  if (credit(source)) {
+    media.children.push(source);
+    end++;
+  }
+  const section: Element = {
+    type: 'element',
+    tagName: 'section',
+    properties: { className },
+    children: [title, media, copy],
+  };
+  return { section, end };
+}
 // 保留原始图片节点与源码位置，只合并紧邻的简介、短列表和图片署名。
 export function pictureLayout({ live }: { live: boolean }) {
   return (root: Root) => {
-    const blocks: RootContent[] = [];
-    let strip: Element | undefined;
-    for (const node of root.children) {
-      if (node.type === 'text' && !node.value.trim()) continue;
-      if (node.type !== 'element' || node.tagName !== 'p' || !node.children.some(isPhoto)) {
-        blocks.push(node);
-        strip = undefined;
-        continue;
-      }
-      const parts = node.children;
-      let end = 0;
-      while (end < parts.length && (isPhoto(parts[end]) || spacing(parts[end]))) end++;
-      const pictures = parts.slice(0, end).filter(isPhoto);
-      if (pictures.length) {
-        if (!strip) {
-          strip = { type: 'element', tagName: 'figure', properties: { className: ['prose-photos'] }, children: [] };
-          blocks.push(strip);
-        }
-        strip.children.push(...pictures);
-      }
-      if (end < parts.length) {
-        blocks.push(pictures.length ? { ...node, children: parts.slice(end) } : node);
-        strip = undefined;
-      }
-    }
+    const blocks = groupPhotos(root);
     if (!blocks.some((node) => node.type === 'element' && node.tagName === 'figure')) return;
 
     const result: RootContent[] = [];
@@ -114,50 +168,8 @@ export function pictureLayout({ live }: { live: boolean }) {
           image.children.length === 1 &&
           (waiting || prose(description) || detailList(description))
         ) {
-          const media: Element = {
-            type: 'element',
-            tagName: 'div',
-            properties: { className: ['illustration-media'] },
-            children: [image],
-          };
-          const copy: Element = {
-            type: 'element',
-            tagName: 'div',
-            properties: { className: ['illustration-copy'] },
-            children: [],
-          };
-          const className = ['illustrated'];
-          let end = i + 2;
-          if (prose(description)) {
-            copy.children.push(description);
-            end++;
-          }
-          const list = blocks[end];
-          const width = textWidth(copy);
-          if (detailList(list)) {
-            const rows = list.children.filter((child) => child.type === 'element');
-            if (
-              list.tagName === 'ul' &&
-              rows.every((row) => /^\p{Extended_Pictographic}/u.test(visibleText(row).trim()))
-            ) {
-              list.properties.className = ['icon-points'];
-            }
-            copy.children.push(list);
-            className.push(rows.length <= 2 && width <= 40 ? 'medium' : 'detailed');
-            end++;
-          } else if (width > 120 || textWidth(title) > 32) className.push('long');
-          else if (width > 50) className.push('medium');
-          const source = blocks[end];
-          if (credit(source)) {
-            media.children.push(source);
-            end++;
-          }
-          result.push({
-            type: 'element',
-            tagName: 'section',
-            properties: { className },
-            children: [title, media, copy],
-          });
+          const { section, end } = illustration(blocks, i, title, image, description);
+          result.push(section);
           i = end - 1;
           continue;
         }

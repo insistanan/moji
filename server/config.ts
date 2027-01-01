@@ -1,17 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
-import { providers, type Settings, type ChatChoice } from '@shared/contracts.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { providers, type Settings } from '@shared/settings/channels.ts';
+import { type ChatChoice, choice } from '@shared/settings/model.ts';
 import {
   channel,
   chatChannel,
-  choice,
   connection,
   credentials,
   settingsEdit,
   type Credentials,
-} from '@shared/requests.ts';
+} from '@shared/settings/schema.ts';
 
 export type SearchChannel = z.infer<typeof channel>;
 const config = z
@@ -80,6 +80,23 @@ export function chatCredentials(info: Credentials) {
   return { ...info, key: saved.key };
 }
 
+function updateChatChannel(
+  next: typeof current,
+  value: Extract<ReturnType<typeof settingsEdit.parse>, { kind: 'chat' }>['value']
+) {
+  const { name, models } = value;
+  const info = chatCredentials(value);
+  const id = info.id ?? randomUUID();
+  if (models.includes(info.key) || name === info.key)
+    throw new AgentServiceError('INVALID_NAME', '名称和模型 ID 不能与密钥相同。');
+  if (next.chatChannels.some((c) => c.id !== id && c.name === name))
+    throw new AgentServiceError('DUPLICATE_NAME', '渠道名称已存在，请换一个名称。');
+  const entry = { ...info, id, name, models };
+  if (info.id) next.chatChannels = next.chatChannels.map((c) => (c.id === id ? entry : c));
+  else next.chatChannels.push(entry);
+  if (!next.chat || (next.chat.channelId === id && !models.includes(next.chat.model)))
+    next.chat = { channelId: id, model: models[0] };
+}
 export function changeSettings(body: unknown) {
   const edit = settingsEdit.parse(body);
   const next = structuredClone(current);
@@ -88,18 +105,7 @@ export function changeSettings(body: unknown) {
       next.autoApprove[edit.tool] = edit.enabled;
       break;
     case 'chat': {
-      const { name, models } = edit.value;
-      const info = chatCredentials(edit.value);
-      const id = info.id ?? randomUUID();
-      if (models.includes(info.key) || name === info.key)
-        throw new AgentServiceError('INVALID_NAME', '名称和模型 ID 不能与密钥相同。');
-      if (next.chatChannels.some((c) => c.id !== id && c.name === name))
-        throw new AgentServiceError('DUPLICATE_NAME', '渠道名称已存在，请换一个名称。');
-      const entry = { ...info, id, name, models };
-      if (info.id) next.chatChannels = next.chatChannels.map((c) => (c.id === id ? entry : c));
-      else next.chatChannels.push(entry);
-      if (!next.chat || (next.chat.channelId === id && !models.includes(next.chat.model)))
-        next.chat = { channelId: id, model: models[0] };
+      updateChatChannel(next, edit.value);
       break;
     }
     case 'removeChat': {

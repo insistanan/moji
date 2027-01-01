@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { AgentServiceError } from '@agent/index.ts';
-import { mimeForExt } from '@agent/storage/media-codec.ts';
-import { messageLabel, needsSetup, toolKind, type ApprovalKind, type SendResult } from '@shared/contracts.ts';
-import type { ApprovalRequest, MessageAction, SendRequest } from '@shared/requests.ts';
+import { AgentServiceError } from '@agent/errors.ts';
+import { mimeForExt } from '@agent/host.ts';
+import { messageLabel } from '@shared/chat/messages.ts';
+import { needsSetup, toolKind } from '@shared/chat/tools.ts';
+import type { ApprovalKind } from '@shared/settings/channels.ts';
+import type { SendResult } from '@shared/chat/events.ts';
+import type { ApprovalRequest, MessageAction, SendRequest } from '@shared/chat/requests.ts';
 import { blobs, type Service } from '../agent.ts';
 import { connections, selectedChat } from '../config.ts';
 import type { Conversations } from './conversations.ts';

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useReducedMotion } from 'motion/react';
-import { messageLabel, type Page } from '@shared/contracts.ts';
+import { messageLabel } from '@shared/chat/messages.ts';
+import type { Page } from '@shared/chat/events.ts';
 
 type Marker = { message?: string; index: number; offset: number };
 const positions = new Map<string, Marker>();

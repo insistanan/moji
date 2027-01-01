@@ -2,10 +2,10 @@ import { documentHandle } from '@shared/documents.ts';
 import { randomUUID } from 'node:crypto';
 import { raw, Router } from 'express';
 import { z } from 'zod';
-import { AgentServiceError } from '@agent/index.ts';
+import { AgentServiceError } from '@agent/errors.ts';
 import type { Kernel } from '../agent.ts';
 import type { MessageState } from './messageState.ts';
-import { choice } from '@shared/requests.ts';
+import { choice } from '@shared/settings/model.ts';
 import { visualViewSchema } from '@shared/visual/resource.ts';
 import { organize } from './writing.ts';
 
@@ -160,67 +160,59 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
     }
     res.json(db.prepare('SELECT revision,updated FROM paper_versions WHERE id=? ORDER BY revision DESC').all(key));
   });
-  router.post('/paper', (req, res) => {
-    const input = paper.parse(req.body);
+  function savePaper(input: z.infer<typeof paper>) {
     const key = input.id ?? randomUUID();
     const now = Date.now();
     const title = input.title || input.body.split('\n')[0].slice(0, 50);
-    const result = transaction(() => {
-      if (input.original?.document) {
-        const doc = documents.authorize(input.original.document);
-        if (
-          input.kind !== 'asset' ||
-          doc.id !== input.original.id ||
-          doc.name !== input.original.name ||
-          doc.name !== input.original.document.name ||
-          doc.count !== input.original.document.count
-        )
-          throw new AgentServiceError('FILE_INVALID', '附件不匹配。', 400);
-      } else if (
-        input.original &&
-        !db.prepare('SELECT 1 FROM originals WHERE id=? AND name=?').get(input.original.id, input.original.name)
+    if (input.original?.document) {
+      const doc = documents.authorize(input.original.document);
+      if (
+        input.kind !== 'asset' ||
+        doc.id !== input.original.id ||
+        doc.name !== input.original.name ||
+        doc.name !== input.original.document.name ||
+        doc.count !== input.original.document.count
       )
-        throw new AgentServiceError('FILE_MISSING', '原文件不可用，请重新导入。', 409);
-      if (input.id) {
-        const prior = get.get(key);
-        if (!prior || prior.kind !== input.kind || prior.revision !== input.revision) return conflict();
-        db.prepare('INSERT INTO paper_versions VALUES (?,?,?,?)').run(
-          key,
-          prior.revision,
-          prior.updated,
-          JSON.stringify(unpack(prior))
-        );
-        db.prepare(
-          `UPDATE papers SET title=?,body=?,category=?,tags=?,sources=?,view=?,updated=?,revision=revision+1 WHERE id=?`
-        ).run(
-          title,
-          input.body,
-          input.category,
-          input.tags,
-          JSON.stringify(input.sources),
-          input.view ?? null,
-          now,
-          key
-        );
-      } else {
-        db.prepare(
-          'INSERT INTO papers(id,kind,title,body,category,tags,sources,created,updated,revision,original,view) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)'
-        ).run(
-          key,
-          input.kind,
-          title,
-          input.body,
-          input.category,
-          input.tags,
-          JSON.stringify(input.sources),
-          input.created ?? now,
-          now,
-          input.original ? JSON.stringify(input.original) : null,
-          input.view ?? null
-        );
-      }
-      return unpack(get.get(key)!);
-    });
+        throw new AgentServiceError('FILE_INVALID', '附件不匹配。', 400);
+    } else if (
+      input.original &&
+      !db.prepare('SELECT 1 FROM originals WHERE id=? AND name=?').get(input.original.id, input.original.name)
+    )
+      throw new AgentServiceError('FILE_MISSING', '原文件不可用，请重新导入。', 409);
+    if (input.id) {
+      const prior = get.get(key);
+      if (!prior || prior.kind !== input.kind || prior.revision !== input.revision) return conflict();
+      db.prepare('INSERT INTO paper_versions VALUES (?,?,?,?)').run(
+        key,
+        prior.revision,
+        prior.updated,
+        JSON.stringify(unpack(prior))
+      );
+      db.prepare(
+        `UPDATE papers SET title=?,body=?,category=?,tags=?,sources=?,view=?,updated=?,revision=revision+1 WHERE id=?`
+      ).run(title, input.body, input.category, input.tags, JSON.stringify(input.sources), input.view ?? null, now, key);
+    } else {
+      db.prepare(
+        'INSERT INTO papers(id,kind,title,body,category,tags,sources,created,updated,revision,original,view) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)'
+      ).run(
+        key,
+        input.kind,
+        title,
+        input.body,
+        input.category,
+        input.tags,
+        JSON.stringify(input.sources),
+        input.created ?? now,
+        now,
+        input.original ? JSON.stringify(input.original) : null,
+        input.view ?? null
+      );
+    }
+    return unpack(get.get(key)!);
+  }
+  router.post('/paper', (req, res) => {
+    const input = paper.parse(req.body);
+    const result = transaction(() => savePaper(input));
     res.json(result);
   });
   router.post('/paper/remove', (req, res) => {
