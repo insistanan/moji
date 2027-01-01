@@ -1,6 +1,7 @@
 {
   "name": "@talk/web",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "type": "module",
   "dependencies": {
     "beautiful-mermaid": "^1.1.3",

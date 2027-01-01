@@ -96,7 +96,7 @@ function unpack(temp, target) {
   assert.ok(files.length < 650 && !files.some(f => /\.(map|[mc]?ts)$/.test(f.name)));
   const runtime = join(root, 'runtime');
   for (const file of ['portable.mjs', 'server/dist/main.mjs', 'server/dist/reader.mjs', 'web/dist/index.html',
-    'NODE-LICENSE.txt', 'THIRD-PARTY.txt', 'web/dist/THIRD-PARTY.md', '7-Zip-Source.txt',
+    'LICENSE', 'NODE-LICENSE.txt', 'THIRD-PARTY.txt', 'web/dist/THIRD-PARTY.md', '7-Zip-Source.txt',
     'node_modules/pdfjs-dist/cmaps/Adobe-GB1-UCS2.bcmap', 'node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf']) {
     assert.ok(statSync(join(runtime, file)).size > 0, file);
   }

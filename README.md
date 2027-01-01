@@ -108,3 +108,7 @@ git push origin v1.0.0
 `npm run format` 格式化应用源码，`npm run format:check` 只检查格式，`npm run typecheck` 执行 TypeScript 类型检查。`a-base-agent/` 使用自己的工程配置。
 
 `data/` 包含对话数据库、图片及明文密钥文件 `connections.json`，不要提交或分享。备份时先停止服务，再复制整个目录。
+
+## 许可证
+
+本项目采用 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE) 许可证。与标准 MIT 不同，第 2 节对 Anthropic 及其定义范围内的关联方、代理人和自动化系统保留权利。再分发时须保留版权声明、许可声明和第 2 节的限制。第三方组件仍适用各自的许可证。

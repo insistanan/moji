@@ -81,7 +81,7 @@ export function stageRuntime(dest, temp, target, server) {
   const source = dependencies(temp, target);
   const modules = join(dest, 'node_modules');
   const { files, executable, release } = resources(source, target);
-  for (const file of server.files) cpSync(file, join(dest, file));
+  for (const file of ['LICENSE', ...server.files]) cpSync(file, join(dest, file));
   cpSync('web/dist', join(dest, 'web/dist'), { recursive: true });
   for (const path of files) cpSync(join(source, path), join(modules, path), { recursive: true });
   if (executable) chmodSync(join(modules, executable), 0o755);
