@@ -1,7 +1,6 @@
 import { pageSpecSchema, type PageSpec } from '@shared/export/page.ts';
 import { validatePageSpec, verifyQuotes, walkNodes } from '@shared/export/validate.ts';
-import { modeOf } from '@shared/export/protocol.ts';
-import { resourcesOfBrief } from '@shared/export/resources.ts';
+import type { BriefIndex } from '@shared/export/resources.ts';
 import type { VisualResource } from '@shared/visual/resource.ts';
 import storyCss from './story.css?inline';
 import { renderStory, type RenderOptions } from './render.ts';
@@ -67,23 +66,9 @@ export function applyOverrides(spec: PageSpec, input: Pick<CompileInput, 'title'
   return next;
 }
 
-export function checkBeforeExport(spec: PageSpec, brief: import('@shared/export/protocol.ts').ApprovedBrief) {
-  const materials = brief.points.flatMap((point) => point.materials);
-  const texts = new Map<string, string>();
-  const imageRefs = new Map<string, string>();
-  for (const material of materials) {
-    if (material.kind === 'text' && material.text) texts.set(material.ref, material.text);
-    if (material.kind === 'image' && material.imageId) imageRefs.set(material.ref, material.imageId);
-  }
-  const resources = resourcesOfBrief(brief);
-  const { issues } = validatePageSpec(spec, {
-    allowedRefs: new Set(materials.map((item) => item.ref)),
-    allowedLinks: new Set(brief.publicSources.map((item) => item.ref)),
-    imageRefs,
-    resources,
-    mode: modeOf(brief),
-  });
-  if (!issues.length) issues.push(...verifyQuotes(spec, texts));
+export function checkBeforeExport(spec: PageSpec, index: BriefIndex) {
+  const { issues } = validatePageSpec(spec, index);
+  if (!issues.length) issues.push(...verifyQuotes(spec, index.texts));
   if (issues.length) throw new Error(issues[0].message);
 }
 

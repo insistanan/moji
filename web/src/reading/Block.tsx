@@ -1,38 +1,21 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Presentation } from '@shared/presentation.ts';
-import { parseValue, formatNumber } from '@shared/visual/table.ts';
+import { barRows, factLabels, metricThreshold, type MetricItem, type Presentation } from '@shared/visual/content.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { VisualGraph } from './Visual.tsx';
 
-const factLabels = { fact: '事实', exception: '例外', next: '下一步' } as const;
-
-function MetricItemView({ item }: { item: Extract<Presentation, { type: 'metrics' }>['items'][number] }) {
-  if (item.limit === undefined || !item.unit || !item.direction) {
-    return (
-      <div>
-        <dt>{item.label}</dt>
-        <dd>{item.value}</dd>
-        {item.note && <p className="metric-note">{item.note}</p>}
-      </div>
-    );
-  }
-  const current = parseValue(item.value);
-  const sign = item.direction === 'atLeast' ? '≥' : '≤';
-  const met =
-    current && current.unit === item.unit
-      ? item.direction === 'atLeast'
-        ? current.value >= item.limit
-        : current.value <= item.limit
-      : undefined;
+function MetricItemView({ item }: { item: MetricItem }) {
+  const threshold = metricThreshold(item);
   return (
-    <div className="metric-threshold">
+    <div className={threshold ? 'metric-threshold' : undefined}>
       <dt>{item.label}</dt>
       <dd>
         <span>{item.value}</span>
-        <small>
-          界限：{sign} {formatNumber(item.limit)} {item.unit}
-        </small>
-        {met !== undefined && <em data-met={met}>{met ? '达到界限' : '未达界限'}</em>}
+        {threshold && (
+          <>
+            <small>{threshold.label}</small>
+            <em data-met={threshold.met}>{threshold.status}</em>
+          </>
+        )}
       </dd>
       {item.note && <p className="metric-note">{item.note}</p>}
     </div>
@@ -129,25 +112,19 @@ export function Block({ block, storageKey }: { block: Presentation; storageKey?:
           ))}
         </div>
       );
-    case 'bars': {
-      const max = Math.max(...block.items.map((v) => v.value));
+    case 'bars':
       return (
         <figure className="bars">
           <figcaption>{block.title}</figcaption>
-          {block.items.map(({ label, value }, i) => (
+          {barRows(block).map(({ label, width, text }, i) => (
             <div className="bar" key={i}>
               <span>{label}</span>
-              <div aria-hidden="true">
-                <i style={{ width: `${max ? (value / max) * 100 : 0}%` }} />
-              </div>
-              <b>
-                {value.toLocaleString('zh-CN', { maximumSignificantDigits: 15 })} {block.unit}
-              </b>
+              <div aria-hidden="true"><i style={{ width }} /></div>
+              <b>{text}</b>
             </div>
           ))}
         </figure>
       );
-    }
     case 'timeline':
       return (
         <ol className="timeline">

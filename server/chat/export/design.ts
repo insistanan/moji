@@ -1,8 +1,9 @@
+import type { BriefIndex } from '@shared/export/resources.ts';
 import { mermaidTypeList } from '@shared/export/mermaid.ts';
 import { prunePage } from '@shared/export/validate.ts';
 import type { PageSpec } from '@shared/export/page.ts';
-import { modeOf, reviseOutputSchema, type ApprovedBrief, type ExportMode } from '@shared/export/protocol.ts';
-import { describeResource, resourceFromMarkdown } from '@shared/visual/resource.ts';
+import { reviseOutputSchema, type ExportMode } from '@shared/export/protocol.ts';
+import { describeResource } from '@shared/visual/resource.ts';
 import type { TechniqueCard } from './techniques.ts';
 
 // 独立设计请求：模型先交代读者、主张、证据、视觉对象、动作与结尾，再输出完整 PageSpec。
@@ -117,18 +118,18 @@ export function revisionSystem(mode: ExportMode = 'story') {
   return rules + SCHEMA_GUIDE + '- 按请求修改指定场景，只输出局部修改 JSON，字段格式见上方 PageSpec。\n';
 }
 
-export function briefForModel(brief: ApprovedBrief) {
+function briefForModel({ brief, resources, mode, allowedRefs }: BriefIndex) {
   return {
     读者: brief.audience || undefined,
     要回答的问题: brief.question || undefined,
     设计方向: brief.direction,
-    创作模式: modeOf(brief) === 'explainer' ? '知识讲解' : '自由设计',
+    创作模式: mode === 'explainer' ? '知识讲解' : '自由设计',
     用户补充要求: brief.instruction || undefined,
     要点: brief.points.map((point) => ({
       id: point.id,
       title: point.title,
       材料: point.materials.map((item) => {
-        const resource = item.text ? resourceFromMarkdown(item.text) : undefined;
+        const resource = resources.get(item.ref);
         return {
           ref: item.ref,
           kind: item.kind,
@@ -144,17 +145,17 @@ export function briefForModel(brief: ApprovedBrief) {
     })),
     注意事项: brief.cautions?.map((item) => ({ kind: item.kind, text: item.text })),
     可用来源链接: brief.publicSources.map((source) => ({ ref: source.ref, title: source.title, url: source.url })),
-    可用材料编号: [...new Set(brief.points.flatMap((point) => point.materials.map((item) => item.ref)))],
+    可用材料编号: [...allowedRefs],
   };
 }
 
-export function designPrompt(brief: ApprovedBrief, cards: TechniqueCard[]) {
-  const explainer = modeOf(brief) === 'explainer';
+export function designPrompt(index: BriefIndex, cards: TechniqueCard[]) {
+  const explainer = index.mode === 'explainer';
   return JSON.stringify({
     任务: explainer
       ? '把下面的已确认要点做成离线知识讲解页，输出完整 PageSpec v1；结论先行，完整资源用 visual 节点引用。'
       : '为下面的已确认要点设计一页离线网页，输出完整 PageSpec v1。',
-    材料: briefForModel(brief),
+    材料: briefForModel(index),
     可用手法卡: cards.map((card) => ({
       id: card.id,
       name: card.name,
@@ -171,8 +172,8 @@ export function designPrompt(brief: ApprovedBrief, cards: TechniqueCard[]) {
   });
 }
 
-export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: string, brief: ApprovedBrief) {
-  const explainer = modeOf(brief) === 'explainer';
+export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: string, index: BriefIndex) {
+  const explainer = index.mode === 'explainer';
   return JSON.stringify({
     任务: '重做指定场景，其余场景、文案、数据、图片与视觉参数保持原样；输出局部修改 JSON。',
     要修改的场景: sceneIds,
@@ -184,7 +185,7 @@ export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: st
     }),
     原覆盖表: spec.coverage,
     锁定场景: spec.scenes.filter((scene) => !sceneIds.includes(scene.id)).map((scene) => scene.id),
-    已确认材料: briefForModel(brief),
+    已确认材料: briefForModel(index),
     输出格式: {
       scenes: ['替换场景的完整对象（id 与要修改的场景一致）'],
       content: ['可选：新增或覆盖的内容条目（同 id 覆盖）'],

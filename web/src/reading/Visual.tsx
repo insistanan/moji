@@ -1,22 +1,17 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useId, useMemo, useState } from 'react';
 import {
-  directRelations,
-  findDirectedPath,
-  layoutTree,
-  layoutWorkflow,
+  layoutGraph,
+  relatedStep,
   stepLabel,
-  targetNodeIds,
-  treeRelations,
-  type TreeBlock,
-  type WorkflowBlock,
+  treeChildren,
+  workflowRoutes,
+  type GraphBlock,
 } from '@shared/visual/graph.ts';
 import { graphSvg } from '@shared/visual/export.ts';
-import { SaveViewContext, ViewPreferenceContext, VisualFollowup } from './Clip.tsx';
+import { useClipView, VisualFollowup } from './Clip.tsx';
 import { downloadText } from './download.ts';
 
-type Block = TreeBlock | WorkflowBlock;
-type TreeNodeItem = TreeBlock['nodes'][number];
-type BlockNode = TreeNodeItem | WorkflowBlock['nodes'][number];
+type BlockNode = GraphBlock['nodes'][number];
 
 function OutlineNode({
   id,
@@ -78,117 +73,56 @@ function OutlineNode({
   );
 }
 
-function relationText(block: Block, id: string) {
-  if (block.type === 'tree') {
-    const { parent, children } = treeRelations(block, id);
-    return {
-      incoming: parent ? [{ id: parent.id, label: parent.label }] : [],
-      outgoing: children.map((child) => ({ id: child.id, label: child.label })),
-    };
-  }
-  const { incoming, outgoing } = directRelations(block, id);
-  return {
-    incoming: incoming.map((item) => ({ id: item.id, label: `${item.label}${item.edge ? `（${item.edge}）` : ''}` })),
-    outgoing: outgoing.map((item) => ({ id: item.id, label: `${item.label}${item.edge ? `（${item.edge}）` : ''}` })),
-  };
-}
+type Selection =
+  | { kind: 'node'; id: string }
+  | { kind: 'step'; index: number }
+  | { kind: 'path'; start?: string; end?: string };
 
-export function VisualGraph({ block }: { block: Block }) {
-  const preference = useContext(ViewPreferenceContext);
-  const saveView = useContext(SaveViewContext);
+export function VisualGraph({ block }: { block: GraphBlock }) {
+  const [view, chooseView] = useClipView(['tree', 'outline'] as const);
   const followup = useContext(VisualFollowup);
   const marker = 'v-arrow-' + useId().replace(/[^\w-]/g, '') + '-';
-  const layout = useMemo(() => (block.type === 'tree' ? layoutTree(block) : layoutWorkflow(block)), [block]);
-  const [view, setView] = useState<'tree' | 'outline'>(preference === 'outline' ? 'outline' : 'tree');
-  useEffect(() => {
-    if (block.type === 'tree') setView(preference === 'outline' ? 'outline' : 'tree');
-  }, [preference, block.type]);
-  const [focus, setFocus] = useState<string>();
-  const [pathMode, setPathMode] = useState(false);
-  const [start, setStart] = useState<string>();
-  const [end, setEnd] = useState<string>();
-  const [stepIndex, setStepIndex] = useState<number>();
-  const figure = useRef<HTMLElement>(null);
-  const steps = block.type === 'workflow' ? (block.steps ?? []) : [];
-  const activeStep = stepIndex !== undefined ? steps[stepIndex] : undefined;
-  const stepPath = activeStep?.target.type === 'path' ? activeStep.target.nodes : undefined;
-  const queryPath = block.type === 'workflow' && start && end && !stepPath ? findDirectedPath(block, start, end) : undefined;
-  const highlightedPath = stepPath ?? queryPath?.path;
+  const layout = useMemo(() => layoutGraph(block), [block]);
+  const routes = useMemo(() => block.type === 'workflow' ? workflowRoutes(block) : undefined, [block]);
+  const byId = new Map(block.nodes.map((node) => [node.id, node] as const));
+  const labelOf = (id: string) => byId.get(id)!.label;
+  const [selection, select] = useState<Selection>();
+  const steps = block.type === 'workflow' ? block.steps ?? [] : [];
+  const pathMode = selection?.kind === 'path';
+  const start = pathMode ? selection.start : undefined;
+  const end = pathMode ? selection.end : undefined;
+  const queryPath = start && end ? routes?.(start).get(end) : undefined;
+  const selectedStep = selection?.kind === 'step' ? steps[selection.index] : undefined;
+  const target = selectedStep?.target;
+  const focus = selection?.kind === 'node' ? selection.id : target?.type === 'node' ? target.id : undefined;
+  const stepIndex = selection?.kind === 'step' ? selection.index : focus ? relatedStep(steps, focus) : -1;
+  const activeStep = steps[stepIndex];
+  const highlightedPath = target?.type === 'path' ? target.nodes : queryPath?.path;
   const pathNodes = new Set(highlightedPath ?? []);
   const pathEdges = new Set<string>();
   if (highlightedPath) {
     for (let i = 1; i < highlightedPath.length; i++) pathEdges.add(`${highlightedPath[i - 1]}\u0001${highlightedPath[i]}`);
   }
-  const relations = focus ? relationText(block, focus) : undefined;
-  const focusedNode = focus ? block.nodes.find((item) => item.id === focus) : undefined;
+  const focusedNode = focus ? byId.get(focus) : undefined;
+  const relations = focusedNode && {
+    incoming: layout.edges.filter((edge) => edge.to === focus).map((edge) => neighbor(edge.from, edge.label)),
+    outgoing: layout.edges.filter((edge) => edge.from === focus).map((edge) => neighbor(edge.to, edge.label)),
+  };
 
-  useEffect(() => {
-    if (!focus && !start && !end && stepIndex === undefined && !pathMode) return;
-    const node = figure.current;
-    if (!node) return;
-    function clearKey(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      setFocus(undefined);
-      setStart(undefined);
-      setEnd(undefined);
-      setStepIndex(undefined);
-      setPathMode(false);
-    }
-    node.addEventListener('keydown', clearKey);
-    return () => node.removeEventListener('keydown', clearKey);
-  }, [focus, start, end, stepIndex, pathMode]);
-
-  function clearAll() {
-    setFocus(undefined);
-    setStart(undefined);
-    setEnd(undefined);
-    setStepIndex(undefined);
-    setPathMode(false);
+  function neighbor(id: string, condition?: string) {
+    return { id, label: condition ? `${labelOf(id)}（${condition}）` : labelOf(id) };
   }
 
   function pickNode(id: string) {
-    if (block.type === 'workflow' && pathMode) {
-      setStepIndex(undefined);
-      if (!start) setStart(id);
-      else if (!end && id !== start) setEnd(id);
-      else {
-        setStart(id);
-        setEnd(undefined);
-      }
-      setFocus(undefined);
-      return;
-    }
-    if (focus === id) return clearAll();
-    setFocus(id);
-    setStart(undefined);
-    setEnd(undefined);
-    if (block.type === 'workflow') {
-      const direct = steps.findIndex((step) => step.target.type === 'node' && step.target.id === id);
-      const related = direct >= 0 ? direct : steps.findIndex((step) => targetNodeIds(step.target).includes(id));
-      setStepIndex(related >= 0 ? related : undefined);
+    if (pathMode) {
+      select(start && !end && id !== start ? { kind: 'path', start, end: id } : { kind: 'path', start: id });
+    } else {
+      select(id === focus ? undefined : { kind: 'node', id });
     }
   }
 
   function selectStep(index: number) {
-    const step = steps[index];
-    if (!step) return;
-    setStepIndex(index);
-    setPathMode(false);
-    if (step.target.type === 'node') {
-      setFocus(step.target.id);
-      setStart(undefined);
-      setEnd(undefined);
-    } else {
-      setFocus(undefined);
-      setStart(step.target.nodes[0]);
-      setEnd(step.target.nodes[step.target.nodes.length - 1]);
-    }
-  }
-
-  function chooseView(next: 'tree' | 'outline') {
-    setView(next);
-    saveView?.(next);
+    select({ kind: 'step', index });
   }
 
   function saveSvg() {
@@ -206,12 +140,12 @@ export function VisualGraph({ block }: { block: Block }) {
       if (relations?.outgoing.length) lines.push(`直接下游：${relations.outgoing.map((item) => item.label).join('、')}`);
     }
     if (highlightedPath?.length) {
-      const labels = highlightedPath.map((id) => block.nodes.find((item) => item.id === id)?.label ?? id);
+      const labels = highlightedPath.map(labelOf);
       lines.push(`有向路径：${labels.join(' → ')}`);
       if (queryPath?.multiple) lines.push('（材料里还有别的路径，这里只引用当前显示的一条）');
     }
-    if (activeStep) {
-      lines.push(`相关步骤：${activeStep.title}${activeStep.text ? ` · ${activeStep.text}` : ''}`);
+    if (selectedStep) {
+      lines.push(`相关步骤：${selectedStep.title}${selectedStep.text ? ` · ${selectedStep.text}` : ''}`);
     }
     if (!lines.length) return;
     followup({
@@ -242,18 +176,8 @@ export function VisualGraph({ block }: { block: Block }) {
     return classes.join(' ');
   }
 
-  const childMap = new Map<string, string[]>();
-  if (block.type === 'tree') {
-    for (const item of block.nodes) {
-      if (!item.parent) continue;
-      const list = childMap.get(item.parent) ?? [];
-      list.push(item.id);
-      childMap.set(item.parent, list);
-    }
-  }
-  const byId: Map<string, BlockNode> = new Map(block.nodes.map((item) => [item.id, item] as const));
+  const childMap = block.type === 'tree' ? treeChildren(block) : undefined;
   const treeRoot = block.type === 'tree' ? block.nodes.find((item) => !item.parent) : undefined;
-  const labelOf = (id: string) => block.nodes.find((item) => item.id === id)?.label ?? id;
   const route = pathMode
     ? !start
       ? '请选择起点'
@@ -264,7 +188,11 @@ export function VisualGraph({ block }: { block: Block }) {
 
   return (
     <figure
-      ref={figure}
+      onKeyDown={(event) => {
+        if (!selection || event.defaultPrevented || event.key !== 'Escape') return;
+        event.preventDefault();
+        select(undefined);
+      }}
       className="visual-block"
       data-visual-kind={block.type}
       tabIndex={-1}
@@ -281,19 +209,13 @@ export function VisualGraph({ block }: { block: Block }) {
           <button
             type="button"
             aria-pressed={pathMode}
-            onClick={() => {
-              setPathMode(!pathMode);
-              setStart(undefined);
-              setEnd(undefined);
-              setStepIndex(undefined);
-              setFocus(undefined);
-            }}
+            onClick={() => select(pathMode ? undefined : { kind: 'path' })}
           >
             追踪路径
           </button>
         )}
-        {(focus || start || end || stepIndex !== undefined || pathMode) && (
-          <button type="button" onClick={clearAll}>恢复全图</button>
+        {selection && (
+          <button type="button" onClick={() => select(undefined)}>恢复全图</button>
         )}
         <button type="button" onClick={saveSvg}>保存 SVG</button>
         {followup && (focus || highlightedPath?.length) && (
@@ -304,7 +226,7 @@ export function VisualGraph({ block }: { block: Block }) {
       {block.type === 'tree' && view === 'outline' ? (
         <nav className="visual-outline" aria-label={block.title ?? '知识树大纲'}>
           <ul className="tree-outline">
-            {treeRoot && (
+            {treeRoot && childMap && (
               <OutlineNode
                 id={treeRoot.id}
                 depth={0}
@@ -359,7 +281,7 @@ export function VisualGraph({ block }: { block: Block }) {
               </g>
             ))}
             {layout.nodes.map((item) => {
-              const source = byId.get(item.id);
+              const source = byId.get(item.id)!;
               const classes = nodeClass(item.id);
               return (
                 <g
@@ -367,7 +289,7 @@ export function VisualGraph({ block }: { block: Block }) {
                   className={classes}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${source?.label ?? item.id}${source?.role ? `，${source.role}` : ''}`}
+                  aria-label={`${source.label}${source.role ? `，${source.role}` : ''}`}
                   aria-pressed={focus === item.id || pathNodes.has(item.id) || start === item.id || end === item.id}
                   onClick={() => pickNode(item.id)}
                   onKeyDown={(event) => {
@@ -377,7 +299,7 @@ export function VisualGraph({ block }: { block: Block }) {
                   }}
                 >
                   <rect x={item.x} y={item.y} width={item.w} height={item.h} rx="8" fill="#f3f6f0" stroke="#92ab9c" strokeWidth={1.2} />
-                  {source?.role && (
+                  {source.role && (
                     <text
                       x={item.x + item.w / 2}
                       y={item.y + 16}
@@ -394,7 +316,7 @@ export function VisualGraph({ block }: { block: Block }) {
                     <text
                       key={lineIndex}
                       x={item.x + item.w / 2}
-                      y={item.y + (source?.role ? 34 : 22) + lineIndex * 18}
+                      y={item.y + (source.role ? 34 : 22) + lineIndex * 18}
                       textAnchor="middle"
                       fill="#203e36"
                       fontSize={13}
@@ -413,11 +335,11 @@ export function VisualGraph({ block }: { block: Block }) {
       {steps.length > 0 && (
         <section className="visual-steps" aria-label="讲解步骤">
           <div className="visual-step-nav">
-            <button type="button" onClick={() => selectStep(stepIndex === undefined ? 0 : Math.max(0, stepIndex - 1))} disabled={stepIndex === 0}>上一步</button>
-            <small>{stepIndex === undefined ? `共 ${steps.length} 步` : `第 ${stepIndex + 1} / ${steps.length} 步`}</small>
+            <button type="button" onClick={() => selectStep(Math.max(0, stepIndex - 1))} disabled={stepIndex === 0}>上一步</button>
+            <small>{stepIndex < 0 ? `共 ${steps.length} 步` : `第 ${stepIndex + 1} / ${steps.length} 步`}</small>
             <button
               type="button"
-              onClick={() => selectStep(stepIndex === undefined ? 0 : Math.min(steps.length - 1, stepIndex + 1))}
+              onClick={() => selectStep(stepIndex + 1)}
               disabled={stepIndex === steps.length - 1}
             >
               下一步
@@ -456,7 +378,7 @@ export function VisualGraph({ block }: { block: Block }) {
         )}
         {highlightedPath?.length ? (
           <p className="visual-path">
-            有向路径：{highlightedPath.map((id) => block.nodes.find((item) => item.id === id)?.label ?? id).join(' → ')}
+            有向路径：{highlightedPath.map(labelOf).join(' → ')}
             {queryPath?.multiple ? '（材料里有多条路径，这里显示其中一条，不是全部）' : ''}
           </p>
         ) : null}
@@ -467,33 +389,23 @@ export function VisualGraph({ block }: { block: Block }) {
       </output>
       <details className="visual-text">
         <summary>文字说明</summary>
-        {block.type === 'tree' ? (
-          <ul>
-            {block.nodes.map((item) => (
-              <li key={item.id}>
-                <strong>{item.label}</strong>
-                {item.role && <small>（{item.role}）</small>}
-                {item.parent && ` · 上级：${byId.get(item.parent)?.label ?? item.parent}`}
-                {item.note && <p>{item.note}</p>}
-              </li>
-            ))}
-          </ul>
-        ) : (
+        <ul>
+          {block.nodes.map((item) => (
+            <li key={item.id}>
+              <strong>{item.label}</strong>
+              {item.role && <small>（{item.role}）</small>}
+              {'parent' in item && item.parent && ` · 上级：${labelOf(item.parent)}`}
+              {item.note && <p>{item.note}</p>}
+            </li>
+          ))}
+        </ul>
+        {block.type === 'workflow' && (
           <>
-            <ul>
-              {block.nodes.map((item) => (
-                <li key={item.id}>
-                  <strong>{item.label}</strong>
-                  {item.role && <small>（{item.role}）</small>}
-                  {item.note && <p>{item.note}</p>}
-                </li>
-              ))}
-            </ul>
             <ul>
               {block.edges.map((edge, index) => (
                 <li key={index}>
-                  {byId.get(edge.from)?.label ?? edge.from} → {byId.get(edge.to)?.label ?? edge.to}
-                  {edge.label ? `（${edge.label}）` : ''}
+                  {labelOf(edge.from)} → {labelOf(edge.to)}
+                  {edge.label && `（${edge.label}）`}
                 </li>
               ))}
             </ul>
@@ -501,7 +413,8 @@ export function VisualGraph({ block }: { block: Block }) {
               <ol>
                 {steps.map((step, index) => (
                   <li key={step.id ?? index}>
-                    <strong>{step.title}</strong>：{step.text}
+                    <strong>{step.title}</strong> · {stepLabel(block, step)}
+                    {step.text && <p>{step.text}</p>}
                   </li>
                 ))}
               </ol>

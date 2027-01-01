@@ -74,8 +74,16 @@ export const AnswerContext = createContext<{
   raw?: string;
   materialView?: string;
 }>({ identity: '', live: false });
-export const SaveViewContext = createContext<((view: string) => void) | null>(null);
-export const ViewPreferenceContext = createContext<string | undefined>(undefined);
+const ViewContext = createContext<{ view?: string; save: (view: string) => void } | null>(null);
+
+// 对照板独立渲染卡片内容，不回写正文的展示偏好。
+export function useClipView<T extends string>(options: readonly T[]): [T, (next: T) => void] {
+  const preference = useContext(ViewContext);
+  const [local, setLocal] = useState<T>();
+  const selected = preference ? preference.view : local;
+  return [options.find((view) => view === selected) ?? options[0], preference ? preference.save : setLocal];
+}
+
 export const VisualFollowup = createContext<
   ((material: { title: string; body: string; category: string }) => void) | null
 >(null);
@@ -186,24 +194,20 @@ export function Clip({
   }, [register, live, id, kind, title, source, keywords, children, inline]);
   const Tag = inline ? 'span' : 'div';
   return (
-    <ViewPreferenceContext.Provider value={view}>
-      <SaveViewContext.Provider value={rememberView}>
-        {!register ? (
-          children
-        ) : (
-          <Tag ref={ref} className={`clip clip-${kind}`} data-clip={id} data-view={view} tabIndex={-1}>
-            {children}
-            {!live && (
-              <InlineActions id={id}>
-                {source && action?.(kind, source, title, view)}
-              </InlineActions>
-            )}
-          </Tag>
-        )}
-        {notice && (kind === 'table' || kind === 'tree' || view) && (
-          <small role="status" className="view-notice">{notice}</small>
-        )}
-      </SaveViewContext.Provider>
-    </ViewPreferenceContext.Provider>
+    <ViewContext.Provider value={{ view, save: rememberView }}>
+      {register ? (
+        <Tag ref={ref} className={`clip clip-${kind}`} data-clip={id} tabIndex={-1}>
+          {children}
+          {!live && (
+            <InlineActions id={id}>
+              {source && action?.(kind, source, title, view)}
+            </InlineActions>
+          )}
+        </Tag>
+      ) : children}
+      {notice && (kind === 'table' || kind === 'tree' || view) && (
+        <small role="status" className="view-notice">{notice}</small>
+      )}
+    </ViewContext.Provider>
   );
 }

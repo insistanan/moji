@@ -396,362 +396,134 @@
       })(matrixFigures[m]);
     }
 
-    var graphs = root.querySelectorAll('.st-visual-graph');
-    for (var gIndex = 0; gIndex < graphs.length; gIndex++) {
-      (function (graph) {
-        var kind = graph.getAttribute('data-visual-kind');
-        var nodeEls = Array.prototype.slice.call(graph.querySelectorAll('.st-visual-node'));
-        var edgeEls = Array.prototype.slice.call(graph.querySelectorAll('.st-visual-edge'));
-        var stepEls = Array.prototype.slice.call(graph.querySelectorAll('[data-st-step]'));
-        var detail = graph.querySelector('.st-visual-detail');
-        var hint = graph.querySelector('.st-visual-hint');
-        var initialDetail = detail ? detail.textContent : '';
-        var stepStatus = graph.querySelector('.st-visual-step-nav small');
-        var pathButton = graph.querySelector('button[data-st-action="path"]');
-        var byId = Object.create(null);
-        nodeEls.forEach(function (el) {
-          byId[el.getAttribute('data-st-node')] = el;
-        });
-        var incoming = Object.create(null);
-        var outgoing = Object.create(null);
-        edgeEls.forEach(function (edge) {
-          var from = edge.getAttribute('data-st-from');
-          var to = edge.getAttribute('data-st-to');
-          var label = edge.getAttribute('data-st-label') || '';
-          (outgoing[from] || (outgoing[from] = [])).push({ id: to, label: label });
-          (incoming[to] || (incoming[to] = [])).push({ id: from, label: label });
-        });
-        function labelOf(id) {
-          var el = byId[id];
-          return el.getAttribute('data-st-label');
-        }
-        function roleOf(id) {
-          var el = byId[id];
-          return el ? el.getAttribute('data-st-role') || '' : '';
-        }
-        function noteOf(id) {
-          var el = byId[id];
-          return el ? el.getAttribute('data-st-note') || '' : '';
-        }
-        function relations(id) {
-          var list = outgoing[id] || [];
-          var back = incoming[id] || [];
-          return { outgoing: list, incoming: back };
-        }
-        function clearClasses() {
-          nodeEls.forEach(function (el) {
-            el.classList.remove('is-focus', 'is-neighbor', 'is-path', 'is-dim');
-            el.setAttribute('aria-pressed', 'false');
-          });
-          edgeEls.forEach(function (el) {
-            el.classList.remove('is-neighbor', 'is-path', 'is-dim');
-          });
-        }
-        var focusId = null;
-        var startId = null;
-        var endId = null;
-        var pathMode = false;
-        var stepIndex = -1;
-        var activePath = null;
+    root.querySelectorAll('.st-visual-graph').forEach(setupGraph);
+  }
 
-        function stepTarget(button) {
-          var targetNode = button.getAttribute('data-st-target-node');
-          var targetPath = button.getAttribute('data-st-target-path');
-          if (targetNode) return { type: 'node', id: targetNode };
-          if (targetPath) return { type: 'path', nodes: targetPath.split(' ').filter(Boolean) };
-          return null;
-        }
-        function updateSteps() {
-          for (var i = 0; i < stepEls.length; i++) {
-            var active = i === stepIndex;
-            stepEls[i].setAttribute('aria-pressed', active ? 'true' : 'false');
-            var row = stepEls[i].parentElement;
-            if (row) row.setAttribute('data-active', active ? 'true' : 'false');
-          }
-          if (stepStatus) {
-            stepStatus.textContent = stepIndex < 0 ? '共 ' + stepEls.length + ' 步' : '第 ' + (stepIndex + 1) + ' / ' + stepEls.length + ' 步';
-          }
-        }
-        function applyPath(nodes) {
-          activePath = nodes || null;
-          if (!activePath) return;
-          var set = Object.create(null);
-          activePath.forEach(function (id) {
-            set[id] = true;
-          });
-          nodeEls.forEach(function (el) {
-            var id = el.getAttribute('data-st-node');
-            var on = !!set[id];
-            el.classList.toggle('is-path', on);
-            el.classList.toggle('is-dim', !on);
-            el.setAttribute('aria-pressed', on ? 'true' : 'false');
-          });
-          var pairs = Object.create(null);
-          for (var i = 1; i < activePath.length; i++) pairs[activePath[i - 1] + '\u0001' + activePath[i]] = true;
-          edgeEls.forEach(function (el) {
-            var key = el.getAttribute('data-st-from') + '\u0001' + el.getAttribute('data-st-to');
-            var on = !!pairs[key];
-            el.classList.toggle('is-path', on);
-            el.classList.toggle('is-dim', !on);
-          });
-        }
-        function showFocus(id, keepStep) {
-          focusId = id;
-          if (!keepStep) {
-            stepIndex = stepEls.findIndex(function (button) {
-              return button.getAttribute('data-st-target-node') === id;
-            });
-            if (stepIndex < 0) {
-              stepIndex = stepEls.findIndex(function (button) {
-                var target = stepTarget(button);
-                return target && target.type === 'path' && target.nodes.includes(id);
-              });
-            }
-            updateSteps();
-          }
-          clearClasses();
-          var rel = relations(id);
-          var neighbor = Object.create(null);
-          rel.outgoing.forEach(function (item) {
-            neighbor[item.id] = true;
-          });
-          rel.incoming.forEach(function (item) {
-            neighbor[item.id] = true;
-          });
-          nodeEls.forEach(function (el) {
-            var current = el.getAttribute('data-st-node');
-            var focused = current === id;
-            var related = !!neighbor[current];
-            el.classList.toggle('is-focus', focused);
-            el.classList.toggle('is-neighbor', related && !focused);
-            el.classList.toggle('is-dim', !focused && !related);
-            el.setAttribute('aria-pressed', focused ? 'true' : 'false');
-          });
-          edgeEls.forEach(function (el) {
-            var from = el.getAttribute('data-st-from');
-            var to = el.getAttribute('data-st-to');
-            var related = from === id || to === id;
-            el.classList.toggle('is-neighbor', related);
-            el.classList.toggle('is-dim', !related);
-          });
-          if (detail) {
-            var lines = [];
-            lines.push(labelOf(id) + (roleOf(id) ? '（' + roleOf(id) + '）' : ''));
-            if (noteOf(id)) lines.push(noteOf(id));
-            var up = rel.incoming.map(function (item) {
-              return labelOf(item.id) + (item.label ? '（' + item.label + '）' : '');
-            });
-            var down = rel.outgoing.map(function (item) {
-              return labelOf(item.id) + (item.label ? '（' + item.label + '）' : '');
-            });
-            lines.push('直接上游：' + (up.length ? up.join('、') : '无'));
-            lines.push('直接下游：' + (down.length ? down.join('、') : '无'));
-            if (stepIndex >= 0 && stepEls[stepIndex]) {
-              lines.push('相关步骤：' + stepEls[stepIndex].textContent);
-            }
-            detail.textContent = lines.join('\n');
-          }
-        }
-        function findPath(from, to) {
-          if (!from || !to || from === to) return null;
-          var queue = [from];
-          var previous = Object.create(null);
-          previous[from] = '';
-          var visited = Object.create(null);
-          visited[from] = true;
-          while (queue.length) {
-            var current = queue.shift();
-            if (current === to) break;
-            var list = outgoing[current] || [];
-            for (var i = 0; i < list.length; i++) {
-              var next = list[i].id;
-              if (visited[next] || !byId[next]) continue;
-              visited[next] = true;
-              previous[next] = current;
-              queue.push(next);
-            }
-          }
-          if (!(to in previous)) return null;
-          var path = [to];
-          var cursor = to;
-          while (cursor !== from) {
-            cursor = previous[cursor];
-            if (!cursor) return null;
-            path.unshift(cursor);
-          }
-          return path;
-        }
-        function multiplePaths(from, to) {
-          var count = 0;
-          var seen = Object.create(null);
-          seen[from] = true;
-          function walk(id) {
-            if (count > 1) return;
-            if (id === to) {
-              count++;
-              return;
-            }
-            var list = outgoing[id] || [];
-            for (var i = 0; i < list.length; i++) {
-              var next = list[i].id;
-              if (seen[next] || !byId[next]) continue;
-              seen[next] = true;
-              walk(next);
-              delete seen[next];
-            }
-          }
-          walk(from);
-          return count > 1;
-        }
-        function showPath() {
-          if (!hint) return;
-          if (!pathMode) {
-            hint.textContent = '';
-            return;
-          }
-          if (!startId) hint.textContent = '请选择起点';
-          else if (!endId) hint.textContent = '请选择终点';
-          else hint.textContent = findPath(startId, endId) ? '已显示路径' : '没有已记录的有向路径';
-        }
-        function updatePath() {
-          clearClasses();
-          focusId = null;
-          if (activePath) {
-            applyPath(activePath);
-            if (detail) detail.textContent = '有向路径：' + activePath.map(labelOf).join(' → ');
-            return;
-          }
-          if (startId && endId) {
-            var path = findPath(startId, endId);
-            clearClasses();
-            if (path) {
-              applyPath(path);
-              var extra = multiplePaths(startId, endId) ? '（材料里有多条路径，这里显示其中一条，不是全部）' : '';
-              if (detail) detail.textContent = '有向路径：' + path.map(labelOf).join(' → ') + extra;
-            } else if (detail) {
-              detail.textContent = '没有已记录的有向路径';
-            }
-            return;
-          }
-          if (startId) {
-            var el = byId[startId];
-            if (el) {
-              el.classList.add('is-path');
-              el.setAttribute('aria-pressed', 'true');
-            }
-            if (detail) detail.textContent = '已选择起点：' + labelOf(startId) + '，请选择终点。';
-            return;
-          }
-          if (detail) detail.textContent = initialDetail;
-        }
-        function clearAll() {
-          focusId = null;
-          startId = null;
-          endId = null;
-          stepIndex = -1;
-          activePath = null;
-          pathMode = false;
-          clearClasses();
-          updateSteps();
-          if (pathButton) pathButton.setAttribute('aria-pressed', 'false');
-          if (detail) detail.textContent = initialDetail;
-          showPath();
-        }
-        function selectStep(index) {
-          var button = stepEls[index];
-          if (!button) return;
-          stepIndex = index;
-          focusId = null;
-          pathMode = false;
-          startId = null;
-          endId = null;
-          activePath = null;
-          if (pathButton) pathButton.setAttribute('aria-pressed', 'false');
-          clearClasses();
-          updateSteps();
-          showPath();
-          var target = stepTarget(button);
-          if (!target) return;
-          if (target.type === 'node') {
-            showFocus(target.id, true);
-          } else {
-            startId = target.nodes[0] || null;
-            endId = target.nodes[target.nodes.length - 1] || null;
-            applyPath(target.nodes);
-            if (detail) detail.textContent = '步骤「' + button.textContent + '」\n有向路径：' + target.nodes.map(labelOf).join(' → ');
-          }
-        }
-        function clickNode(id) {
-          if (kind === 'workflow' && pathMode) {
-            activePath = null;
-            stepIndex = -1;
-            updateSteps();
-            if (!startId) startId = id;
-            else if (!endId && id !== startId) endId = id;
-            else {
-              startId = id;
-              endId = null;
-            }
-            updatePath();
-            showPath();
-            return;
-          }
-          if (focusId === id) return clearAll();
-          startId = null;
-          endId = null;
-          activePath = null;
-          showFocus(id);
-          showPath();
-        }
-        nodeEls.forEach(function (el) {
-          var id = el.getAttribute('data-st-node');
-          el.addEventListener('click', function () {
-            clickNode(id);
-          });
-          el.addEventListener('keydown', function (event) {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            clickNode(id);
-          });
-        });
-        stepEls.forEach(function (button, index) {
-          button.addEventListener('click', function () {
-            selectStep(index);
-          });
-        });
-        var prevButton = graph.querySelector('button[data-st-action="prev-step"]');
-        var nextButton = graph.querySelector('button[data-st-action="next-step"]');
-        if (prevButton)
-          prevButton.addEventListener('click', function () {
-            selectStep(stepIndex < 0 ? 0 : Math.max(0, stepIndex - 1));
-          });
-        if (nextButton)
-          nextButton.addEventListener('click', function () {
-            selectStep(stepIndex < 0 ? 0 : Math.min(stepEls.length - 1, stepIndex + 1));
-          });
-        if (pathButton)
-          pathButton.addEventListener('click', function () {
-            pathMode = !pathMode;
-            pathButton.setAttribute('aria-pressed', pathMode ? 'true' : 'false');
-            startId = null;
-            endId = null;
-            focusId = null;
-            activePath = null;
-            stepIndex = -1;
-            clearClasses();
-            updateSteps();
-            if (detail) detail.textContent = initialDetail;
-            showPath();
-          });
-        var resetButton = graph.querySelector('button[data-st-action="reset"]');
-        if (resetButton) resetButton.addEventListener('click', clearAll);
-        graph.addEventListener('keydown', function (event) {
-          if (event.key !== 'Escape' || event.defaultPrevented) return;
-          event.preventDefault();
-          clearAll();
-        });
-      })(graphs[gIndex]);
+  // 拓扑、路径与关联步骤由编译器按原图计算。运行时只维护当前实例的选择。
+  function setupGraph(graph) {
+    const nodes = new Map(Array.from(graph.querySelectorAll('.st-visual-node'), el => [el.dataset.stNode, el]));
+    const edges = Array.from(graph.querySelectorAll('.st-visual-edge'));
+    const steps = Array.from(graph.querySelectorAll('[data-st-step]'));
+    const detail = graph.querySelector('.st-visual-detail');
+    const initial = detail.textContent;
+    const hint = graph.querySelector('.st-visual-hint');
+    const pathButton = graph.querySelector('[data-st-action="path"]');
+    const prev = graph.querySelector('[data-st-action="prev-step"]');
+    const next = graph.querySelector('[data-st-action="next-step"]');
+    const status = graph.querySelector('.st-visual-step-nav small');
+    const label = id => nodes.get(id).dataset.stLabel;
+    let selection = null;
+    let stepIndex = -1;
+
+    function showStep(index) {
+      stepIndex = index;
+      steps.forEach((button, i) => {
+        button.setAttribute('aria-pressed', String(i === index));
+      });
+      if (!steps.length) return;
+      status.textContent = index < 0 ? `共 ${steps.length} 步` : `第 ${index + 1} / ${steps.length} 步`;
+      prev.disabled = index === 0;
+      next.disabled = index === steps.length - 1;
     }
+
+    function focusText(id) {
+      const node = nodes.get(id).dataset;
+      const up = [], down = [];
+      for (const { dataset: edge } of edges) {
+        const suffix = edge.stLabel ? `（${edge.stLabel}）` : '';
+        if (edge.stTo === id) up.push(label(edge.stFrom) + suffix);
+        if (edge.stFrom === id) down.push(label(edge.stTo) + suffix);
+      }
+      const lines = [node.stLabel + (node.stRole ? `（${node.stRole}）` : '')];
+      if (node.stNote) lines.push(node.stNote);
+      lines.push('直接上游：' + (up.join('、') || '无'), '直接下游：' + (down.join('、') || '无'));
+      return lines.join('\n');
+    }
+
+    function highlight(focus, path) {
+      const neighbors = new Set();
+      for (const edge of edges) {
+        const { stFrom: from, stTo: to } = edge.dataset;
+        const related = focus === from || focus === to;
+        if (related) neighbors.add(focus === from ? to : from);
+        const onPath = path.some((id, i) => i > 0 && id === to && path[i - 1] === from);
+        edge.classList.toggle('is-path', onPath);
+        edge.classList.toggle('is-neighbor', related);
+        edge.classList.toggle('is-dim', !!(focus || path.length) && !onPath && !related);
+      }
+      for (const [id, node] of nodes) {
+        const selected = id === focus || path.includes(id);
+        node.classList.toggle('is-focus', id === focus);
+        node.classList.toggle('is-path', path.includes(id));
+        node.classList.toggle('is-neighbor', !selected && neighbors.has(id));
+        node.classList.toggle('is-dim', !!(focus || path.length) && !selected && !neighbors.has(id));
+        node.setAttribute('aria-pressed', String(selected));
+      }
+    }
+
+    function select(value) {
+      selection = value;
+      const tracing = value?.kind === 'path';
+      pathButton?.setAttribute('aria-pressed', String(tracing));
+      hint.textContent = '';
+      const step = value?.kind === 'step' ? steps[value.index] : undefined;
+      const focus = value?.kind === 'node' ? value.id : step?.dataset.stTargetNode;
+      const related = focus && steps.length ? Number(nodes.get(focus).dataset.relatedStep) : -1;
+      showStep(step ? value.index : related);
+      let path = step?.dataset.stTargetPath?.split(' ') ?? [];
+      let text = focus ? focusText(focus) : initial;
+      if (tracing) {
+        const { start, end } = value;
+        if (!start) hint.textContent = '请选择起点';
+        else if (!end) {
+          path = [start];
+          text = `已选择起点：${label(start)}，请选择终点。`;
+        } else {
+          const route = new Map(JSON.parse(nodes.get(start).dataset.routes)).get(end);
+          if (route) {
+            path = route.path;
+            if (route.multiple) hint.textContent = '材料里有多条路径，这里显示其中一条。';
+          } else {
+            text = '没有已记录的有向路径';
+          }
+        }
+      }
+      if (path.length > 1) text = '有向路径：' + path.map(label).join(' → ');
+      if (stepIndex >= 0) {
+        const button = steps[stepIndex];
+        const description = button.querySelector('span')?.textContent;
+        text += '\n相关步骤：' + button.querySelector('strong').textContent + (description ? ' · ' + description : '');
+      }
+      detail.textContent = text;
+      highlight(focus, path);
+    }
+
+    function pick(id) {
+      if (selection?.kind === 'path') {
+        const { start, end } = selection;
+        select(start && !end && id !== start ? { kind: 'path', start, end: id } : { kind: 'path', start: id });
+      } else {
+        select(nodes.get(id).classList.contains('is-focus') ? null : { kind: 'node', id });
+      }
+    }
+    for (const [id, node] of nodes) {
+      node.addEventListener('click', () => pick(id));
+      node.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        pick(id);
+      });
+    }
+    steps.forEach((button, index) => button.addEventListener('click', () => select({ kind: 'step', index })));
+    prev?.addEventListener('click', () => select({ kind: 'step', index: Math.max(0, stepIndex - 1) }));
+    next?.addEventListener('click', () => select({ kind: 'step', index: stepIndex + 1 }));
+    pathButton?.addEventListener('click', () => select(selection?.kind === 'path' ? null : { kind: 'path' }));
+    graph.querySelector('[data-st-action="reset"]').addEventListener('click', () => select(null));
+    graph.addEventListener('keydown', event => {
+      if (!selection || event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      select(null);
+    });
   }
   setupVisuals();
 

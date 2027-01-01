@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { layoutChecksSchema, type ExportRecord, type LayoutChecks } from '@shared/export/protocol.ts';
-import { resourcesOfBrief } from '@shared/export/resources.ts';
+import { indexBrief } from '@shared/export/resources.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import { api, describe } from '../api.ts';
 import { checkBeforeExport, compileStory, dataUrlFromBlob, type AssetPayload } from './story/compile.ts';
@@ -35,26 +35,16 @@ export function useStoryPreview({
   onError: (message: string) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [result, setCompiled] = useState<CheckState & { motion: 'full' | 'subtle' }>();
-  const compiled = result?.motion === motion ? result : undefined;
+  const [result, setCompiled] = useState<CheckState & { key: string }>();
   const [compileError, setCompileError] = useState('');
   const nonce = useRef('');
   const reported = useRef<string>('');
   const measureTimer = useRef<number | undefined>(undefined);
-  const sources = useMemo(() => record.brief?.publicSources ?? [], [record.brief]);
-  // 刷新状态时会重新解析记录对象；用内容签名避免同一版本反复重编译和重置预览。
-  const specJson = JSON.stringify(spec);
-  const assetsJson = JSON.stringify(record.assets[String(version)] ?? []);
-  const sourcesJson = JSON.stringify(sources);
-  const briefJson = JSON.stringify(
-    record.brief?.points.flatMap((point) => point.materials.map((item) => [item.ref, item.text ?? ''])) ?? []
-  );
-  const resources = useMemo(
-    () => (record.brief ? resourcesOfBrief(record.brief) : new Map()),
-    // 资源只由已确认材料的原文决定；原文签名不变时复用同一份 Map。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [briefJson]
-  );
+  const index = useMemo(() => record.brief && indexBrief(record.brief), [record.brief]);
+  const manifest = record.assets[String(version)] ?? [];
+  // 轮询返回新的对象；只有影响成品的内容变化才重编译，切换版本时不能短暂下载旧字节。
+  const key = JSON.stringify([record.id, version, motion, spec, manifest, record.brief]);
+  const compiled = result?.key === key ? result : undefined;
 
   // 按当前版本重新装配资源并编译为最终字节；预览与下载使用同一份字节。
   useEffect(() => {
@@ -63,9 +53,8 @@ export function useStoryPreview({
     setCompileError('');
     setCompiled(undefined);
     (async () => {
-      if (!record.brief) throw new Error('找不到当前版本的选材记录，请重新选材。');
-      checkBeforeExport(spec, record.brief);
-      const manifest = record.assets[String(version)] ?? [];
+      if (!index) throw new Error('找不到当前版本的选材记录，请重新选材。');
+      checkBeforeExport(spec, index);
       const cache = new Map<string, string>();
       const payloads: AssetPayload[] = [];
       for (const asset of manifest) {
@@ -85,14 +74,20 @@ export function useStoryPreview({
         }
         payloads.push({ assetId: asset.assetId, dataUrl, bytes: asset.bytes, mime: asset.mime });
       }
-      const result = await compileStory({ spec, assets: payloads, sources, resources, motion });
+      const result = await compileStory({
+        spec,
+        assets: payloads,
+        sources: index.brief.publicSources,
+        resources: index.resources,
+        motion,
+      });
       if (!alive) return;
       const warnings = [...result.warnings];
       if (result.bytes > 20 * 1024 * 1024)
         warnings.push(`成品体积 ${formatBytes(result.bytes)}，超过 20 MB，建议压缩或删减图片。`);
       else if (result.bytes > 10 * 1024 * 1024)
         warnings.push(`成品体积 ${formatBytes(result.bytes)}，超过 10 MB 目标。`);
-      setCompiled({ motion, html: result.html, bytes: result.bytes, imageCount: result.imageCount, warnings });
+      setCompiled({ key, html: result.html, bytes: result.bytes, imageCount: result.imageCount, warnings });
     })().catch((e) => {
       if (!alive || controller.signal.aborted) return;
       const message = describe(e);
@@ -105,7 +100,7 @@ export function useStoryPreview({
       alive = false;
       controller.abort();
     };
-  }, [specJson, assetsJson, sourcesJson, briefJson, version, record.id, motion, onError]);
+  }, [key, onError]);
 
   // 预览外壳只接收当前 iframe 窗口、当前随机标识的版面数值，不接收正文。
   useEffect(() => {
@@ -201,5 +196,5 @@ export function useStoryPreview({
     frame.current?.contentWindow?.postMessage({ type: 'st-scroll', scene: sceneId, nonce: nonce.current }, '*');
   }
   useEffect(() => () => window.clearTimeout(measureTimer.current), []);
-  return { frame, compiled, compileError, onFrameLoad, scrollToScene };
+  return { frame, compiled, compileError, onFrameLoad, scrollToScene, resources: index?.resources };
 }

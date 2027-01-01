@@ -1,25 +1,30 @@
-import type { Presentation } from '@shared/presentation.ts';
+import { barRows, factLabels, metricThreshold, type Presentation } from '@shared/visual/content.ts';
 import type { StoryNode } from '@shared/export/page.ts';
 import {
   changeDelta,
   columnCaption,
-  formatNumber,
   barScale,
   chartSeries,
   coordinateSeries,
-  parseValue,
   type Chart,
   type NumericMode,
   type TableMode,
   type Pair,
   type TableData,
 } from '@shared/visual/table.ts';
-import { layoutTree, layoutWorkflow, stepLabel, type TreeBlock, type WorkflowBlock } from '@shared/visual/graph.ts';
+import {
+  layoutGraph,
+  relatedStep,
+  stepLabel,
+  treeChildren,
+  workflowRoutes,
+  type GraphBlock,
+  type TreeBlock,
+} from '@shared/visual/graph.ts';
 import { resourceTable, type VisualResource } from '@shared/visual/resource.ts';
 import { h, svgEl } from './dom.ts';
 
 type VisualNode = Extract<StoryNode, { type: 'visual' }>;
-const factLabels = { fact: '事实', exception: '例外', next: '下一步' } as const;
 
 function tableElement(data: TableData, className = 'st-data-table'): HTMLElement {
   const wrap = h('div', 'st-table-wrap');
@@ -218,8 +223,10 @@ function tableResource(
   return narrativeTable(resource.data);
 }
 
-function graphBlock(block: TreeBlock | WorkflowBlock, title: string, instance: string) {
-  const layout = block.type === 'tree' ? layoutTree(block) : layoutWorkflow(block);
+function graphBlock(block: GraphBlock, title: string, instance: string) {
+  const layout = layoutGraph(block);
+  const routes = block.type === 'workflow' ? workflowRoutes(block) : undefined;
+  const steps = block.type === 'workflow' ? block.steps ?? [] : [];
   const nodes = new Map(block.nodes.map((item) => [item.id, item]));
   const figure = h('div', 'st-visual-graph');
   figure.dataset.visualKind = block.type;
@@ -295,6 +302,8 @@ function graphBlock(block: TreeBlock | WorkflowBlock, title: string, instance: s
       'aria-label': `${source.label}${source.role ? `，${source.role}` : ''}`,
       'aria-pressed': 'false',
     });
+    if (routes) group.dataset.routes = JSON.stringify([...routes(item.id)]);
+    if (steps.length) group.dataset.relatedStep = String(relatedStep(steps, item.id));
     group.append(svgEl('rect', { x: item.x, y: item.y, width: item.w, height: item.h, rx: 8 }));
     if (source.role) {
       const role = svgEl('text', { x: item.x + item.w / 2, y: item.y + 16, 'text-anchor': 'middle', class: 'st-visual-role' });
@@ -342,10 +351,10 @@ function graphBlock(block: TreeBlock | WorkflowBlock, title: string, instance: s
       button.setAttribute('aria-pressed', 'false');
       if (step.target.type === 'node') button.dataset.stTargetNode = step.target.id;
       else button.dataset.stTargetPath = step.target.nodes.join(' ');
-      button.setAttribute('aria-label', `${step.title}，目标：${stepLabel(block, step)}`);
       const strong = h('strong', undefined, step.title);
       button.append(strong);
       if (step.text) button.append(h('span', undefined, step.text));
+      button.append(h('small', undefined, `目标：${stepLabel(block, step)}`));
       li.append(button);
       list.append(li);
     });
@@ -388,29 +397,14 @@ function graphBlock(block: TreeBlock | WorkflowBlock, title: string, instance: s
       edgeList.append(li);
     });
     text.append(edgeList);
-    if (block.steps?.length) {
-      const stepList = h('ol');
-      block.steps.forEach((step) => {
-        const li = h('li');
-        li.append(h('strong', undefined, step.title), document.createTextNode(` · ${stepLabel(block, step)}`));
-        if (step.text) li.append(h('p', undefined, step.text));
-        stepList.append(li);
-      });
-      text.append(stepList);
-    }
   }
   figure.append(text);
   return figure;
 }
 
 function treeOutline(block: TreeBlock) {
-  const children = new Map<string, TreeBlock['nodes']>();
-  for (const item of block.nodes) {
-    if (!item.parent) continue;
-    const list = children.get(item.parent) ?? [];
-    list.push(item);
-    children.set(item.parent, list);
-  }
+  const children = treeChildren(block);
+  const nodes = new Map(block.nodes.map((item) => [item.id, item]));
   const branch = (item: TreeBlock['nodes'][number], depth: number): HTMLElement => {
     const kids = children.get(item.id) ?? [];
     const li = h('li');
@@ -429,7 +423,7 @@ function treeOutline(block: TreeBlock) {
     details.append(summary);
     if (item.note) details.append(h('p', undefined, item.note));
     const list = h('ul');
-    kids.forEach((child) => list.append(branch(child, depth + 1)));
+    kids.forEach((id) => list.append(branch(nodes.get(id)!, depth + 1)));
     details.append(list);
     li.append(details);
     return li;
@@ -442,7 +436,7 @@ function treeOutline(block: TreeBlock) {
   return nav;
 }
 
-function viewBlock(block: Presentation, view: string) {
+function viewBlock(block: Presentation) {
   if (block.type === 'facts') {
     const figure = h('div', 'st-visual-facts');
     block.items.forEach((item) => {
@@ -470,16 +464,11 @@ function viewBlock(block: Presentation, view: string) {
       row.append(h('dt', undefined, item.label));
       const dd = h('dd');
       dd.append(h('span', undefined, item.value));
-      if (item.limit !== undefined && item.unit && item.direction) {
-        const current = parseValue(item.value);
-        const sign = item.direction === 'atLeast' ? '≥' : '≤';
-        dd.append(h('small', undefined, `界限：${sign} ${formatNumber(item.limit)} ${item.unit}`));
-        if (current && current.unit === item.unit) {
-          const met = item.direction === 'atLeast' ? current.value >= item.limit : current.value <= item.limit;
-          const mark = h('em', undefined, met ? '达到界限' : '未达界限');
-          mark.dataset.met = String(met);
-          dd.append(mark);
-        }
+      const threshold = metricThreshold(item);
+      if (threshold) {
+        const mark = h('em', undefined, threshold.status);
+        mark.dataset.met = String(threshold.met);
+        dd.append(h('small', undefined, threshold.label), mark);
       }
       row.append(dd);
       if (item.note) row.append(h('p', 'st-visual-note', item.note));
@@ -488,19 +477,16 @@ function viewBlock(block: Presentation, view: string) {
     return list;
   }
   if (block.type === 'bars') {
-    const max = Math.max(...block.items.map((item) => Math.abs(item.value)), 1e-9);
     const list = h('div', 'st-visual-bars');
-    block.items.forEach((item) => {
+    for (const { label, width, text } of barRows(block)) {
       const line = h('div', 'st-data-row');
-      if (item.value < 0) line.dataset.negative = 'true';
-      line.append(h('span', 'st-data-label', item.label));
       const track = h('div', 'st-data-track');
       const fill = h('i', 'st-data-fill');
-      fill.style.width = `${((Math.abs(item.value) / max) * 100).toFixed(1)}%`;
+      fill.style.width = width;
       track.append(fill);
-      line.append(track, h('span', 'st-data-value', `${formatNumber(item.value)} ${block.unit}`));
+      line.append(h('span', 'st-data-label', label), track, h('span', 'st-data-value', text));
       list.append(line);
-    });
+    }
     return list;
   }
   if (block.type === 'comparison') {
@@ -531,7 +517,7 @@ function viewBlock(block: Presentation, view: string) {
     });
     return list;
   }
-  if (block.type === 'workflow' && view === 'steps') {
+  if (block.type === 'workflow') {
     const list = h('ol', 'st-visual-step-list');
     if (!block.steps?.length) throw new Error('流程图没有讲解步骤，请选择流程图视图。');
     for (const step of block.steps) {
@@ -543,7 +529,7 @@ function viewBlock(block: Presentation, view: string) {
     }
     return list;
   }
-  return undefined;
+  throw new Error('该材料不支持当前视图。');
 }
 
 export function renderVisual(
@@ -564,26 +550,14 @@ export function renderVisual(
     figure.append(diagramFrame(ctx, resource.alt ?? title ?? '关系图'));
   } else if (resource.kind === 'view') {
     const block = resource.presentation;
-    const built =
-      view === 'table'
-        ? tableElement(resourceTable(resource))
-        : block.type === 'tree'
-          ? view === 'outline'
-            ? treeOutline(block)
-            : graphBlock(block, title ?? '知识树', ctx.instance)
-          : block.type === 'workflow'
-            ? view === 'steps'
-              ? viewBlock(block, view)
-              : graphBlock(block, title ?? '流程图', ctx.instance)
-            : viewBlock(block, view);
-    if (!built) throw new Error('该材料不支持当前视图。');
-    figure.append(built);
-    if (
-      view !== 'table' &&
-      (block.type !== 'workflow' || view === 'steps') &&
-      block.type !== 'tree'
-    ) {
-      figure.append(rawData(resourceTable(resource)));
+    if (view === 'table') {
+      figure.append(tableElement(resourceTable(resource)));
+    } else if (block.type === 'tree') {
+      figure.append(view === 'outline' ? treeOutline(block) : graphBlock(block, title ?? '知识树', ctx.instance));
+    } else if (block.type === 'workflow' && view === 'workflow') {
+      figure.append(graphBlock(block, title ?? '流程图', ctx.instance));
+    } else {
+      figure.append(viewBlock(block), rawData(resourceTable(resource)));
     }
   } else if (resource.kind === 'table') {
     figure.append(tableResource(resource, view as TableMode, ctx, node.column));

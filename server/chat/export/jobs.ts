@@ -1,9 +1,10 @@
+import { indexBrief } from '@shared/export/resources.ts';
 import type { PageSpec } from '@shared/export/page.ts';
-import { modeOf, type ExportRecord, type ExportVersionMeta, type ExportError } from '@shared/export/protocol.ts';
+import { type ExportRecord, type ExportVersionMeta, type ExportError } from '@shared/export/protocol.ts';
 import { walkNodes, type ValidationIssue } from '@shared/export/validate.ts';
 import { materialClues } from '@shared/visual/resource.ts';
 import { AgentServiceError } from '@agent/index.ts';
-import { revisionBrief, setOfBrief, validateOutput } from './output.ts';
+import { revisionBrief, validateOutput } from './output.ts';
 import { designPrompt, mergeRevision, parseModelJson, revisePrompt, designSystem, revisionSystem } from './design.ts';
 import { cardsFor } from './techniques.ts';
 import { prepareAssets, writeAssets } from './assets.ts';
@@ -160,15 +161,10 @@ export function createJobs(
     const brief = record.pendingBrief;
     if (!brief)
       return finishJob(record, job, { error: { code: 'NO_BRIEF', message: '缺少已确认的选材。', retryable: true } });
-    const { allowedLinks, texts, images, resources } = setOfBrief(brief);
-    const hasImages = images.size > 0;
+    const index = indexBrief(brief);
+    const hasImages = index.imageRefs.size > 0;
     const clues = new Set(
-      brief.points.flatMap((point) =>
-        point.materials.flatMap((item) => {
-          if (!item.text) return [];
-          return materialClues(item.text, resources.get(item.ref));
-        })
-      )
+      Array.from(index.texts, ([ref, text]) => materialClues(text, index.resources.get(ref))).flat()
     );
     const hasData = clues.has('data');
     const hasTimeline = clues.has('timeline');
@@ -178,7 +174,6 @@ export function createJobs(
     const hasDialogue =
       brief.points.some((point) => point.materials.some((item) => item.role === '提问')) &&
       brief.points.some((point) => point.materials.some((item) => item.role === '回答'));
-    const mode = modeOf(brief);
     const cards = cardsFor({
       hasImages,
       hasData,
@@ -191,7 +186,7 @@ export function createJobs(
       hasTimeline,
     });
     try {
-      const text = await askJson(record.chat, designSystem(mode), designPrompt(brief, cards), {
+      const text = await askJson(record.chat, designSystem(index.mode), designPrompt(index, cards), {
         signal: job.controller.signal,
         maxTokens: 12000,
         timeoutMs: 180000,
@@ -212,7 +207,7 @@ export function createJobs(
         });
       }
       setStage(record, 'validating', 'designing');
-      const checked = validateOutput(raw, brief, { allowedLinks, texts, images });
+      const checked = validateOutput(raw, index);
       if (!checked.page) {
         return finishJob(record, job, { error: issueError(checked.issues, 'designing') });
       }
@@ -243,12 +238,11 @@ export function createJobs(
     const baseSpec = record.specs[String(base)];
     if (!baseSpec)
       return finishJob(record, job, { error: { code: 'NO_VERSION', message: '基础版本已不存在。', retryable: true } });
-    const brief = revisionBrief(approved, baseSpec);
+    const index = indexBrief(revisionBrief(approved, baseSpec));
     const instruction = job.instruction ?? '';
     const sceneIds = job.sceneIds ?? [];
-    const { allowedLinks, texts, images } = setOfBrief(brief);
     try {
-      const text = await askJson(record.chat, revisionSystem(modeOf(brief)), revisePrompt(baseSpec, sceneIds, instruction, brief), {
+      const text = await askJson(record.chat, revisionSystem(index.mode), revisePrompt(baseSpec, sceneIds, instruction, index), {
         signal: job.controller.signal,
         maxTokens: 9000,
         timeoutMs: 150000,
@@ -283,10 +277,7 @@ export function createJobs(
       }
       setStage(record, 'validating', 'designing');
       const required = new Set(baseSpec.coverage.map((entry) => entry.point));
-      const checked = validateOutput({ page: merged }, brief, {
-        allowedLinks,
-        texts,
-        images,
+      const checked = validateOutput({ page: merged }, index, {
         requiredPoints: required,
         previous: baseSpec,
       });

@@ -1,5 +1,4 @@
-import { layoutTree, layoutWorkflow, type VisualLayout } from './graph.ts';
-import type { Presentation } from './content.ts';
+import { layoutGraph, type GraphBlock } from './graph.ts';
 
 function escapeXml(value: string) {
   return value
@@ -10,13 +9,9 @@ function escapeXml(value: string) {
     .replace(/'/g, '&apos;');
 }
 
-function layoutOf(block: Extract<Presentation, { type: 'tree' | 'workflow' }>): VisualLayout {
-  return block.type === 'tree' ? layoutTree(block) : layoutWorkflow(block);
-}
-
 // 原生图的无损静态 SVG：完整节点与带方向标签的边，不含焦点、控件、脚本或内部身份信息。
-export function graphSvg(block: Extract<Presentation, { type: 'tree' | 'workflow' }>) {
-  const layout = layoutOf(block);
+export function graphSvg(block: GraphBlock) {
+  const layout = layoutGraph(block);
   const nodes = new Map(block.nodes.map((item) => [item.id, item]));
   const lines: string[] = [];
   lines.push(
@@ -37,17 +32,17 @@ export function graphSvg(block: Extract<Presentation, { type: 'tree' | 'workflow
       );
   }
   for (const item of layout.nodes) {
-    const source = nodes.get(item.id);
+    const source = nodes.get(item.id)!;
     lines.push(
       `<g><rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="8" fill="#eef3ec" stroke="#92ab9c" stroke-width="1.2"/>`
     );
-    if (source?.role)
+    if (source.role)
       lines.push(
         `<text x="${(item.x + item.w / 2).toFixed(1)}" y="${(item.y + 16).toFixed(1)}" text-anchor="middle" font-size="10" fill="#596a62" font-family="system-ui, sans-serif">${escapeXml(source.role)}</text>`
       );
     item.lines.forEach((line, index) => {
       lines.push(
-        `<text x="${(item.x + item.w / 2).toFixed(1)}" y="${(item.y + (source?.role ? 34 : 22) + index * 18).toFixed(1)}" text-anchor="middle" font-size="13" fill="#203e36" font-family="system-ui, sans-serif">${escapeXml(line)}</text>`
+        `<text x="${(item.x + item.w / 2).toFixed(1)}" y="${(item.y + (source.role ? 34 : 22) + index * 18).toFixed(1)}" text-anchor="middle" font-size="13" fill="#203e36" font-family="system-ui, sans-serif">${escapeXml(line)}</text>`
       );
     });
     lines.push('</g>');

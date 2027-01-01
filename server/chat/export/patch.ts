@@ -1,8 +1,9 @@
+import { indexBrief } from '@shared/export/resources.ts';
 import type { PageSpec, StoryNode } from '@shared/export/page.ts';
 import type { ExportRecord, PatchRequest } from '@shared/export/protocol.ts';
 import { prunePage, walkNodes } from '@shared/export/validate.ts';
 import { prepareAssets, writeAssets } from './assets.ts';
-import { setOfBrief, validateOutput } from './output.ts';
+import { validateOutput } from './output.ts';
 import { fail, type ExportStore } from './store.ts';
 
 // 变长容器删除子项；固定槽位保留空间，避免改变其他内容的位置。
@@ -55,6 +56,9 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
   if (request.baseVersion !== record.currentVersion) fail('STALE_VERSION', '作品已更新，请刷新后再修改。', 409);
   const base = record.specs[String(request.baseVersion)];
   if (!base) fail('NO_VERSION', '基础版本已不存在。', 409);
+  const brief = record.brief;
+  if (!brief) fail('NO_BRIEF', '缺少已确认的选材。', 409);
+  const index = indexBrief(brief);
   const next = structuredClone(base);
   const { patch: change } = request;
   if (change.title !== undefined) next.title = change.title;
@@ -96,14 +100,8 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
   if (change.asset) {
     const asset = next.assets.find((item) => item.id === change.asset!.assetId);
     if (!asset) fail('ASSET_MISSING', '要替换的图片不存在。', 404);
-    const brief = record.brief;
-    const allowedImages = new Map<string, string>();
-    for (const point of brief?.points ?? []) {
-      for (const material of point.materials)
-        if (material.kind === 'image' && material.imageId) allowedImages.set(material.ref, material.imageId);
-    }
     if (change.asset.ref) {
-      if (!allowedImages.has(change.asset.ref)) fail('ASSET_NOT_ALLOWED', '只能替换为已获准的图片材料。', 400);
+      if (!index.imageRefs.has(change.asset.ref)) fail('ASSET_NOT_ALLOWED', '只能替换为已获准的图片材料。', 400);
       if (change.asset.ref !== asset.source) {
         asset.source = change.asset.ref;
         asset.crop = undefined;
@@ -121,9 +119,6 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
     if (change.asset.clearCrop) asset.crop = undefined;
     if (change.asset.crop) asset.crop = change.asset.crop;
   }
-  const brief = record.brief;
-  if (!brief) fail('NO_BRIEF', '缺少已确认的选材。', 409);
-  const { allowedLinks, texts, images } = setOfBrief(brief);
   const relaxed = !!(
     change.removeScenes?.length ||
     change.removeContent?.length ||
@@ -131,10 +126,7 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
     brief.points.some((point) => !base.coverage.some((c) => c.point === point.id))
   );
   const candidate = relaxed ? pruneRemovedTargets(next) : next;
-  const checked = validateOutput({ page: candidate }, brief, {
-    allowedLinks,
-    texts,
-    images,
+  const checked = validateOutput({ page: candidate }, index, {
     previous: base,
     relaxCoverage: relaxed,
   });

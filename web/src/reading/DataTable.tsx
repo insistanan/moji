@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Element, Root } from 'hast';
 import { ArrowLeftRight } from 'lucide-react';
 import {
@@ -14,7 +14,7 @@ import {
 import { Diagram } from './CodeBlock.tsx';
 import { CoordinatePlot, Distribution, Ranking } from './Plots.tsx';
 import { ChangePlot } from './ChangePlot.tsx';
-import { SaveViewContext, ViewPreferenceContext } from './Clip.tsx';
+import { useClipView } from './Clip.tsx';
 import { downloadText } from './download.ts';
 import { tableJson } from '@shared/visual/export.ts';
 
@@ -210,20 +210,7 @@ export function DataTable({
   children: ReactNode;
   list?: boolean;
 }) {
-  const preferred = useContext(ViewPreferenceContext);
-  const save = useContext(SaveViewContext);
-  const valid = (view: string | undefined): TableMode | undefined =>
-    view && (data.options as string[]).includes(view) ? (view as TableMode) : undefined;
-  const preferredMode = valid(preferred);
-  const [selected, setMode] = useState<TableMode | undefined>(preferredMode);
-  useEffect(() => {
-    setMode(preferredMode);
-  }, [preferredMode]);
-  const mode = selected && data.options.includes(selected) ? selected : data.options[0];
-  function choose(next: TableMode) {
-    setMode(next);
-    save?.(next);
-  }
+  const [mode, choose] = useClipView(data.options);
   function saveData() {
     downloadText(tableJson(data), '表格数据.json', 'application/json;charset=utf-8');
   }

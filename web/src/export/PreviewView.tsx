@@ -4,7 +4,7 @@ import type { ChatChoice } from '@shared/contracts.ts';
 import type { ExportRecord, ExportVersionMeta } from '@shared/export/protocol.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import { walkNodes } from '@shared/export/validate.ts';
-import { resourcesOfBrief } from '@shared/export/resources.ts';
+import { tableModeLabels } from '@shared/visual/table.ts';
 import type { VisualView } from '@shared/visual/resource.ts';
 import { api, describe } from '../api.ts';
 import { downloadStory } from './story/compile.ts';
@@ -35,18 +35,9 @@ function sceneText(spec: PageSpec | undefined, id: string) {
   return spec?.scenes.find((scene) => scene.id === id)?.name ?? id;
 }
 
-const viewLabels: Record<string, string> = {
-  table: '表格',
-  matrix: '比较矩阵',
-  line: '折线图',
-  scatter: '散点图',
-  bars: '条形图',
+const viewLabels: Record<VisualView, string> = {
+  ...tableModeLabels,
   share: '占比图',
-  changes: '变化对比',
-  steps: '步骤',
-  timeline: '时间轴',
-  metrics: '指标',
-  diagram: '关系图',
   tree: '知识树',
   outline: '大纲',
   workflow: '流程图',
@@ -87,7 +78,7 @@ export function PreviewView({
   const [reviseText, setReviseText] = useState('');
   const [reviseScenes, setReviseScenes] = useState<string[]>([]);
   const [showMobilePanel, setShowMobilePanel] = useState(false);
-  const { frame, compiled, compileError, onFrameLoad, scrollToScene } = useStoryPreview({
+  const { frame, compiled, compileError, onFrameLoad, scrollToScene, resources } = useStoryPreview({
     record,
     version,
     spec,
@@ -182,20 +173,19 @@ export function PreviewView({
       evidenceByScene.set(sceneId, list);
     }
   }
-  const resources = record.brief ? resourcesOfBrief(record.brief) : new Map();
   const visualItems: {
     scene: string;
     id: string;
     ref: string;
-    view: string;
+    view: VisualView;
     column?: string;
-    views: string[];
+    views: VisualView[];
     columns?: string[];
   }[] = [];
   for (const scene of spec.scenes) {
     walkNodes(scene.layout, ({ node }) => {
       if (node.type !== 'visual' || !node.id) return;
-      const resource = resources.get(node.ref);
+      const resource = resources?.get(node.ref);
       if (!resource) return;
       visualItems.push({
         scene: scene.name,
@@ -580,7 +570,7 @@ export function PreviewView({
                     >
                       {item.views.map((view) => (
                         <option key={view} value={view}>
-                          {viewLabels[view] ?? view}
+                          {viewLabels[view]}
                         </option>
                       ))}
                     </select>

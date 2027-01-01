@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { parseValue } from './table.ts';
+import { formatNumber, parseValue } from './table.ts';
 
 // 对话阅读与作品共用的有类型可视化表达。这里只描述内容；视图、实例焦点和来源编号另由调用方管理。
 export const visualLimits = {
@@ -182,3 +182,27 @@ export type WorkflowStep = z.infer<typeof stepTarget>;
 export type StepTarget = z.infer<typeof target>;
 export type MetricItem = z.infer<typeof metric>;
 export type FactItem = z.infer<typeof fact>;
+
+export const factLabels: Record<FactItem['kind'], string> = { fact: '事实', exception: '例外', next: '下一步' };
+
+// 带界限的指标已经过单位和方向校验。两端按原始数值比较，格式化只用于展示。
+export function metricThreshold(item: MetricItem) {
+  if (item.limit === undefined) return;
+  const current = parseValue(item.value)!.value;
+  const lowerBound = item.direction === 'atLeast';
+  const met = lowerBound ? current >= item.limit : current <= item.limit;
+  return {
+    label: `界限：${lowerBound ? '≥' : '≤'} ${formatNumber(item.limit)} ${item.unit}`,
+    met,
+    status: met ? '达到界限' : '未达界限',
+  };
+}
+
+export function barRows(block: Extract<Presentation, { type: 'bars' }>) {
+  const max = Math.max(...block.items.map((item) => item.value));
+  return block.items.map(({ label, value }) => ({
+    label,
+    text: `${formatNumber(value)} ${block.unit}`.trimEnd(),
+    width: `${max ? (value / max) * 100 : 0}%`,
+  }));
+}
