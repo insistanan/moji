@@ -10,7 +10,7 @@ import { Mark } from '../ui/Mark.tsx';
 import { Answer } from '../reading/Answer.tsx';
 import { CopyButton } from '../reading/CopyButton.tsx';
 import { UserPictures } from '../reading/Pictures.tsx';
-import { ContentDesk } from '../reading/ContentDesk.tsx';
+import { CardSource } from '../reading/CardSource.tsx';
 import { SourceReader } from '../reading/Sources.tsx';
 import { groupSearch, pageKey } from '../reading/searchGroups.ts';
 import { ObjectAction, VisualFollowup, kinds } from '../reading/Clip.tsx';
@@ -246,7 +246,7 @@ function ConversationBody({
   return (
     <>
       <SourceReader collect={transfer ? collectSource : undefined} groups={content.groups} links={content.links}>
-        <ContentDesk
+        <CardSource
           central={central}
           main={main}
           session={id}
@@ -351,7 +351,7 @@ function ConversationBody({
               />
             </VisualFollowup.Provider>
           )}
-        </ContentDesk>
+        </CardSource>
       </SourceReader>
       <ConversationStatus page={page} busy={busy} settings={settings} approve={approve} needsSetup={needsSetup} />
     </>

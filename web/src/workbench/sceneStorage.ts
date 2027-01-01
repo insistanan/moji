@@ -32,9 +32,10 @@ function snapshot(scene: Scene): Scene {
       safe.draft = { text: pane.question, documents: [], images: [] };
     windows.set(pane.key, safe);
   }
+  const desk = scene.memory.desk;
   return {
     ...scene,
-    memory: { ...scene.memory, windows },
+    memory: { ...scene.memory, windows, desk: desk && { view: { ...desk.view } } },
     panes: scene.panes.map(({ question, pending, locate, ...pane }) => pane),
     panels: scene.panels.map(({ locked, previewing, ...panel }) => panel),
     quotes: Object.fromEntries(Object.entries(scene.quotes).filter(([key, list]) => list.length && windows.has(key))),
@@ -67,6 +68,18 @@ function restore(record: RecordV1) {
     throw new Error('无法恢复分屏布局，原记录已保留。');
   // 缓存不是指令队列。即使在首发请求中途退出，也不自动重放 /side。
   const restored = snapshot(scene);
+  // 旧现场没有独立内容桌，沿用上次主窗口的视图。各对话的固定 ID 要等正文载入后才能转成快照。
+  if (!restored.memory.desk) {
+    const center = restored.panes.find((pane) => pane.place === 'center')!;
+    const previous = restored.memory.windows.get(center.key)!.view;
+    const view: WindowData['view'] = {};
+    for (const key of ['mode', 'wide', 'returnToBoard', 'columns', 'grid', 'kind', 'query', 'libraryTop', 'boardTop']) {
+      if (Object.hasOwn(previous, key)) view[key] = previous[key];
+    }
+    const layout = previous.floatingLayout as { value: unknown } | undefined;
+    if (layout) view.floatingLayout = layout.value;
+    restored.memory.desk = { view };
+  }
   const stack = [...restored.panes, ...restored.panels, ...(restored.split?.overlays.values() ?? [])];
   stack.sort((a, b) => a.order - b.order);
   const base = Date.now() - stack.length;

@@ -233,7 +233,7 @@ export function MarkdownImage({ src, alt, node }: ComponentProps<'img'> & ExtraP
   return (
     <Clip
       inline
-      kind="image"
+      kind="image" media={item}
       source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
       offset={node?.position?.start.offset}
       title={item.alt}
@@ -259,7 +259,7 @@ export function MarkdownFigure({ node, children }: ComponentProps<'figure'> & Ex
       {items.map((item, index) => (
         <Clip
           inline
-          kind="image"
+          kind="image" media={item}
           source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
           key={`${item.offset}:${item.src}`}
           offset={item.offset}
@@ -285,7 +285,7 @@ export function Gallery({ items, uploads = false }: { items: WebImage[]; uploads
       {items.map((item, index) => (
         <Clip
           inline
-          kind="image"
+          kind="image" media={item}
           source={`![${item.alt.replace(/[\[\]]/g, '')}](${item.src})`}
           offset={index + 1}
           key={`${index}:${item.src}`}

@@ -52,7 +52,7 @@ const View = memo(function View({
 });
 
 function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
-  const { identity, live, raw: markdown } = useContext(AnswerContext);
+  const { identity, snapshotId, live, raw: markdown } = useContext(AnswerContext);
   const code = node?.children[0];
   if (code?.type !== 'element') return <pre>{children}</pre>;
   const raw = code.children[0]?.type === 'text' ? code.children[0].value : '';
@@ -79,7 +79,7 @@ function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
     }
     const source = markdown?.slice(offset, node?.position?.end.offset);
     if (!source || scanMarkdown(source)[0]?.kind !== 'fence') return <pre>{children}</pre>;
-    return <View raw={raw} source={source} storageKey={`talk:check:${identity}:${offset}`} offset={offset} />;
+    return <View raw={raw} source={source} storageKey={`talk:check:${snapshotId ?? `${identity}:${offset}`}`} offset={offset} />;
   }
   if (!live && (language === 'mermaid' || (!language && isDiagram(raw)))) {
     return (
@@ -102,7 +102,7 @@ function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
 }
 
 function List({ node, children, ...props }: ComponentProps<'ul'> & ExtraProps) {
-  const { identity, live } = useContext(AnswerContext);
+  const { identity, snapshotId, live } = useContext(AnswerContext);
   const list = <ul {...props}>{children}</ul>;
   if (!props.className?.includes('contains-task-list')) {
     const chart = node && !live ? listView(node) : undefined;
@@ -130,7 +130,7 @@ function List({ node, children, ...props }: ComponentProps<'ul'> & ExtraProps) {
     items.push(content);
   }
   const offset = node?.position?.start.offset;
-  const key = `talk:tasks:${identity}:${offset}`;
+  const key = `talk:tasks:${snapshotId ?? `${identity}:${offset}`}`;
   return (
     <Clip kind="checklist" end={node?.position?.end.offset} offset={offset}>
       <Checklist key={key} storageKey={key} title="待办事项" items={items} initial={initial} />
@@ -218,6 +218,24 @@ class AnswerBoundary extends Component<{ text: string; children: ReactNode }, { 
   }
 }
 
+export function AnswerMarkdown({ text }: { text: string }) {
+  const { identity, live } = useContext(AnswerContext);
+  const prefix = 'moji-' + useId().replace(/[^\w-]/g, '') + '-';
+  return (
+    <AnswerBoundary key={live ? 'live' : identity} text={text}>
+      <Markdown
+        skipHtml
+        remarkPlugins={[gfm, mathSyntax]}
+        remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: '注释', footnoteBackLabel: '返回正文' }}
+        rehypePlugins={[chineseStrong, [alignNumbers, { prefix, live }], [pictureLayout, { live }]]}
+        components={markdownComponents}
+      >
+        {text}
+      </Markdown>
+    </AnswerBoundary>
+  );
+}
+
 export const Answer = memo(
   function Answer({
     part,
@@ -230,30 +248,19 @@ export const Answer = memo(
     identity: string;
     preference?: string;
   }) {
-    const prefix = 'moji-' + useId().replace(/[^\w-]/g, '') + '-';
     if (part.type === 'error') return <p role="alert">{part.text}</p>;
     if (part.type === 'export') return null;
     return (
       <AnswerContext.Provider value={{ identity, live, raw: part.type === 'assistant' ? part.text : undefined, materialView: preference }}>
         {part.type === 'image' ? (
-          <Clip kind="image" title={part.alt} source={`![${part.alt}](${part.src})`}>
+          <Clip kind="image" media={part} title={part.alt} source={`![${part.alt}](${part.src})`}>
             <Photo key={part.src} item={part} caption />
           </Clip>
         ) : part.type === 'sources' ? (
           <Sources group={part} />
         ) : (
           <article className="answer" data-message={part.messageId} data-committed={!live}>
-            <AnswerBoundary key={live ? 'live' : identity} text={part.text}>
-              <Markdown
-                skipHtml
-                remarkPlugins={[gfm, mathSyntax]}
-                remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: '注释', footnoteBackLabel: '返回正文' }}
-                rehypePlugins={[chineseStrong, [alignNumbers, { prefix, live }], [pictureLayout, { live }]]}
-                components={markdownComponents}
-              >
-                {part.text}
-              </Markdown>
-            </AnswerBoundary>
+            <AnswerMarkdown text={part.text} />
             {!live && <CopyButton className="copy-answer" text={part.text} label="复制原文" />}
           </article>
         )}

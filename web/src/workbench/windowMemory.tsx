@@ -9,27 +9,27 @@ export type WindowData = {
 };
 export type Memory = {
   windows: Map<string, WindowData>;
+  desk?: WindowData;
   focused?: string;
   typing?: boolean;
   scroll?: [number, number];
 };
 const Context = createContext<{ data: WindowData; changed: () => void } | null>(null);
-export function WindowScope({
-  id,
-  memory,
-  changed,
-  children,
-}: {
-  id: string;
-  memory: Memory;
-  changed: () => void;
-  children: ReactNode;
-}) {
-  const [data] = useState<WindowData>(() => memory.windows.get(id) ?? { view: {} });
+type ScopeProps = { memory: Memory; changed: () => void; children: ReactNode };
+
+export function DeskScope({ memory, changed, children }: ScopeProps) {
+  const [scope] = useState(() => ({ data: memory.desk ?? { view: {} }, changed }));
   useLayoutEffect(() => {
-    memory.windows.set(id, data);
-  }, [memory, id, data]);
-  const [scope] = useState(() => ({ data, changed }));
+    memory.desk = scope.data;
+  }, [memory, scope]);
+  return <Context.Provider value={scope}>{children}</Context.Provider>;
+}
+
+export function WindowScope({ id, memory, changed, children }: ScopeProps & { id: string }) {
+  const [scope] = useState(() => ({ data: memory.windows.get(id) ?? { view: {} }, changed }));
+  useLayoutEffect(() => {
+    memory.windows.set(id, scope.data);
+  }, [memory, id, scope]);
   return <Context.Provider value={scope}>{children}</Context.Provider>;
 }
 export function useWindowMemory() {

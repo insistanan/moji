@@ -13,7 +13,8 @@ import { LibraryButtons, useLibrary } from './workbench/Library.tsx';
 import { SceneButtons, SceneSwitcher } from './workbench/SceneSwitcher.tsx';
 import { useScenes } from './workbench/useScenes.ts';
 import { field, reveal, seenIn, windowCount, type Scene } from './workbench/scenes.ts';
-import { WindowScope } from './workbench/windowMemory.tsx';
+import { DeskScope, WindowScope } from './workbench/windowMemory.tsx';
+import { ContentDesk } from './reading/ContentDesk.tsx';
 import { useSplit } from './workbench/useSplit.ts';
 
 import { ChatWindow, type Seed } from './ChatWindow.tsx';
@@ -141,19 +142,30 @@ export function App() {
         settings={() => setMenu('menu')}
         disabled={!settings || !ready}
       />
-      {manager.hot.map((scene) => (
-        <SceneCanvas
-          key={scene.key}
-          scene={scene}
-          active={active === scene}
-          tree={tree}
-          change={change}
-          changed={() => manager.changed(scene.key)}
-          setIndex={setIndex}
-          settings={settings}
-          setSettings={setSettings}
-        />
-      ))}
+      {manager.hot.map((scene) => {
+        const changed = () => manager.changed(scene.key);
+        return (
+          <DeskScope key={scene.key} memory={scene.memory} changed={changed}>
+            <ContentDesk
+              active={active === scene}
+              primary={scene.panes.find((p) => p.place === 'center')?.id}
+              items={items}
+              reveal={(id) => change(scene.key, (current) => reveal(current, id))}
+            >
+              <SceneCanvas
+                scene={scene}
+                active={active === scene}
+                tree={tree}
+                change={change}
+                changed={changed}
+                setIndex={setIndex}
+                settings={settings}
+                setSettings={setSettings}
+              />
+            </ContentDesk>
+          </DeskScope>
+        );
+      })}
       {error && (
         <div className="scene-alert" role="alert">
           {error}

@@ -48,11 +48,13 @@ function readViewPreference(id: string, initial?: string) {
 // 只在内存中关联已提交的块，不把 Markdown 写入 DOM 或原文导出的 HTML。
 export const clipSources = new WeakMap<HTMLElement, string>();
 
+type Media = import('@shared/media/images.ts').WebImage | import('./searchGroups.ts').SearchGroup;
 interface ClipProps {
   kind: Kind;
   offset?: number;
   end?: number;
   source?: string;
+  media?: Media;
   title?: string;
   keywords?: string;
   children: ReactNode;
@@ -62,14 +64,23 @@ export interface Entry extends ClipProps {
   id: string;
   node: HTMLElement;
 }
-export interface Card extends Entry {
+export interface SavedCard {
+  id: string;
+  session: string;
+  origin: string;
   name: string;
+  kind: Kind;
   turn: number;
+  content: string | Media;
+}
+export interface Card extends SavedCard {
   search: string;
+  children?: ReactNode;
 }
 export type Register = (entry: Entry) => () => void;
 export const AnswerContext = createContext<{
   identity: string;
+  snapshotId?: string;
   live: boolean;
   raw?: string;
   materialView?: string;
@@ -157,6 +168,7 @@ export function Clip({
   kind,
   offset = 0,
   source: original,
+  media,
   end,
   title,
   keywords,
@@ -186,12 +198,12 @@ export function Clip({
     if (!register || live || !ref.current) return;
     const node = ref.current;
     if (source && !inline && !['image', 'sources', 'formula'].includes(kind)) clipSources.set(node, source);
-    const unregister = register({ id, node, kind, title, source, keywords, children, inline });
+    const unregister = register({ id, node, kind, title, source, media, keywords, children, inline });
     return () => {
       clipSources.delete(node);
       unregister();
     };
-  }, [register, live, id, kind, title, source, keywords, children, inline]);
+  }, [register, live, id, kind, title, source, media, keywords, children, inline]);
   const Tag = inline ? 'span' : 'div';
   return (
     <ViewContext.Provider value={{ view, save: rememberView }}>

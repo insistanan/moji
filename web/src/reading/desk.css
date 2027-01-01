@@ -395,14 +395,11 @@
   }
 }
 
-.workspace {
-  --shelf: clamp(380px, 30vw, 510px);
-}
 .desk {
   grid-area: 2 / 2;
   z-index: 3;
   justify-self: end;
-  width: var(--shelf);
+  width: min(100%, clamp(380px, 30vw, 510px));
   min-height: 0;
   min-width: 0;
   display: flex;
@@ -410,18 +407,15 @@
   background: #f3f4ee;
   border: 1px solid #dfe4da;
   border-radius: 23px 0 0 0;
+  box-shadow: -12px 0 36px -16px #23352538;
   overflow: hidden;
-  transition: width 0.28s var(--ease);
+  overscroll-behavior: contain;
   container-type: inline-size;
 }
 .desk.wide {
   width: 100%;
   border-radius: 22px 22px 0 0;
-}
-@media (min-width: 1220px) {
-  .workspace[data-shelf] .studio {
-    margin-right: var(--shelf);
-  }
+  box-shadow: none;
 }
 .desk-top {
   gap: 6px;
@@ -473,6 +467,39 @@
   padding: 4px 18px 14px;
   font-size: 13px;
   flex: none;
+}
+.desk-export {
+  display: contents;
+}
+.float-title {
+  display: grid;
+  min-width: 0;
+  line-height: 1.35;
+}
+.float-title small {
+  font-size: 11px;
+  color: #647562;
+}
+.float-title small,
+.card-caption small span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.desk-filter {
+  flex-wrap: wrap;
+}
+.desk-filter .desk-origin {
+  flex: 0 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+@container (min-width: 600px) {
+  .desk-filter .desk-origin {
+    order: -1;
+    flex-basis: 28%;
+  }
 }
 .desk-filter label,
 .desk-filter select {
@@ -886,15 +913,6 @@ dialog.card-preview {
 .card-preview .card-caption strong {
   font-size: 15px;
 }
-@media (max-width: 1219px) {
-  .desk {
-    width: 100%;
-    border-radius: 20px 20px 0 0;
-  }
-  .desk-sizing {
-    display: none;
-  }
-}
 @media (max-width: 900px) {
   .desk-tools button span {
     display: none;
@@ -913,7 +931,12 @@ dialog.card-preview {
 }
 @media (max-width: 680px) {
   .desk {
+    width: 100%;
     border-radius: 16px 16px 0 0;
+    box-shadow: none;
+  }
+  .desk-sizing {
+    display: none;
   }
   .desk-filter {
     padding-inline: 11px;

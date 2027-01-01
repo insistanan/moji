@@ -19,7 +19,7 @@ import { useDialog } from '../ui/useDialog.ts';
 import { pageKey, type SearchGroup } from './searchGroups.ts';
 
 type Selection = { first: number; url?: string };
-const Reader = createContext<{
+export const Reader = createContext<{
   links: Map<string, number>;
   open: (target: Selection) => void;
 } | null>(null);
@@ -203,7 +203,7 @@ export function Sources({ group }: { group: SearchGroup }) {
   ].join(' ');
   return (
     <>
-      <Clip kind="sources" title={queries[0] || group.items[0]?.title || '搜索记录'} keywords={keywords}>
+      <Clip kind="sources" media={group} title={queries[0] || group.items[0]?.title || '搜索记录'} keywords={keywords}>
         <SourceSummary group={group} />
       </Clip>
       {!!group.images.length && <Gallery items={group.images} />}

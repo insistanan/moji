@@ -74,9 +74,6 @@
     height: 42px;
   }
 }
-.workspace[data-shelf] .canvas {
-  margin-right: var(--shelf);
-}
 .workspace > header {
   z-index: 5;
 }
@@ -500,11 +497,6 @@ dialog:has(.window-choice)::backdrop {
   }
   .canvas main .answer {
     font-size: 15px;
-  }
-}
-@media (max-width: 1219px) {
-  .workspace[data-shelf] .canvas {
-    margin-right: 0;
   }
 }
 @media (max-width: 900px) {

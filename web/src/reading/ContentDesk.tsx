@@ -1,6 +1,6 @@
-import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,28 +18,17 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import type { Conversation } from '@shared/chat/messages.ts';
 import { useDialog } from '../ui/useDialog.ts';
-import { Action, Controls, PinButton, RegisterContext, kinds, type Card, type Kind } from './Clip.tsx';
+import { Action, Controls, PinButton, kinds, type Card, type Kind } from './Clip.tsx';
+import { CardBody, ExportSlot } from './CardSource.tsx';
 import { FloatingBoard } from './FloatingBoard.tsx';
-import { useCards } from './useCards.ts';
+import { CardRegistry, useCards } from './useCards.ts';
+import { useDeskMode, type Mode } from './useDeskMode.ts';
 import { useRemembered, useRememberedScroll } from '../workbench/windowMemory.tsx';
 
-const narrow = matchMedia('(max-width: 1219px)');
-type Mode = 'library' | 'board' | 'overview';
-
-function focusCard(node: HTMLElement, reduced: boolean) {
-  node.focus({ preventScroll: true });
-  node.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
-  if (reduced) return;
-  node.animate(
-    [
-      { boxShadow: '0 0 0 3px #54816da6, 0 0 0 9px #54816d14', offset: 0 },
-      { boxShadow: '0 0 0 3px #54816da6, 0 0 0 9px #54816d14', offset: 0.55 },
-      { boxShadow: '0 0 0 3px transparent, 0 0 0 9px transparent' },
-    ],
-    { duration: 1450 }
-  );
-}
+type DeskState = ReturnType<typeof useCards>;
+type Locate = (card: Card) => void;
 
 function Caption({ card }: { card: Card }) {
   const [label, Icon] = kinds[card.kind];
@@ -49,15 +38,15 @@ function Caption({ card }: { card: Card }) {
         <Icon />
         {label}
         <i />第 {card.turn} 轮
+        <i />
+        <span title={card.origin}>{card.origin}</span>
       </small>
       <strong title={card.name}>{card.name}</strong>
     </div>
   );
 }
-const CardBody = memo(function CardBody({ card }: { card: Card }) {
-  return <div className={`answer card-body body-${card.kind}`}>{card.children}</div>;
-});
-function Thumbnail({ card, locate }: { card: Card; locate: () => void }) {
+
+function Thumbnail({ card, locate }: { card: Card; locate: Locate }) {
   const { preview } = useContext(Controls)!;
   return (
     <motion.div
@@ -78,14 +67,14 @@ function Thumbnail({ card, locate }: { card: Card; locate: () => void }) {
         onClick={() => preview(card.id)}
       />
       <div className="entry-actions">
-        <Action icon={Crosshair} label="定位原文" onClick={locate} />
+        <Action icon={Crosshair} label="定位原文" onClick={() => locate(card)} />
         <PinButton id={card.id} />
       </div>
     </motion.div>
   );
 }
 
-function Preview({ card, close, locate }: { card: Card; close: () => void; locate: () => void }) {
+function Preview({ card, close, locate }: { card: Card; close: () => void; locate: Locate }) {
   const ref = useDialog();
   const present = useIsPresent();
   return (
@@ -109,7 +98,7 @@ function Preview({ card, close, locate }: { card: Card; close: () => void; locat
       <section className="desk-card" inert={!present}>
         <div className="card-top">
           <Caption card={card} />
-          <Action icon={Crosshair} label="定位原文" onClick={locate} />
+          <Action icon={Crosshair} label="定位原文" onClick={() => locate(card)} />
           <PinButton id={card.id} />
           <Action icon={X} label="关闭预览" onClick={close} />
         </div>
@@ -119,7 +108,14 @@ function Preview({ card, close, locate }: { card: Card; close: () => void; locat
   );
 }
 
-type DeskState = ReturnType<typeof useCards>;
+type Navigation = {
+  cardCount: number;
+  pinCount: number;
+  close: () => void;
+  showLibrary: () => void;
+  showBoard: () => void;
+};
+
 function DeskTools({
   mode,
   cardCount,
@@ -127,15 +123,10 @@ function DeskTools({
   close,
   showLibrary,
   showBoard,
-  exportTool,
-}: {
+  exportSlot,
+}: Navigation & {
   mode: Mode | null;
-  cardCount: number;
-  pinCount: number;
-  close: () => void;
-  showLibrary: () => void;
-  showBoard: () => void;
-  exportTool: ReactNode;
+  exportSlot: (node: HTMLSpanElement | null) => void;
 }) {
   const boardOpen = mode === 'board' || mode === 'overview';
   return (
@@ -145,7 +136,7 @@ function DeskTools({
         title="内容库"
         aria-label={`内容库，${cardCount} 项`}
         aria-expanded={mode === 'library'}
-        onClick={() => (mode === 'library' ? close() : showLibrary())}
+        onClick={mode === 'library' ? close : showLibrary}
       >
         <LayoutGrid />
         <span>内容库</span>
@@ -157,7 +148,7 @@ function DeskTools({
         title={`${boardOpen ? '收起对照板' : '打开对照板'} · 已固定 ${pinCount} 项`}
         aria-label={`对照板，已固定 ${pinCount} 项`}
         aria-expanded={boardOpen}
-        onClick={() => (boardOpen ? close() : showBoard())}
+        onClick={boardOpen ? close : showBoard}
       >
         <Layers aria-hidden="true" />
         <span>对照板</span>
@@ -167,35 +158,39 @@ function DeskTools({
           </motion.b>
         )}
       </button>
-      {exportTool}
+      <span className="desk-export" ref={exportSlot} />
     </div>
   );
 }
 
-function useCardFilter(cards: DeskState['cards']) {
-  const [grid, setGrid] = useRemembered('grid', true);
-  const [query, setQuery] = useRemembered('query', '');
-  const [kind, setKind] = useRemembered<Kind | ''>('kind', '');
-  const term = query.trim().toLowerCase();
-  const filtered = cards.filter((card) => (!kind || card.kind === kind) && card.search.includes(term));
-  const types = [...new Set(cards.map((card) => card.kind))];
-  return { query, setQuery, kind, setKind, grid, setGrid, types, filtered, term };
-}
 function LibraryCards({
-  filter,
-  cardCount,
+  cards,
+  primary,
   pinCount,
   locate,
   showBoard,
 }: {
-  filter: ReturnType<typeof useCardFilter>;
-  cardCount: number;
+  cards: Card[];
+  primary?: string;
   pinCount: number;
-  locate: (card: Card) => void;
+  locate: Locate;
   showBoard: () => void;
 }) {
-  const { query, setQuery, kind, setKind, grid, setGrid, types, filtered, term } = filter;
+  const [grid, setGrid] = useRemembered('grid', true);
+  const [query, setQuery] = useRemembered('query', '');
+  const [kind, setKind] = useRemembered<Kind | ''>('kind', '');
+  const [scope, setScope] = useRemembered('source', '');
   const scroll = useRememberedScroll('libraryTop');
+  const origins = new Map(cards.map((card) => [card.session, card.origin]));
+  const types = new Set(cards.map((card) => card.kind));
+  const term = query.trim().toLowerCase();
+  const session = scope === 'primary' ? primary : scope;
+  const filtered = cards.filter(
+    (card) =>
+      (!scope || card.session === session) &&
+      (!kind || card.kind === kind) &&
+      (card.search.includes(term) || card.origin.toLowerCase().includes(term))
+  );
   return (
     <>
       <div className="desk-filter">
@@ -211,7 +206,8 @@ function LibraryCards({
         </label>
         <select aria-label="筛选类型" value={kind} onChange={(e) => setKind(e.target.value as Kind | '')}>
           <option value="">全部类型</option>
-          {types.map((k) => (
+          {kind && !types.has(kind) && <option value={kind}>{kinds[kind][0]}</option>}
+          {[...types].map((k) => (
             <option key={k} value={k}>
               {kinds[k][0]}
             </option>
@@ -222,22 +218,40 @@ function LibraryCards({
           icon={grid ? List : LayoutGrid}
           onClick={() => setGrid(!grid)}
         />
+        {(origins.size > 1 || scope || (origins.size === 1 && !origins.has(primary ?? ''))) && (
+          <select
+            className="desk-origin"
+            aria-label="筛选来源对话"
+            value={scope}
+            onChange={(e) => setScope(e.target.value)}
+          >
+            <option value="">全部对话</option>
+            <option value="primary">当前主对话</option>
+            {scope && scope !== 'primary' && !origins.has(scope) && <option value={scope}>来源对话暂无内容</option>}
+            {[...origins].map(([id, title]) => (
+              <option key={id} value={id}>
+                {title}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       {filtered.length ? (
-        <div {...scroll} className={`library-entries ${grid ? 'tiles' : 'rows'}`} key={`${kind}:${term}`}>
+        <div {...scroll} className={`library-entries ${grid ? 'tiles' : 'rows'}`} key={`${session}:${kind}:${term}`}>
           {filtered.map((card) => (
-            <Thumbnail key={card.id} card={card} locate={() => locate(card)} />
+            <Thumbnail key={card.id} card={card} locate={locate} />
           ))}
         </div>
       ) : (
         <div className="desk-empty">
           <LayoutGrid />
-          {cardCount ? '没有匹配的内容' : '此对话暂无可查看的内容'}
-          {!!cardCount && (
+          {cards.length ? '没有匹配的内容' : '当前现场暂无可查看的内容'}
+          {!!(scope || kind || term) && (
             <button
               onClick={() => {
                 setQuery('');
                 setKind('');
+                setScope('');
               }}
             >
               清除筛选
@@ -246,7 +260,7 @@ function LibraryCards({
         </div>
       )}
       {!!pinCount && (
-        <button className="open-floats" onClick={() => showBoard()}>
+        <button className="open-floats" onClick={showBoard}>
           <Layers />
           查看对照 · {pinCount}
         </button>
@@ -254,21 +268,18 @@ function LibraryCards({
     </>
   );
 }
+
 function BoardOverview({
   pinned,
   move,
   showLibrary,
-  columns,
-  setColumns,
   locate,
-  setPreview,
 }: Pick<DeskState, 'pinned' | 'move'> & {
   showLibrary: () => void;
-  columns: number;
-  setColumns: (n: number) => void;
-  locate: (card: Card) => void;
-  setPreview: (id: string) => void;
+  locate: Locate;
 }) {
+  const [columns, setColumns] = useRemembered('columns', 2);
+  const { preview } = useContext(Controls)!;
   return (
     <>
       <div className="board-options">
@@ -311,7 +322,7 @@ function BoardOverview({
                   </>
                 )}
                 <Action icon={Crosshair} label="定位原文" onClick={() => locate(card)} />
-                <Action icon={Expand} label="放大查看" onClick={() => setPreview(card.id)} />
+                <Action icon={Expand} label="放大查看" onClick={() => preview(card.id)} />
                 <PinButton id={card.id} />
               </div>
               <CardBody card={card} />
@@ -323,144 +334,6 @@ function BoardOverview({
   );
 }
 
-function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: DeskState) {
-  const [mode, setMode] = useRemembered<Mode | null>('mode', null);
-  const [wide, setWide] = useRemembered('wide', false);
-  const [preview, setPreview] = useState<string>();
-  const [hosts, setHosts] = useState<{ tools: HTMLElement; panel: HTMLElement }>();
-  const reduced = useReducedMotion();
-  const panel = useRef<HTMLElement>(null);
-  const pendingJump = useRef<HTMLElement | null>(null);
-  const [returnToBoard, resumeBoard] = useRemembered('returnToBoard', false);
-  const board = mode === 'board';
-  const overview = mode === 'overview';
-  const shelf = mode === 'library' || overview;
-  const full = wide || overview;
-  useLayoutEffect(() => {
-    if (!central) {
-      setHosts(undefined);
-      setMode(null);
-      setPreview(undefined);
-      return;
-    }
-    setHosts({ tools: document.getElementById('desk-tools')!, panel: document.getElementById('desk-slot')! });
-  }, [central]);
-  const hadPins = useRef(false);
-  useLayoutEffect(() => {
-    if (hadPins.current && !pins.length) {
-      resumeBoard(false);
-      if (board || overview) {
-        setMode(null);
-        if (!document.querySelector('dialog[open]')) {
-          hosts?.tools.querySelector<HTMLElement>('.board-trigger')?.focus({ preventScroll: true });
-        }
-      }
-    }
-    hadPins.current = pins.length > 0;
-  }, [pins.length, board, overview, hosts]);
-
-  function toggle(id: string) {
-    const added = togglePin(id);
-    if (!added || !central) return;
-    setPreview(undefined);
-    if (mode === 'library') resumeBoard(true);
-    else if (!overview) setMode('board');
-  }
-  function showLibrary() {
-    resumeBoard(board || overview);
-    setWide(false);
-    setMode('library');
-  }
-  function close() {
-    const resume = mode === 'library' && returnToBoard && pinned.length > 0;
-    if (!pendingJump.current && !document.querySelector('dialog[open]')) {
-      hosts?.tools
-        .querySelector<HTMLElement>(resume ? '.board-trigger' : '[aria-expanded=true]')
-        ?.focus({ preventScroll: true });
-    }
-    setMode(resume ? 'board' : null);
-    setWide(false);
-  }
-  function locate(card: Card) {
-    pendingJump.current = card.node;
-    setPreview(undefined);
-    setMode(null);
-    setWide(false);
-    requestAnimationFrame(finishJump);
-  }
-  function finishJump() {
-    const node = pendingJump.current;
-    if (!node?.isConnected || panel.current || document.querySelector('dialog.card-preview[open]')) return;
-    pendingJump.current = null;
-    if (!node.getClientRects().length)
-      node.closest('.photo-grid')?.querySelector<HTMLButtonElement>('.more-photos')?.click();
-    requestAnimationFrame(() => {
-      if (node.isConnected) focusCard(node, !!reduced);
-    });
-  }
-  useLayoutEffect(() => {
-    if (!shelf || !hosts) return;
-    const workspace = hosts.panel.closest<HTMLElement>('.workspace')!;
-    workspace.toggleAttribute('data-shelf', !full);
-    const covered = document.querySelectorAll<HTMLElement>(
-      '.workspace > .canvas[data-active], .workspace > .message-index'
-    );
-    function syncFocus() {
-      const overlay = full || narrow.matches;
-      covered.forEach((node) => {
-        node.inert = overlay;
-      });
-      if (overlay && !document.querySelector('dialog[open]') && !panel.current?.contains(document.activeElement)) {
-        panel.current?.querySelector<HTMLElement>('.desk-tabs [aria-pressed=true]')?.focus({ preventScroll: true });
-      }
-    }
-    syncFocus();
-    narrow.addEventListener('change', syncFocus);
-    return () => {
-      workspace.removeAttribute('data-shelf');
-      narrow.removeEventListener('change', syncFocus);
-      covered.forEach((node) => {
-        node.inert = false;
-      });
-    };
-  }, [shelf, full, hosts]);
-  useEffect(() => {
-    if (!mode) return;
-    function escape(e: KeyboardEvent) {
-      if (
-        e.key !== 'Escape' ||
-        e.defaultPrevented ||
-        document.querySelector('dialog[open], .model-picker, .export-bar')
-      )
-        return;
-      if (overview) setMode('board');
-      else close();
-    }
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [mode, hosts, pinned.length, returnToBoard]);
-  return {
-    mode,
-    setMode,
-    wide,
-    setWide,
-    preview,
-    setPreview,
-    hosts,
-    panel,
-    reduced,
-    board,
-    shelf,
-    overview,
-    full,
-    toggle,
-    showLibrary,
-    close,
-    locate,
-    finishJump,
-  };
-}
-
 function DeskHeader({
   overview,
   wide,
@@ -470,15 +343,10 @@ function DeskHeader({
   showBoard,
   setWide,
   close,
-}: {
+}: Navigation & {
   overview: boolean;
   wide: boolean;
-  cardCount: number;
-  pinCount: number;
-  showLibrary: () => void;
-  showBoard: () => void;
   setWide: (value: boolean) => void;
-  close: () => void;
 }) {
   return (
     <div className="desk-top">
@@ -486,16 +354,16 @@ function DeskHeader({
         <button aria-pressed={!overview} onClick={() => overview && showLibrary()}>
           {!overview && <i />}内容库 <b>{cardCount}</b>
         </button>
-        <button aria-pressed={overview} onClick={() => showBoard()}>
+        <button aria-pressed={overview} onClick={showBoard}>
           {overview && <i />}对照板 <b>{pinCount}</b>
         </button>
       </div>
       {overview ? (
-        <Action label="返回浮窗" icon={PanelsTopLeft} onClick={() => showBoard()} />
+        <Action label="返回浮窗" icon={PanelsTopLeft} onClick={showBoard} />
       ) : (
         <div className="desk-sizing">
           <Action
-            label={wide ? '返回分栏' : '展开工作区'}
+            label={wide ? '返回侧边抽屉' : '展开工作区'}
             icon={wide ? Minimize2 : Maximize2}
             onClick={() => setWide(!wide)}
           />
@@ -507,22 +375,21 @@ function DeskHeader({
 }
 
 export function ContentDesk({
-  session,
-  central,
-  main,
-  aliases,
+  active,
+  primary,
+  items,
+  reveal,
   children,
-  exportTool,
 }: {
-  central: boolean;
-  main: HTMLElement | null;
-  session: string;
-  aliases: Map<string, string>;
+  active: boolean;
+  primary?: string;
+  items: Conversation[];
+  reveal: (session: string) => void;
   children: ReactNode;
-  exportTool: ReactNode;
 }) {
-  const desk = useCards(session, aliases, main);
-  const { cards, byId, pins, pinned, notice, register, move } = desk;
+  const titles = useMemo(() => new Map(items.map((item) => [item.id, item.title])), [items]);
+  const desk = useCards(titles);
+  const { cards, byId, pins, pinned, notice, publish, move } = desk;
   const {
     mode,
     setMode,
@@ -542,48 +409,33 @@ export function ContentDesk({
     close,
     locate,
     finishJump,
-  } = useDeskMode(central, desk);
-  const [columns, setColumns] = useRemembered('columns', 2);
-  const filter = useCardFilter(cards);
+  } = useDeskMode(active, desk, reveal);
+  const [exportSlot, setExportSlot] = useState<HTMLSpanElement | null>(null);
   const selected = preview && byId.get(preview);
+  const showBoard = () => setMode('board');
+  const navigation = { cardCount: cards.length, pinCount: pins.length, close, showLibrary, showBoard };
+  const visible = primary || desk.sources.size || pins.length;
   return (
     <Controls.Provider value={{ pins, toggle, preview: setPreview }}>
-      <RegisterContext.Provider value={register}>{children}</RegisterContext.Provider>
-      {!central &&
-        selected &&
-        createPortal(
-          <Preview card={selected} close={() => setPreview(undefined)} locate={() => locate(selected)} />,
-          document.body
-        )}
-      {central &&
-        hosts &&
-        createPortal(
-          <DeskTools
-            mode={mode}
-            cardCount={cards.length}
-            pinCount={pinned.length}
-            close={close}
-            showLibrary={showLibrary}
-            showBoard={() => setMode('board')}
-            exportTool={exportTool}
-          />,
-          hosts.tools
-        )}
-      {central &&
-        hosts &&
+      <CardRegistry.Provider value={publish}>
+        <ExportSlot.Provider value={exportSlot}>{children}</ExportSlot.Provider>
+      </CardRegistry.Provider>
+      {hosts &&
+        !!visible &&
+        createPortal(<DeskTools {...navigation} mode={mode} exportSlot={setExportSlot} />, hosts.tools)}
+      {hosts &&
         createPortal(
           <>
             <AnimatePresence onExitComplete={() => requestAnimationFrame(finishJump)}>
               {board && (
                 <FloatingBoard
                   key="board"
-                  session={session}
                   pinned={pinned}
                   locate={locate}
                   library={showLibrary}
                   overview={() => setMode('overview')}
                   close={close}
-                  body={(card) => <CardBody card={card} />}
+                  primary={primary}
                 />
               )}
               {shelf && (
@@ -592,21 +444,12 @@ export function ContentDesk({
                   ref={panel}
                   className={`desk${full ? ' wide' : ''}`}
                   aria-label={overview ? '对照总览' : '内容库'}
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 16 }}
-                  transition={{ duration: reduced ? 0 : 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+                  initial={{ x: reduced || full ? '0%' : '100%', opacity: 0 }}
+                  animate={{ x: '0%', opacity: 1 }}
+                  exit={{ x: reduced || full ? '0%' : '100%', opacity: 0, transition: { duration: reduced ? 0 : 0.17 } }}
+                  transition={{ duration: reduced ? 0 : 0.24, ease: [0.32, 0.72, 0, 1] }}
                 >
-                  <DeskHeader
-                    overview={overview}
-                    wide={wide}
-                    cardCount={cards.length}
-                    pinCount={pinned.length}
-                    showLibrary={showLibrary}
-                    showBoard={() => setMode('board')}
-                    setWide={setWide}
-                    close={close}
-                  />
+                  <DeskHeader {...navigation} overview={overview} wide={wide} setWide={setWide} />
                   {notice && (
                     <p className="desk-notice" role="alert">
                       {notice}
@@ -614,22 +457,14 @@ export function ContentDesk({
                   )}
                   <div className="desk-page">
                     {overview ? (
-                      <BoardOverview
-                        pinned={pinned}
-                        move={move}
-                        showLibrary={showLibrary}
-                        columns={columns}
-                        setColumns={setColumns}
-                        locate={locate}
-                        setPreview={setPreview}
-                      />
+                      <BoardOverview pinned={pinned} move={move} showLibrary={showLibrary} locate={locate} />
                     ) : (
                       <LibraryCards
-                        filter={filter}
-                        cardCount={cards.length}
-                        pinCount={pinned.length}
+                        cards={cards}
+                        primary={primary}
+                        pinCount={pins.length}
                         locate={locate}
-                        showBoard={() => setMode('board')}
+                        showBoard={showBoard}
                       />
                     )}
                   </div>
@@ -643,7 +478,7 @@ export function ContentDesk({
             )}
             <AnimatePresence onExitComplete={() => requestAnimationFrame(finishJump)}>
               {selected && (
-                <Preview card={selected} close={() => setPreview(undefined)} locate={() => locate(selected)} />
+                <Preview key={selected.id} card={selected} close={() => setPreview(undefined)} locate={locate} />
               )}
             </AnimatePresence>
           </>,
