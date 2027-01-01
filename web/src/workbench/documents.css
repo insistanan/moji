@@ -57,6 +57,19 @@ dialog:has(.document-reader) { width: min(940px, 100%); max-width: 100% }
 .document-body pre { font: 15px/1.85 ui-monospace, monospace; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4 }
 .document-body img { display: block; max-width: 100%; margin: 12px auto }
 .document-hit { display: grid; gap: 5px; padding: 10px; width: 100%; justify-content: start; text-align: left; font-size: 14px }
+.sheet label.document-hit { cursor: pointer; border-radius: 10px; margin-block: 6px; line-height: 1.6 }
+.sheet label.document-hit:has(:checked) { background: var(--wash); color: var(--green) }
+.sheet label.document-hit input[type='radio'] { appearance: auto; display: inline-block; width: 16px; height: 16px; margin: 0 6px 0 0; padding: 0; vertical-align: middle; accent-color: var(--green) }
+.sheet label.document-hit small { padding-left: 26px; color: var(--dim) }
+.folder-options { display: grid; gap: 10px; margin-block: 12px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; min-width: 0; grid-template-columns: minmax(0, 1fr) }
+.folder-options p { margin: 0 }
+.folder-options label { cursor: pointer }
+.folder-options input[type='checkbox'] { accent-color: var(--green); vertical-align: middle }
+.folder-options pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--wash); max-height: 32dvh; overflow: auto; white-space: pre-wrap; word-break: break-word; user-select: text }
+.document-body ins { background: #448c5026; color: var(--green); text-decoration: none }
+.document-body del { background: #bc4c3620; color: var(--accent-text) }
+.document-bar button[aria-pressed='true'] { background: var(--wash); border-radius: 8px; font-weight: 600 }
+.sheet:has(.folder-options) > h2 { overflow-wrap: anywhere; margin-right: 32px }
 .writing .composer:has(.document-tray) .document-tray { grid-area: 1 / 1 / 2 / -1 }
 .writing .composer:has(.document-tray) .attachment-tray { grid-area: 1 / 1 / 2 / -1 }
 .writing .composer:has(.document-tray):has(.attachment-tray) .document-tray { grid-row: 1; grid-column: 1 / 5 }

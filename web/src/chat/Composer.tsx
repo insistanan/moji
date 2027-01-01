@@ -28,21 +28,139 @@ interface Props {
   stop: (run: string) => void;
 }
 
-function DraftDocuments({ composer, inputLocked }: Pick<Props, 'composer'> & { inputLocked: boolean }) {
+import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { Dialog } from '../ui/Dialog.tsx';
+import { describe } from '../api/index.ts';
+import { chooseDirectory, connectFolder, disconnect, snapshot, recentFolders, permit, forgetFolder } from '../workbench/workspaces.ts';
+
+type FolderChoice = { root?: FileSystemDirectoryHandle; error?: string };
+function FolderDialog({ choice, close, composer, attach, fallback }: Pick<Props, 'composer' | 'attach'> & {
+  choice: FolderChoice; close: () => void; fallback: () => void;
+}) {
+  const [error, report] = useState(choice.error);
+  const [saving, setSaving] = useState(false);
+  const [git, setGit] = useState(false);
+  const [revision, setRevision] = useState('HEAD');
+  const [remember, setRemember] = useState(false);
+  const [recent, setRecent] = useState<Awaited<ReturnType<typeof recentFolders>>>([]);
+  const [selected, setSelected] = useState('');
+  const saved = recent.find((item) => item.id === selected);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (chooseDirectory && !choice.root) void recentFolders().then(setRecent).catch((e) => report(describe(e)));
+    return () => controller.current?.abort();
+  }, [choice.root]);
+  const [copy, setCopy] = useState(!chooseDirectory && !choice.root);
+  async function add() {
+    report(undefined);
+    if (!choice.root && !chooseDirectory) {
+      fallback();
+      close();
+      return;
+    }
+    const job = new AbortController();
+    controller.current = job;
+    setSaving(true);
+    try {
+      const root = choice.root ?? await (saved ? permit(saved.root) : chooseDirectory!({ mode: 'read' }));
+      job.signal.throwIfAborted();
+      if (copy) {
+        const file = await snapshot(root, job.signal);
+        attach(() => [file]);
+      } else {
+        const doc = await connectFolder(root, job.signal, { remember, revision: git ? revision.trim() || 'HEAD' : undefined });
+        try {
+          await composer.addAttachments([], [doc]);
+        } catch (error) {
+          await disconnect(doc.id);
+          throw error;
+        }
+      }
+      close();
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) report(describe(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Dialog name="添加文件夹" close={close}>
+      <h2>{choice.root?.name ?? '添加文件夹'}</h2>
+      {error && <p role="alert">{error}</p>}
+      {!choice.error && (
+        <>
+          {chooseDirectory || choice.root ? (
+            <>
+              <label className="document-hit">
+                <span><input type="radio" name="folder-mode" checked={!copy} disabled={saving} onChange={() => setCopy(false)} /> 按需读取</span>
+                <small>本地搜索，只读访问。打开的文件会保存到当前服务，目录、匹配片段和读取内容可发送给模型。请保持此页面打开。</small>
+              </label>
+              <label className="document-hit">
+                <span><input type="radio" name="folder-mode" checked={copy} disabled={saving} onChange={() => setCopy(true)} /> 保存快照</span>
+                <small>将筛选后的全部文件作为附件保存，适合离线回看和跨设备阅读。</small>
+              </label>
+              {!!recent.length && <div className="document-bar">
+                <select aria-label="最近使用的文件夹" value={selected} disabled={saving} onChange={(e) => {
+                  const entry = recent.find((r) => r.id === e.target.value);
+                  setSelected(e.target.value);
+                  setGit(!!entry?.commit);
+                  setRevision(entry?.commit ?? 'HEAD');
+                  setRemember(false);
+                  setCopy(false);
+                }}>
+                  <option value="">选择新目录</option>
+                  {recent.map((r) => <option value={r.id} key={r.id}>{r.root.name} · {r.commit?.slice(0, 8) ?? '工作目录'}</option>)}
+                </select>
+                {saved && <button type="button" disabled={saving} onClick={() => void forgetFolder(saved.id).then(() => {
+                  setRecent(recent.filter((r) => r.id !== saved.id));
+                  setSelected('');
+                  setGit(false);
+                }).catch((e) => report(describe(e)))}>移出最近使用</button>}
+              </div>}
+              {!copy && <div className="folder-options">
+                <label><input type="checkbox" checked={git} disabled={saving} onChange={(e) => setGit(e.target.checked)} /> 固定 Git 提交，不含未提交的修改</label>
+                {git && <label>提交编号或 HEAD<input value={revision} disabled={saving} maxLength={40} onChange={(e) => setRevision(e.target.value)} /></label>}
+                {!saved && <label><input type="checkbox" checked={remember} disabled={saving} onChange={(e) => setRemember(e.target.checked)} /> 在此浏览器记住目录，方便下次关联</label>}
+              </div>}
+              <p className="rewind-description">遵循 .gitignore，排除隐藏项、常见依赖、构建产物和密钥文件。请勿选择含私密资料的目录。</p>
+            </>
+          ) : (
+            <p>当前浏览器不支持只读目录授权。可改用支持此功能的浏览器，或选择快照，上传除隐藏项和依赖目录以外的全部文件。</p>
+          )}
+          {saving && <p role="status">{copy ? '正在整理快照…' : '正在连接文件夹…'}</p>}
+        </>
+      )}
+      <div className="rewind-confirm">
+        <button type="button" onClick={close}>取消</button>
+        {!choice.error && <button type="button" className="pill" disabled={saving} onClick={() => void add()}>
+          {choice.root ? '添加文件夹' : copy ? '选择快照目录' : '选择文件夹'}
+        </button>}
+      </div>
+    </Dialog>
+  );
+}
+
+function DraftDocuments({ composer, inputLocked, page }: Pick<Props, 'composer' | 'page'> & { inputLocked: boolean }) {
   if (!composer.documents.length) return null;
   return (
     <div className="document-tray">
       {composer.documents.map((doc, i) => (
         <div className="document-draft" key={i}>
-          <DocumentButton doc={doc} />
+          <DocumentButton doc={doc} session={page?.recovery ? page.id : undefined} />
           {'snapshot' in doc && !doc.saved && <Password doc={doc} />}
-          <button disabled={inputLocked} aria-label="移除附件" onClick={() => composer.removeDocument(i)}>
+          <button disabled={inputLocked} aria-label="移除附件" onClick={() => {
+            if ('count' in doc && doc.count === 0) void disconnect(doc.id).catch(console.error);
+            composer.removeDocument(i);
+          }}>
             <X />
           </button>
           {'snapshot' in doc && !!doc.snapshot.warnings.length && <small>部分内容未读取，点击查看</small>}
         </div>
       ))}
-      <small>发送、预览或备份撤回草稿时，原件会上传到当前服务。发送后模型可按需读取。</small>
+      {composer.documents.some((doc) => 'snapshot' in doc || doc.count > 0) && (
+        <small>发送、预览或备份撤回草稿时，附件原件会上传到当前服务。发送后模型可按需读取。</small>
+      )}
     </div>
   );
 }
@@ -96,6 +214,8 @@ export function Composer({
   const folder = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [choice, selectFolder] = useState<FolderChoice>();
+  useEffect(() => selectFolder(undefined), [id]);
   return (
     <motion.div
       className="composer"
@@ -122,9 +242,25 @@ export function Composer({
         setDragging(false);
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        attach(() => dropped(e.dataTransfer));
+        if (inputLocked) return;
+        const items = Array.from(e.dataTransfer.items).filter((item) => item.kind === 'file');
+        const dir = items.find((item) => item.webkitGetAsEntry?.()?.isDirectory) as
+          (DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemDirectoryHandle | null> }) | undefined;
+        if (!dir) return attach(() => dropped(e.dataTransfer));
+        if (items.length !== 1 || !dir.getAsFileSystemHandle) {
+          selectFolder({ error: '请单独拖入一个文件夹，或使用添加文件夹按钮选择目录。' });
+          return;
+        }
+        void dir.getAsFileSystemHandle().then((root) => {
+          selectFolder(root ? { root } : { error: '无法打开拖入的文件夹，请重新选择。' });
+        }).catch((error) => selectFolder({ error: describe(error) }));
       }}
     >
+      {choice && createPortal(
+        <FolderDialog choice={choice} composer={composer} attach={attach} close={() => selectFolder(undefined)}
+          fallback={() => folder.current?.click()} />,
+        document.body
+      )}
       <input
         hidden
         type="file"
@@ -149,7 +285,7 @@ export function Composer({
           e.currentTarget.value = '';
         }}
       />
-      <DraftDocuments composer={composer} inputLocked={inputLocked} />
+      <DraftDocuments composer={composer} page={page} inputLocked={inputLocked} />
       <AttachmentTray images={images} remove={composer.removeImage} disabled={inputLocked} />
       <textarea
         rows={1}
@@ -180,9 +316,9 @@ export function Composer({
         </button>
         <button
           aria-label="添加文件夹"
-          title="添加文件夹快照"
-          disabled={inputLocked}
-          onClick={() => folder.current?.click()}
+          title="关联只读文件夹或保存快照"
+          disabled={inputLocked || !available}
+          onClick={() => selectFolder({})}
         >
           <FolderPlus />
         </button>

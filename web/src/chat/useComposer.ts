@@ -171,7 +171,7 @@ export function useComposer(id: string, page?: Page) {
       setNotice(`无法清除已发送的输入备份：${describe(error)}`);
     }
   }
-  async function addAttachments(files: File[], docs: LocalDocument[]) {
+  async function addAttachments(files: File[], docs: DraftDocument[]) {
     if (docs.length + current.documents.length > attachmentLimit())
       throw new Error(`每条消息最多添加 ${attachmentLimit()} 份资料。`);
     if (files.length + current.images.length > maxImages) throw new Error(`每条消息最多添加 ${maxImages} 张图片。`);

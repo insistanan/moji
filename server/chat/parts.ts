@@ -33,16 +33,17 @@ function attachReadings(question: Part | undefined, block: ToolResult, text: str
   if (!question) return;
   if (block.toolName === 'read' && question.type === 'user' && Array.isArray(data?.results)) {
     for (const result of data.results) {
-      if (typeof result?.id !== 'string' || typeof result.path !== 'string' || !Number.isInteger(result.page)) continue;
-      const { id, path, page, line } = result;
+      if (typeof result?.id !== 'string' || typeof result.path !== 'string' || result.pending) continue;
+      const { id, path, line, version } = result;
+      const page = result.page ?? (version && typeof result.outline === 'string' ? 1 : undefined);
+      if (!Number.isInteger(page)) continue;
+      const content = result.excerpt ?? (version ? result.text ?? result.outline : undefined);
+      const excerpt = typeof content === 'string' ? content.slice(0, 800) + (content.length > 800 ? '…' : '') : undefined;
       const locations = (question.locations ??= []);
       const source = result.view === 'source';
-      if (
-        !locations.some(
-          (l) => l.id === id && l.path === path && l.page === page && l.line === line && l.source === source
-        )
-      )
-        locations.push({ id, path, page, line, source });
+      if (!locations.some((l) => l.id === id && l.path === path && l.page === page && l.line === line &&
+        l.source === source && l.version === version && l.excerpt === excerpt))
+        locations.push({ id, path, page, line, source, version, excerpt });
     }
   }
   if (block.toolName === 'web_read' && typeof data?.url === 'string' && typeof data.content === 'string') {

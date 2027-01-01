@@ -479,8 +479,26 @@ function owners() {
     drafts.close();
   }
 }
+// Include inactive leaves and fork copies. A UUID mentioned in other text can only retain an extra version.
+function referencedVersions(candidates: string[]) {
+  const remaining = new Set(candidates);
+  const drafts = new DatabaseSync('data/drafts.db', { readOnly: true });
+  try {
+    const rows = drafts.prepare(`SELECT content_json FROM messages WHERE instr(content_json, 'version') > 0`);
+    for (const row of rows.iterate()) {
+      for (const match of String(row.content_json).matchAll(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/g)) {
+        remaining.delete(match[0]);
+      }
+      if (!remaining.size) break;
+    }
+    return candidates.filter((id) => !remaining.has(id));
+  } finally {
+    drafts.close();
+  }
+}
 const commands = {
   owners,
+  referencedVersions,
   async init() {
     await migrate();
     run("UPDATE files SET state='queued' WHERE state='reading'");

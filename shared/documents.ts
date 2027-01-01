@@ -37,11 +37,15 @@ export function validPath(path: string) {
 }
 export const entryPath = z.string().refine(validPath, '附件路径无效或超出所选目录。');
 const name = entryPath.refine((s) => !s.includes('/'), '文件名不能包含路径。');
-export const documentRef = z.object({ id: z.uuid(), name, count: z.number().int().positive() });
+// Only live directory references have no uploaded members; saved packages are always non-empty.
+export const documentRef = z.object({ id: z.uuid(), name, count: z.number().int().nonnegative() });
 export const documentHandle = documentRef.extend({ ticket: z.uuid() });
 export type DocumentRef = z.infer<typeof documentRef>;
 export type DocumentHandle = z.infer<typeof documentHandle>;
-export type DocumentLocation = { id: string; path: string; page: number; line?: number; source?: boolean };
+export type DocumentLocation = {
+  id: string; path: string; page: number; line?: number; source?: boolean;
+  version?: string; excerpt?: string;
+};
 export const uploadPlan = z.object({
   name,
   kind: z.enum(['file', 'folder', 'volumes']),

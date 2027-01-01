@@ -216,7 +216,8 @@ function elements(node: XmlDocument | XmlElement, tag: string) {
   return Array.from(node.getElementsByTagNameNS('*', tag));
 }
 export async function* office(file: Member, budget: Budget, warn: (s: string) => void) {
-  const { DOMParser } = await import('@xmldom/xmldom');
+  // esbuild 将此 CommonJS 包的 module.exports 放在动态导入的 default 上。
+  const { DOMParser } = (await import('@xmldom/xmldom')).default;
   const files = new Map((await unpack(file, budget, true)).map((m) => [m.path, m]));
   function xml(path: string) {
     const item = files.get(path);

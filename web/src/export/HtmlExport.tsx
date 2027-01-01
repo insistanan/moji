@@ -228,6 +228,9 @@ export function HtmlExport({
   );
 }
 
+import { useContext } from 'react';
+import { WorkspaceSources } from '../workbench/workspaceSources.ts';
+
 function ExportSheet({
   snapshot,
   quick,
@@ -246,16 +249,36 @@ function ExportSheet({
   const { messages, selection } = snapshot;
   const [excerpt, setExcerpt] = useState(!!selection.length);
   const last = messages.at(-1)?.turn;
-  const [chosen, setChosen] = useState(() => new Set(messages.filter((m) => m.turn === last && m.role !== '来源')));
+  const [chosen, setChosen] = useState(() => new Set(quick ? messages : messages.filter((m) => m.turn === last && m.role !== '来源')));
   const [autoTitle, setAutoTitle] = useState(false);
   const [name, setName] = useState('');
   const [showRemote, setShowRemote] = useState(remote);
-  const [preview, setPreview] = useState(quick && !!messages.length);
+  const liveSources = useContext(WorkspaceSources);
+  const [sources] = useState(() => new Map(liveSources));
+  const [includeSources, setIncludeSources] = useState(false);
+  const canInclude = (item: Excerpt) => item.role === '回答' && !!item.messageId && sources.has(item.messageId);
+  const [preview, setPreview] = useState(quick && !!messages.length && !messages.some(canInclude));
   const list = useRef<HTMLDivElement>(null);
   const selected = useMemo(
-    () => (quick ? messages : excerpt ? selection : messages.filter((m) => chosen.has(m))),
-    [quick, messages, selection, chosen, excerpt]
+    () => excerpt ? selection : messages.filter((m) => chosen.has(m)),
+    [messages, selection, chosen, excerpt]
   );
+  const exported = useMemo(() => {
+    if (!includeSources || excerpt || !selected.some(canInclude)) return selected;
+    const seen = new Set<string>();
+    return selected.map((item) => {
+      const notes = item.role === '回答' && item.messageId && sources.get(item.messageId);
+      if (!notes || seen.has(notes)) return item;
+      seen.add(notes);
+      const body = item.body.cloneNode(true) as HTMLElement;
+      const heading = body.ownerDocument.createElement('h3');
+      heading.textContent = '本轮工作区摘录';
+      const block = body.ownerDocument.createElement('pre');
+      block.textContent = notes;
+      body.append(heading, block);
+      return { ...item, body };
+    });
+  }, [selected, includeSources, excerpt, sources]);
   const hasRemote = selected.some((item) => item.body.querySelector('img[src^="http" i]'));
   useEffect(() => {
     const box = list.current;
@@ -299,15 +322,25 @@ function ExportSheet({
       {preview ? (
         <ExportPreview
           chat={snapshot.chat}
-          entries={selected}
-          custom={name.trim() || (autoTitle ? '' : selected[0]?.label.slice(0, 48) || '对话摘录')}
+          entries={exported}
+          custom={name.trim() || (autoTitle && exported === selected ? '' : selected[0]?.label.slice(0, 48) || '对话摘录')}
           remote={showRemote}
-          back={() => (quick ? close() : setPreview(false))}
+          back={() => (quick && !messages.some(canInclude) ? close() : setPreview(false))}
         />
       ) : (
         <>
           <h2>导出 HTML</h2>
           <fieldset>
+            {!excerpt && selected.some(canInclude) && (
+              <label className="export-remote">
+                <input type="checkbox" checked={includeSources} onChange={(e) => {
+                  setIncludeSources(e.target.checked);
+                  if (e.target.checked) setAutoTitle(false);
+                }} />
+                附上所选回答当轮的工作区摘录
+                <small>仅用于普通 HTML 预览与下载，含相对路径和原文片段，不含文件原件。</small>
+              </label>
+            )}
             <label className="export-title">
               网页标题
               <input
@@ -317,7 +350,7 @@ function ExportSheet({
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
-            {!name.trim() && (
+            {!name.trim() && exported === selected && (
               <label className="export-remote">
                 <input type="checkbox" checked={autoTitle} onChange={(e) => setAutoTitle(e.target.checked)} />
                 预览时由 AI 拟题

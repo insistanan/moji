@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -164,8 +164,8 @@ async function check(temp) {
   await launch(temp, executable, address, true);
   assert.ok(statSync(join(root, 'data', 'drafts.db')).size > 0);
   // Windows 强制停止不会执行 exit 回调，不能把残留地址当作下一轮启动成功。
-  if (windows) rmSync(address, { force: true });
-  else assert.ok(!existsSync(address));
+  if (windows && existsSync(address)) unlinkSync(address);
+  assert.ok(!existsSync(address), 'Stale instance address before restart');
   await launch(temp, executable, address, false);
   console.log('Entry, restart, single instance, web assets, ZIP, Office, HTML, Sharp and PDF OK');
 }

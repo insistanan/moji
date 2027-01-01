@@ -56,11 +56,82 @@ export function UploadStatus({ doc }: { doc: LocalDocument }) {
     </>
   ) : null;
 }
+import { useSyncExternalStore } from 'react';
+import { connected, observeFolders } from './workspaces.ts';
+import { WorkspacePanel, VersionBar } from './WorkspacePanel.tsx';
+
+function FolderButton({ doc, location, ...props }: Omit<Props, 'doc'> & { doc: DocumentHandle }) {
+  const online = useSyncExternalStore(observeFolders, () => connected(doc.id));
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<{ versions: DocumentHandle[]; local: boolean; commit?: string }>();
+  const version = history?.versions.find((item) => item.id === location?.version);
+  const [error, report] = useState('');
+  const close = () => setOpen(false);
+  useEffect(() => {
+    if (!open || !location?.version) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setHistory(undefined);
+    report('');
+    request<NonNullable<typeof history>>('workspaces/version', {
+      id: doc.id, ticket: doc.ticket, session: props.session, version: location.version, path: location.path,
+    }, signal).then((value) => {
+      if (!signal.aborted) setHistory(value);
+    }).catch((e) => {
+      if (!signal.aborted) report(describe(e));
+    });
+    return () => controller.abort();
+  }, [open, doc.id, doc.ticket, props.session, location?.version, location?.path]);
+  const title = location ? `${location.path}${location.line ? ` · 行 ${location.line}` : ` · 第 ${location.page} 页`}` : doc.name;
+  const transfer = useContext(TransferContext);
+  const [reading, read] = useState(false);
+  return (
+    <>
+      <button type="button" className="document-link" title={title} onClick={() => { read(false); setOpen(true); }}>
+        {location ? <FileText /> : <FolderOpen />}
+        <span>{title}</span>
+        <small>{location ? (location.version ? '引用版本' : '匹配片段') : online ? '只读 · 已连接' : '已断开'}</small>
+      </button>
+      {open && createPortal(
+        <Dialog name={title} close={close}>
+          <h2>{title}</h2>
+          {error && <p role="alert">{error}</p>}
+          {!location ? <WorkspacePanel doc={doc} session={props.session} /> : (
+            <div className="folder-options">
+              {location.excerpt && <pre>{location.excerpt}</pre>}
+              {location.version && !version && !error && <p role="status">正在打开引用版本…</p>}
+              {version && history && <>
+                <VersionBar doc={doc} version={version} history={history} location={location} close={close} />
+                <div className="rewind-confirm">
+                  {transfer && <button onClick={() => {
+                    transfer('collect', { ...documentMaterial(version), title, session: props.session, node: props.node });
+                    close();
+                  }}>收藏此版本</button>}
+                  <button type="button" className="pill" onClick={() => read(true)}>打开引用原文</button>
+                </div>
+                {reading && createPortal(<Reader {...props} doc={version}
+                  location={{ ...location, id: version.id, path: version.name }} close={() => read(false)} />, document.body)}
+              </>}
+              {!location.version && location.excerpt && transfer && <div className="document-bar">
+                {(['quote', 'collect'] as const).map((kind) => <button key={kind} onClick={() => {
+                  transfer(kind, { title, body: location.excerpt!, category: '摘录', session: props.session, node: props.node });
+                  close();
+                }}>{kind === 'quote' ? '引用片段' : '收藏片段'}</button>)}
+              </div>}
+            </div>
+          )}
+        </Dialog>, document.body
+      )}
+    </>
+  );
+}
+
 export function DocumentButton(props: Props) {
   const { doc, location } = props;
   useProgress(doc);
   const [open, setOpen] = useState(false);
   const remote = 'snapshot' in doc ? doc.saved : doc;
+  if (remote?.count === 0) return <FolderButton {...props} key={`${remote.id}:${location?.version ?? ''}`} doc={remote} />;
   const { name, count } =
     'snapshot' in doc ? (doc.saved ?? { name: doc.snapshot.name, count: doc.snapshot.entries.length }) : doc;
   const title = location

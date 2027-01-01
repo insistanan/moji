@@ -157,7 +157,14 @@ function QuestionActions({
   );
 }
 
-export function Conversation({
+import { WorkspaceSources, workspaceSources } from '../workbench/workspaceSources.ts';
+
+export function Conversation(props: Props) {
+  const sources = useMemo(() => workspaceSources(props.page.parts), [props.page.parts]);
+  return <WorkspaceSources.Provider value={sources}><ConversationBody {...props} /></WorkspaceSources.Provider>;
+}
+
+function ConversationBody({
   page,
   central,
   main,

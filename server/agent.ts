@@ -172,6 +172,7 @@ export async function startAgent(messages: MessageState): Promise<Kernel> {
       return exportExecutor.exportTool(ctx, exportHtmlInputSchema.parse(input));
     },
   });
+  await messages.documents.prepareOwnership();
   const kernel: Kernel = await createAgentKernel<State>({
     profile: 'minimal',
     dbPath: 'data/drafts.db',

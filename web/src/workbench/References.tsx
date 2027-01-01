@@ -575,11 +575,18 @@ export function useRelays(id: string | undefined, chat: ChatChoice | undefined, 
   return { generate, status, row, busy, choose };
 }
 
+import { WorkspaceSources, withSourceNotes } from './workspaceSources.ts';
+
 export function TransferMenu({ value }: { value: Material }) {
+  const transfer = useContext(TransferContext);
+  const notes = useContext(WorkspaceSources).get(value.node ?? '');
   return (
     <details className="transfer-menu">
       <summary>使用内容</summary>
       <MaterialTools value={value} />
+      {notes && transfer && <button type="button" onClick={() => transfer('collect', {
+        ...value, body: withSourceNotes(value.body, notes),
+      })}>连同本轮工作区摘录收藏</button>}
     </details>
   );
 }
