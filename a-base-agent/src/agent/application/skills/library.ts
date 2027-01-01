@@ -64,7 +64,7 @@ async function collectPackages(root: string, prefix: string): Promise<Package[]>
     if (!(await readdir(path)).includes('SKILL.md')) {
       continue;
     }
-    for (const pack of packages(await readPackage(path))) {
+    for (const pack of await packages(await readPackage(path))) {
       collected.push({ ...pack, source: prefix + dir.name + '/' + pack.prefix });
     }
   }
@@ -199,7 +199,7 @@ export function createSkillLibrary(
   function uploadWithResults(files: Files) {
     return serialize(async () => {
       const results: SkillImportResult[] = [];
-      for (const p of packages(files)) {
+      for (const p of await packages(files)) {
         results.push(await put({ ...p, source: 'manual:' + digest(p.definition, p.files) }));
       }
       return results;

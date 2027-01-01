@@ -53,7 +53,19 @@ export interface AgentRuntimeConfig<TState> {
   /** 稳定路由标识，供摘要缓存区分上游接口。 */
   cacheIdentity?: string;
   /** 消息树与领域状态的持久化实现。 */
-  repo: SessionRepository<TState>;
+  repo: Pick<
+    SessionRepository<TState>,
+    | 'getSession'
+    | 'getDomainState'
+    | 'setDomainState'
+    | 'getActiveBranchMessages'
+    | 'createRun'
+    | 'finishRun'
+    | 'appendRunEventWithSessionEvent'
+    | 'commitMessageWithEvent'
+    | 'commitMessageBatchWithEvents'
+    | 'recordToolExecutionIntent'
+  >;
   /** 可用工具列表；运行时内部按名称建立索引。 */
   tools: ToolDefinition<any, TState>[];
   /** 静态系统提示。不应包含会变化的内容（那部分由 buildDynamicContext 注入），以保持 Prompt Cache 前缀稳定。 */

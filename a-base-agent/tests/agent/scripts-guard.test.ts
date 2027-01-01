@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { allTests, selectTests } from '../../scripts/test-affected.ts';
-import { boundaryViolation, sourceViolations } from '../../scripts/check-boundaries.ts';
+import { boundaryViolation, sourceViolations, checkBoundaries } from '../../scripts/check-boundaries.ts';
 import { inspectContracts } from '../../scripts/inspect-contracts.ts';
 import { sourceFiles } from '../../scripts/import-graph.ts';
 
@@ -153,4 +153,29 @@ test('增量测试沿反向依赖图选择模块，公共基础文件走全量�
     const affected = selectTests(root, [file]);
     assert.ok(affected.includes(regression), `${file}: ${affected.join(', ')}`);
   }
+});
+
+test('@guardrail 入口沿值再导出报告间接 SDK 路径，不把纯类型和动态加载算作启动依赖', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-entry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const model = join(root, 'src/agent/model');
+  mkdirSync(model, { recursive: true });
+  writeFileSync(join(root, 'server.ts'), '');
+  writeFileSync(join(root, 'src/agent/index.ts'), `export * from './model/provider.ts';`);
+  const provider = join(model, 'provider.ts');
+  writeFileSync(
+    provider,
+    `import type OpenAI from 'openai'; export type * from '@google/genai'; export const lazy = () => import('openai');`
+  );
+  assert.deepEqual(checkBoundaries(root), []);
+  // Node 24 会保留内联 type 绑定所在的模块边（即使所有绑定都被擦除）。
+  for (const declaration of [
+    "import {type ClientOptions} from 'openai';",
+    "export {type ClientOptions} from 'openai';",
+  ]) {
+    writeFileSync(provider, declaration);
+    assert.match(checkBoundaries(root).join('\n'), /openai -> 13/);
+  }
+  writeFileSync(provider, `export {type ClientOptions, default as OpenAI} from 'openai';`);
+  assert.match(checkBoundaries(root).join('\n'), /index.ts -> src\/agent\/model\/provider.ts -> openai -> 13/);
 });

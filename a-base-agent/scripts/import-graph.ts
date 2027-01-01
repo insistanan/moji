@@ -1,3 +1,4 @@
+import { isBuiltin } from 'node:module';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 
@@ -39,50 +40,145 @@ export function codeTokens(source: string): RegExpMatchArray[] {
   return [...source.matchAll(pattern)].filter((token) => !/^\/[*/]/.test(token[0]));
 }
 
-export function importsOf(source: string): Array<{ specifier: string; line: number }> {
+export type ModuleImportKind = 'type' | 'value' | 'reexport' | 'dynamic';
+
+export interface ClassifiedImport {
+  specifier: string;
+  line: number;
+  kind: ModuleImportKind;
+}
+
+/** 解析静态导入、导出边与动态导入；类型边不进入运行时依赖图。 */
+export function classifiedImportsOf(source: string): ClassifiedImport[] {
   const tokens = codeTokens(source);
-  const text = (i: number) => tokens[i]?.[0];
-  const string = (i: number) => /^["']/.test(text(i) ?? '');
-  const imports: Array<{ specifier: string; line: number }> = [];
+  const text = (index: number) => tokens[index]?.[0];
+  const isString = (index: number) => /^["']/.test(text(index) ?? '');
+  const lineOf = (index: number) => source.slice(0, tokens[index].index).split('\n').length;
+  const imports: ClassifiedImport[] = [];
+
   for (let i = 0; i < tokens.length; i++) {
     const keyword = text(i);
     if ((keyword !== 'import' && keyword !== 'export') || text(i - 1) === '.') {
       continue;
     }
+
+    if (keyword === 'import' && text(i + 1) === '(') {
+      if (isString(i + 2)) {
+        imports.push({ specifier: text(i + 2)!.slice(1, -1), line: lineOf(i), kind: 'dynamic' });
+      }
+      continue;
+    }
+
     let j = i + 1;
-    if (keyword === 'import' && (text(j) === '(' || string(j))) {
-      if (text(j) === '(') {
+    let typeOnly = false;
+    if (text(j) === 'type' && text(j + 1) !== 'as' && text(j + 1) !== 'from' && text(j + 1) !== ',') {
+      typeOnly = true;
+      j++;
+    }
+
+    if (keyword === 'import' && isString(j)) {
+      imports.push({ specifier: text(j).slice(1, -1), line: lineOf(i), kind: 'value' });
+      continue;
+    }
+    // Node 24 擦除整条 import/export type；内联 { type T } 仍会加载模块。
+    if (keyword === 'import' && /^[\w$]+$/.test(text(j) ?? '')) {
+      j++;
+      if (text(j) === ',') {
         j++;
-      }
-    } else {
-      if (text(j) === 'type') {
-        j++;
-      }
-      if (keyword === 'import' && /^[\w$]+$/.test(text(j) ?? '') && text(j) !== 'from') {
-        j++;
-        if (text(j) === ',') {
-          j++;
-        }
-      }
-      if (text(j) === '{') {
-        while (text(j) !== '}' && j < tokens.length) {
-          j++;
-        }
-        j++;
-      } else if (text(j) === '*') {
-        j += text(j + 1) === 'as' ? 3 : 1;
-      }
-      if (text(j++) !== 'from') {
-        continue;
       }
     }
-    if (string(j)) {
-      imports.push({ specifier: text(j)!.slice(1, -1), line: source.slice(0, tokens[i].index).split('\n').length });
+    if (text(j) === '*') {
+      j += text(j + 1) === 'as' ? 3 : 1;
+    } else if (text(j) === '{') {
+      while (j < tokens.length && text(j) !== '}') {
+        j++;
+      }
+      j++;
+    } else if (keyword === 'export') {
+      continue;
+    }
+    if (text(j) === 'from' && isString(j + 1)) {
+      const kind = typeOnly ? 'type' : keyword === 'export' ? 'reexport' : 'value';
+      imports.push({ specifier: text(j + 1).slice(1, -1), line: lineOf(i), kind });
     }
   }
   return imports;
 }
 
 export function readImports(root: string, file: string) {
-  return importsOf(readFileSync(resolve(root, file), 'utf8'));
+  return classifiedImportsOf(readFileSync(resolve(root, file), 'utf8'));
+}
+
+export const entryPaths = {
+  total: 'src/agent/index.ts',
+  client: 'src/agent/client/index.ts',
+  generate: 'src/agent/application/kernel/generate.ts',
+  loop: 'src/agent/runtime/loop/agent-loop.ts',
+  kernel: 'src/agent/application/kernel/kernel.ts',
+} as const;
+
+function dependencyLabel(specifier: string): string {
+  if (isBuiltin(specifier)) {
+    return specifier;
+  }
+  if (specifier.startsWith('@')) {
+    return specifier.split('/').slice(0, 2).join('/');
+  }
+  return specifier.split('/')[0] ?? specifier;
+}
+
+export function analyzeEntry(entry: string, importsOf: (file: string) => ClassifiedImport[]) {
+  const paths = new Map<string, string[]>([[entry, [entry]]]);
+  const queue = [entry];
+  const edgeCounts: Record<ModuleImportKind, number> = { type: 0, value: 0, reexport: 0, dynamic: 0 };
+  const external = new Map<string, { specifier: string; kind: ModuleImportKind; path: string[] }>();
+  const dynamic: Array<{ specifier: string; path: string[]; kind: ModuleImportKind }> = [];
+  const typeEdges: Array<{ specifier: string; path: string[] }> = [];
+
+  for (const file of queue) {
+    const filePath = paths.get(file)!;
+    for (const item of importsOf(file)) {
+      edgeCounts[item.kind]++;
+      const path = [...filePath, item.specifier];
+      if (item.kind === 'type') {
+        typeEdges.push({ specifier: item.specifier, path });
+        if (!item.specifier.startsWith('.') && !item.specifier.startsWith('#')) {
+          external.set(`type:${item.specifier}`, { specifier: item.specifier, kind: item.kind, path });
+        }
+        continue;
+      }
+      if (item.kind === 'dynamic') {
+        dynamic.push({ specifier: item.specifier, path, kind: item.kind });
+        if (!item.specifier.startsWith('.') && !item.specifier.startsWith('#')) {
+          external.set(`dynamic:${item.specifier}`, { specifier: item.specifier, kind: item.kind, path });
+        }
+        continue;
+      }
+      const target = resolveImport(file, item.specifier);
+      if (target) {
+        if (!paths.has(target)) {
+          paths.set(target, [...filePath, target]);
+          queue.push(target);
+        }
+        continue;
+      }
+
+      const key = dependencyLabel(item.specifier);
+      if (!external.has(key)) {
+        external.set(key, { specifier: item.specifier, kind: item.kind, path });
+      }
+    }
+  }
+
+  const sortedFiles = [...paths.keys()].sort();
+  return {
+    entry,
+    staticFilesCount: sortedFiles.length,
+    staticFiles: sortedFiles,
+    paths: Object.fromEntries(paths),
+    edgeCounts,
+    externalDependencies: [...external.values()].sort((a, b) => a.specifier.localeCompare(b.specifier)),
+    dynamicImports: dynamic.sort((a, b) => a.specifier.localeCompare(b.specifier)),
+    typeDependencies: typeEdges.sort((a, b) => a.specifier.localeCompare(b.specifier)),
+  };
 }

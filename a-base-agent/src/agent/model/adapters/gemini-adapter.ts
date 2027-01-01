@@ -1,5 +1,5 @@
 /** Gemini 历史只回放本协议签名的思考块；跨协议工具调用需要单独处理签名。 */
-import type { GoogleGenAI, ThinkingLevel, Content, FunctionDeclaration, Part } from '@google/genai';
+import type { Content, FunctionDeclaration, GoogleGenAI, Part } from '@google/genai';
 import type {
   ContentBlock,
   InternalMessage,
@@ -11,10 +11,12 @@ import type { ModelAdapter } from '#agent/model/adapter.ts';
 import { normalizeUsage } from '#agent/protocol/usage.ts';
 import { normalizeGeminiBaseURL } from '#agent/model/url-utils.ts';
 import {
+  abortedStreamEvent,
   contentFilterError,
   finishStreamOnError,
   InvalidModelRequest,
   joinSystemPrompts,
+  loadSdkModule,
   sessionHeaders,
   THINKING_BUDGET_TOKENS,
   toolArgumentObject,
@@ -43,25 +45,27 @@ export class GeminiAdapter implements ModelAdapter {
     this.baseURL = options.baseURL;
   }
 
-  /** 惰性创建 GoogleGenAI 客户端；凭证由宿主或 ModelsStore 注入。 */
-  private getClient(Client: typeof GoogleGenAI): GoogleGenAI {
-    if (!this.ai) {
-      const key = this.apiKey;
-      if (!key) {
-        throw new InvalidModelRequest('Gemini 协议的 API Key 未配置。');
-      }
-      const baseUrl = normalizeGeminiBaseURL(this.baseURL);
-      this.ai = new Client({
-        apiKey: key,
-        httpOptions: {
-          ...(baseUrl ? { baseUrl } : {}),
-          headers: {
-            'User-Agent': 'aistudio-build',
-            Authorization: `Bearer ${key}`,
-          },
-        },
-      });
+  /** 首次实际调用时才加载 SDK 并创建客户端；并发首调共用同一次初始化。凭证缺失或加载失败直接报错。 */
+  private async getClient(): Promise<GoogleGenAI> {
+    if (this.ai) {
+      return this.ai;
     }
+    const key = this.apiKey;
+    if (!key) {
+      throw new InvalidModelRequest('Gemini 协议的 API Key 未配置。');
+    }
+    const baseUrl = normalizeGeminiBaseURL(this.baseURL);
+    const sdk = await loadSdkModule('Gemini', () => import('@google/genai'));
+    this.ai ??= new sdk.GoogleGenAI({
+      apiKey: key,
+      httpOptions: {
+        ...(baseUrl ? { baseUrl } : {}),
+        headers: {
+          'User-Agent': 'aistudio-build',
+          Authorization: `Bearer ${key}`,
+        },
+      },
+    });
     return this.ai;
   }
 
@@ -70,9 +74,10 @@ export class GeminiAdapter implements ModelAdapter {
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
-    const ai = this.getClient(GoogleGenAI);
-
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
     const systemInstructionText = joinSystemPrompts(request);
 
     const contents = this.toGeminiContents(request.messages, request.model);
@@ -92,31 +97,35 @@ export class GeminiAdapter implements ModelAdapter {
     let thinkingBuf = '';
     let thinkingSignature: string | undefined;
 
-    const geminiLevelMap: Record<'low' | 'medium' | 'high', ThinkingLevel> = {
-      low: ThinkingLevel.LOW,
-      medium: ThinkingLevel.MEDIUM,
-      high: ThinkingLevel.HIGH,
-    };
-
+    const client = await this.getClient();
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
     // Gemini 3 / 4 使用 thinkingLevel 枚举；其他模型使用 thinkingBudget 数值。
     const supportsThinkingLevel = /gemini[-_]?[34]/i.test(request.model);
-    const thinkingConfig =
-      request.reasoningEffort && request.reasoningEffort !== 'off'
-        ? supportsThinkingLevel
-          ? {
-              includeThoughts: true,
-              thinkingLevel: geminiLevelMap[request.reasoningEffort],
-            }
-          : {
-              includeThoughts: true,
-              thinkingBudget: THINKING_BUDGET_TOKENS[request.reasoningEffort],
-            }
+    const effort = request.reasoningEffort && request.reasoningEffort !== 'off' ? request.reasoningEffort : undefined;
+    const levels =
+      supportsThinkingLevel && effort
+        ? (await loadSdkModule('Gemini', () => import('@google/genai'))).ThinkingLevel
         : undefined;
+    const thinkingConfig = !effort
+      ? undefined
+      : levels
+        ? {
+            includeThoughts: true,
+            thinkingLevel: { low: levels.LOW, medium: levels.MEDIUM, high: levels.HIGH }[effort],
+          }
+        : { includeThoughts: true, thinkingBudget: THINKING_BUDGET_TOKENS[effort] };
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
 
     const headers = sessionHeaders(request);
 
     try {
-      const responseStream = await ai.models.generateContentStream({
+      const responseStream = await client.models.generateContentStream({
         model: request.model,
         contents,
         config: {

@@ -12,9 +12,11 @@ import { normalizeMessagesBaseURL } from '#agent/model/url-utils.ts';
 import { normalizeUsage } from '#agent/protocol/usage.ts';
 import {
   adapterRequestOptions,
+  abortedStreamEvent,
   finishStreamOnError,
   InvalidModelRequest,
   isUnsupportedFieldError,
+  loadSdkModule,
   parseToolArguments,
   THINKING_BUDGET_TOKENS,
   toolArgumentObject,
@@ -45,21 +47,22 @@ export class MessagesAdapter implements ModelAdapter {
     return (this.thinkingBudget(request) ?? 0) + 8192;
   }
 
-  /** 惰性创建 SDK 客户端；凭证由调用方注入，缺失时直接报错。 */
+  /** 首次实际调用时才加载 SDK 并创建客户端；并发首调共用同一次初始化。凭证缺失或加载失败直接报错。 */
   private async getClient(): Promise<Anthropic> {
-    if (!this.client) {
-      const apiKey = this.apiKey;
-      if (!apiKey) {
-        throw new InvalidModelRequest('Anthropic 协议的 API Key 未配置。');
-      }
-      const rawUrl = this.baseURL;
-      const { default: Anthropic } = await import('@anthropic-ai/sdk');
-      this.client ??= new Anthropic({
-        apiKey,
-        baseURL: normalizeMessagesBaseURL(rawUrl),
-        maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
-      });
+    if (this.client) {
+      return this.client;
     }
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new InvalidModelRequest('Anthropic 协议的 API Key 未配置。');
+    }
+    const rawUrl = this.baseURL;
+    const { default: AnthropicClient } = await loadSdkModule('Anthropic', () => import('@anthropic-ai/sdk'));
+    this.client ??= new AnthropicClient({
+      apiKey,
+      baseURL: normalizeMessagesBaseURL(rawUrl),
+      maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
+    });
     return this.client;
   }
 
@@ -69,8 +72,10 @@ export class MessagesAdapter implements ModelAdapter {
    * 最终以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const client = await this.getClient();
-
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
     // 只有标记了 cacheControl 的系统提示才加 ephemeral 缓存断点，保持 Prompt Cache 前缀稳定。
     const system: Anthropic.TextBlockParam[] = request.systemPrompts.map((s) => ({
       type: 'text',
@@ -118,6 +123,12 @@ export class MessagesAdapter implements ModelAdapter {
     const sessionId = request.sessionId?.trim();
     const sessionUserId = sessionId ? `user_agenthost_account_default_session_${sessionId}`.slice(0, 256) : undefined;
     const requestOptions = adapterRequestOptions(request);
+
+    const client = await this.getClient();
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
 
     try {
       const baseCreateParams: Anthropic.MessageCreateParamsStreaming = {

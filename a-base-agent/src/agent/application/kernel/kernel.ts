@@ -1,4 +1,4 @@
-import { generateText } from './generate.ts';
+import { createTextGenerator } from './generate.ts';
 import { createSkillLibrary, type SkillStore } from '../skills/library.ts';
 import { existsSync } from 'node:fs';
 import { observeHook } from '#agent/core/hook-observer.ts';
@@ -30,6 +30,11 @@ import type { MigrationStorage } from '#agent/storage/migration-data.ts';
 import { DEFAULT_MODEL_UNSUPPORTED_MESSAGE } from '#agent/storage/json/models-file.ts';
 
 import type { AgentKernel, CreateAgentKernelConfig, KernelModelSource } from './kernel-config.ts';
+import {
+  type KernelCapabilities,
+  resolveKernelCapabilities,
+  validateKernelCapabilities,
+} from './kernel-capabilities.ts';
 import { createKernelRuntime } from './kernel-runtime.ts';
 import { createContextContributionHook } from './extension-context.ts';
 import type { ContextContributor, ExtensionToolAuthorizer } from './extension-contracts.ts';
@@ -58,6 +63,7 @@ interface KernelDependencies<TState> {
   resolveModel: (selection: ModelSelection) => ResolvedModelTarget;
   modeRegistry: ModeRegistry;
   registry: CatalogRegistry<TState>;
+  capabilities: KernelCapabilities;
   onAssembled: () => void;
 }
 
@@ -100,9 +106,8 @@ export function createAgentKernelWithInternals<TState = Record<string, unknown>>
 export async function createAgentKernelWithInternals<TState = Record<string, unknown>>(
   config: CreateAgentKernelConfig<TState>
 ): Promise<AgentKernel<TState> & AgentKernelInternals<TState> & { readonly remoteTools?: RemoteToolChannel }> {
-  if (config.storage && (config.repo || config.dbPath !== undefined)) {
-    throw new Error('storage cannot be combined with repo or dbPath');
-  }
+  validateKernelCapabilities(config);
+  const capabilities = resolveKernelCapabilities(config);
   const extensions = config.extensions ?? [];
   const extensionIds = new Set<string>();
   for (const { id } of extensions) {
@@ -110,9 +115,6 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
       throw new Error(`Invalid or duplicate kernel extension ID: ${id}`);
     }
     extensionIds.add(id);
-  }
-  if (config.governance?.enableToolOutputRead && !config.blobStore) {
-    throw new Error('governance.enableToolOutputRead requires blobStore to be configured');
   }
   const resolveModel = createModelResolver(config.models); // 统一内存模型目录与宿主提供的解析函数
   const modeRegistry = new ModeRegistry(
@@ -127,12 +129,6 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
   try {
     if (config.legacyStorage?.kind === 'sqlite' && !existsSync(config.legacyStorage.path)) {
       throw new Error('Legacy SQLite database not found');
-    }
-    if (config.legacyStorage && config.storage?.kind === 'sqlite' && config.storage.path === ':memory:') {
-      throw new Error('Migration requires persistent storage');
-    }
-    if (config.legacyStorage && !config.storage) {
-      throw new Error('legacyStorage requires explicit storage');
     }
     if (config.repo) {
       repo = config.repo;
@@ -157,6 +153,7 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
       resolveModel,
       modeRegistry,
       registry,
+      capabilities,
       onAssembled: () => {
         assembled = true;
       },
@@ -246,7 +243,7 @@ async function assembleAgentKernel<TState>(
   config: CreateAgentKernelConfig<TState>,
   dependencies: KernelDependencies<TState>
 ): Promise<AgentKernel<TState> & AgentKernelInternals<TState> & { readonly remoteTools?: RemoteToolChannel }> {
-  const { repo, ownsRepo, resolveModel, modeRegistry, registry } = dependencies;
+  const { repo, ownsRepo, resolveModel, modeRegistry, registry, capabilities } = dependencies;
   const hostHooks = normalizeHooks(config.hooks); // 统一为数组，后续按顺序通知宿主的扩展回调
 
   // 1. 准备模式管理：恢复自定义模式，并连接能力查询与工具调用入口。
@@ -264,18 +261,13 @@ async function assembleAgentKernel<TState>(
     modeRegistry.setDefaultModeId(config.defaultModeId); // 自定义模式恢复完毕后，默认模式才能被正确校验
   }
 
-  const minimal = config.profile === 'minimal';
-  const catalogEnabled = config.governance?.enableCatalogTools ?? !minimal;
-  const skillImportEnabled = config.governance?.enableSkillImport ?? !minimal;
-  const backgroundTasksEnabled =
-    config.backgroundTasks?.enabled ??
-    (minimal ? Boolean(config.subagents) || config.governance?.enableBackgroundTasks === true : undefined);
-  const backgroundTaskToolsEnabled =
-    backgroundTasksEnabled === false ? false : (config.governance?.enableBackgroundTasks ?? !minimal);
-  const resolvedBackgroundTasks =
-    backgroundTasksEnabled !== undefined
-      ? { ...config.backgroundTasks, enabled: backgroundTasksEnabled }
-      : config.backgroundTasks;
+  const {
+    catalogEnabled,
+    skillImportEnabled,
+    backgroundTaskToolsEnabled,
+    loadImportedSkills,
+    resolvedBackgroundTasks,
+  } = capabilities;
 
   // 2. 准备会话治理状态：静态模式清单按会话固定，当前模式和技能从活动分支还原。
   const sessionContext = new SessionContext(
@@ -283,17 +275,44 @@ async function assembleAgentKernel<TState>(
     registry.summaryCache,
     !catalogEnabled ? Infinity : (config.governance?.maxInlineModes ?? 8)
   ); // 会话级冻结的模式清单与能力大纲
-  const getBranchState = async (sessionId: string, activeRunId?: string): Promise<BranchGovernanceState> => {
+  // 同一运行内禁止切分支。只复用同一叶的派生状态；无运行的外部查询始终独立回放。
+  const runViews = new Map<
+    string,
+    {
+      sessionId: string;
+      leaf: string | null;
+      lockedModeId?: string;
+      revision: number;
+      state: BranchGovernanceState;
+    }
+  >();
+  const getBranchState = async (
+    sessionId: string,
+    activeRunId?: string,
+    cache = true
+  ): Promise<BranchGovernanceState> => {
+    const session = await repo.getSession(sessionId);
+    const lockedModeId = session?.subagent?.modeId;
+    const view = activeRunId && runViews.get(activeRunId);
+    if (
+      view &&
+      view.sessionId === sessionId &&
+      view.leaf === session?.activeLeafId &&
+      view.lockedModeId === lockedModeId &&
+      view.revision === registry.governanceRevision
+    ) {
+      return view.state;
+    }
     const branch = await repo.getActiveBranchMessages(sessionId);
-    return loader.reduceFromBranch(branch, {
-      activeRunId,
-      lockedModeId: (await repo.getSession(sessionId))?.subagent?.modeId, // 子代理固定模式，不能从历史消息切换到其他模式
-    });
+    const state = loader.reduceFromBranch(branch, { activeRunId, lockedModeId });
+    const leaf = branch.at(-1)?.id ?? null;
+    if (cache && activeRunId && leaf === session?.activeLeafId) {
+      runViews.set(activeRunId, { sessionId, leaf, lockedModeId, revision: registry.governanceRevision, state });
+    }
+    return state;
   };
 
   // 3. 装载宿主能力：先登记技能与工具，再装配扩展与子代理只读白名单。
-  const loadImportedSkills =
-    catalogEnabled || Boolean(config.skills?.length) || Boolean(config.governance?.requireSkillPersistence);
   const skillStore = await loadHostCapabilities(config, repo, registry);
   const skills = createSkillLibrary(registry, skillStore, config.skillRoots ?? [], resolveModel);
   if (loadImportedSkills) {
@@ -406,7 +425,10 @@ async function assembleAgentKernel<TState>(
     onSessionDeleted: (sessionId) => {
       sessionContext.releaseSession(sessionId);
     },
-    onRunReleased: (runId) => registry.releaseRun(runId),
+    onRunReleased: (runId) => {
+      runViews.delete(runId);
+      registry.releaseRun(runId);
+    },
     resolveModel,
     fallbackModel: config.fallbackModel,
     blobStore: config.blobStore,
@@ -466,11 +488,11 @@ async function assembleAgentKernel<TState>(
     },
   };
 
-  const generationShutdown = new AbortController();
+  const textGenerator = createTextGenerator(resolveModel, 'Agent kernel is closing');
   const initialized: NonNullable<typeof config.extensions>[number][] = [];
   const close = (options?: { preservePendingApprovals?: boolean }) => (closing ??= closeKernel(options));
   async function closeKernel(options?: { preservePendingApprovals?: boolean }): Promise<void> {
-    generationShutdown.abort(new Error('Agent kernel is closing'));
+    textGenerator.close();
     const errors: unknown[] = [];
     const cleanup = async (operation: () => Promise<void> | void) => {
       try {
@@ -514,7 +536,7 @@ async function assembleAgentKernel<TState>(
           getDomainState: async (id) => structuredClone(await repo.getDomainState(id)),
           getActiveBranch: async (id) => structuredClone(await repo.getActiveBranchMessages(id)),
           getActiveMode: async (id, runId) => {
-            const modeId = (await getBranchState(id, runId)).activeModeId;
+            const modeId = (await getBranchState(id, runId, false)).activeModeId;
             return modeId ? modeRegistry.getReadonly(modeId) : undefined;
           },
           runWhileSessionIdle: (id, operation) => service.runWhileSessionIdle(id, operation),
@@ -565,7 +587,7 @@ async function assembleAgentKernel<TState>(
     ...(repo instanceof MigratingRepository
       ? { migration: { progress: () => repo.progress(), migrateNext: () => repo.migrateNext() } }
       : {}),
-    generate: (request) => generateText(resolveModel, generationShutdown.signal, request),
+    generate: textGenerator.generate,
     service,
     tools,
     remoteTools,

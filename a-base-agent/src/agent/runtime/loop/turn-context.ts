@@ -443,16 +443,20 @@ export function createTurnContextManager<TState>(deps: TurnContextDeps<TState>) 
    * 请求前的压缩检查。先按未裁剪的完整历史估算，避免滑动窗口把超限掩盖掉；
    * 压缩成功后重新从仓库组装请求。
    */
-  async function prepareTurnRequest(ctx: TurnContext<TState>, target: ResolvedModelTarget): Promise<ModelRequest> {
+  async function prepareTurnRequest(
+    ctx: TurnContext<TState>,
+    target: ResolvedModelTarget
+  ): Promise<{ request: ModelRequest; estimate: ContextUsageEstimate }> {
     const { request, projectedHistory } = await buildTurnRequest(ctx, target);
     const inputBudget = target.contextWindow
       ? modelInputBudget(target.contextWindow, undefined, config.contextPolicy)
       : undefined;
+    const estimate = estimateModelContext(request, ctx.turnAdapter, target.cacheIdentity);
     if (inputBudget === undefined) {
-      return request;
+      return { request, estimate };
     }
 
-    const estimatedTokens = estimateModelContext(request, ctx.turnAdapter, target.cacheIdentity).tokens;
+    const estimatedTokens = estimate.tokens;
     const historyCost =
       config.maxHistoryTokens === undefined
         ? estimatedTokens
@@ -470,11 +474,12 @@ export function createTurnContextManager<TState>(deps: TurnContextDeps<TState>) 
 
     const compacted = await compactNow(ctx, target, 'threshold', Math.max(estimatedTokens, historyCost), inputBudget);
     if (!compacted) {
-      return request;
+      return { request, estimate };
     }
 
     await reloadBranch(ctx);
-    return (await buildTurnRequest(ctx, target)).request;
+    const rebuilt = (await buildTurnRequest(ctx, target)).request;
+    return { request: rebuilt, estimate: estimateModelContext(rebuilt, ctx.turnAdapter, target.cacheIdentity) };
   }
 
   /** 模型输出上限只在这一处统一收敛：目录上限、上下文窗口和运行 token 预算取最小值。 */
@@ -502,13 +507,8 @@ export function createTurnContextManager<TState>(deps: TurnContextDeps<TState>) 
   }
 
   /** 准备并校验本轮最终请求：必要时先阈值压缩，再校验输入预算并收敛 maxTokens。 */
-  async function prepareModelRequestForTurn(
-    ctx: TurnContext<TState>,
-    target: ResolvedModelTarget
-  ): Promise<{ modelRequest: ModelRequest; estimatedTokens: number }> {
-    const modelRequest = await prepareTurnRequest(ctx, target);
-    ctx.modelRequest = modelRequest;
-    const estimate = estimateModelContext(modelRequest, ctx.turnAdapter, target.cacheIdentity);
+  async function prepareModelRequestForTurn(ctx: TurnContext<TState>, target: ResolvedModelTarget): Promise<number> {
+    const { request: modelRequest, estimate } = await prepareTurnRequest(ctx, target);
     const estimatedTokens = estimate.tokens;
     if (
       target.contextWindow &&
@@ -520,7 +520,8 @@ export function createTurnContextManager<TState>(deps: TurnContextDeps<TState>) 
       );
     }
     modelRequest.maxTokens = resolveOutputLimit(ctx, target, modelRequest.maxTokens ?? DEFAULT_OUTPUT_TOKENS, estimate);
-    return { modelRequest, estimatedTokens };
+    ctx.modelRequest = modelRequest;
+    return estimatedTokens;
   }
 
   /** 将用户输入与图片附件构造为 ContentBlock，并在配置 BlobStore 时外部化媒体内容。 */

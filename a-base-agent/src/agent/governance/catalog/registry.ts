@@ -53,6 +53,13 @@ export class CatalogRegistry<TState = unknown> {
   private entries = new Map<string, CatalogEntry>();
   private bm25 = new WeightedBm25Index();
   private dirtyIndex = false;
+  private revision = 0;
+
+  /** 治理依赖工具与技能正文，不能用可能延迟或省略正文的摘要版本作缓存键。 */
+  get governanceRevision(): number {
+    return this.revision;
+  }
+
   readonly summaryCache = new DomainSummaryCache();
 
   private readonly modeRegistry: ModeRegistry;
@@ -167,6 +174,7 @@ export class CatalogRegistry<TState = unknown> {
       [...nextEntries.values()],
       Boolean(added.length || updated.length || removed.length)
     );
+    this.revision++;
     this.tools = nextTools;
     this.entries = nextEntries;
     this.toolSources.set(sourceId, {
@@ -207,6 +215,7 @@ export class CatalogRegistry<TState = unknown> {
     if (!this.skills.delete(name)) {
       return;
     }
+    this.revision++;
     this.entries.delete(this.entryKey('skill', name));
     this.dirtyIndex = true;
     this.summaryCache.scheduleRecompute(() => this.listEntries());
@@ -216,6 +225,7 @@ export class CatalogRegistry<TState = unknown> {
       throw new Error(`技能 "${skill.name}" 与已有工具重名`);
     }
     this.skills.set(skill.name, structuredClone(skill));
+    this.revision++;
     const entry: CatalogEntry = {
       kind: 'skill',
       name: skill.name,
@@ -256,6 +266,7 @@ export class CatalogRegistry<TState = unknown> {
   }
 
   syncModesFromRegistry(): void {
+    this.revision++;
     for (const key of Array.from(this.entries.keys())) {
       if (key.startsWith('mode:')) {
         this.entries.delete(key);

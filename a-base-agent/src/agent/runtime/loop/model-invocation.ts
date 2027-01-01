@@ -11,10 +11,9 @@ import type {
 import { addUsage } from '#agent/protocol/usage.ts';
 import {
   captureContextMeasurement,
-  estimateModelContext,
+  estimateCommittedContext,
   modelInputBudget,
 } from '#agent/runtime/context/context-window.ts';
-import { isEphemeralMessage } from '#agent/runtime/context/ephemeral-messages.ts';
 import { callBudgetTokens } from '#agent/runtime/guards/usage.ts';
 import { streamTurnWithRetry } from './model-stream.ts';
 import type { AgentRuntimeConfig } from './runtime-config.ts';
@@ -48,18 +47,16 @@ interface ModelInvokerDeps<TState> {
 export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
   const { config, turnContext } = deps;
 
-  /**
-   * 发起一轮流式调用：检查上下文与 token 预算、收紧输出上限，再交给带重试的流式调用。
-   * 通过 ctx.modelRequest 把最终请求回传给调用方，供提交消息时记录模型与用量。
-   */
-  async function streamTurn(ctx: TurnContext<TState>, target: ResolvedModelTarget): Promise<TurnStreamResult> {
-    const { modelRequest, estimatedTokens } = await turnContext.prepareModelRequestForTurn(ctx, target);
-
+  function streamTurn(
+    ctx: TurnContext<TState>,
+    target: ResolvedModelTarget,
+    estimatedTokens: number
+  ): Promise<TurnStreamResult> {
     return streamTurnWithRetry<TState>(config, {
       runId: ctx.run.runId,
       turnIndex: ctx.turnIndex,
       adapter: ctx.turnAdapter,
-      request: modelRequest,
+      request: ctx.modelRequest,
       retryMode: !ctx.run.progress.fallbackInUse && config.resolveFallbackModel ? 'with-fallback' : 'session',
       async commitPartialAttempt(response) {
         await commitAssistantResponse(ctx, response, target);
@@ -80,8 +77,9 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
     ctx: TurnContext<TState>,
     target: ResolvedModelTarget
   ): Promise<TurnStreamResult> {
+    const estimatedTokens = await turnContext.prepareModelRequestForTurn(ctx, target);
     try {
-      return await streamTurn(ctx, target);
+      return await streamTurn(ctx, target, estimatedTokens);
     } catch (error) {
       if (
         !(error instanceof RuntimeFailure) ||
@@ -95,13 +93,7 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
       const inputBudget = target.contextWindow
         ? modelInputBudget(target.contextWindow, undefined, config.contextPolicy)
         : 0;
-      const compacted = await turnContext.compactNow(
-        ctx,
-        target,
-        'overflow',
-        estimateModelContext(ctx.modelRequest, ctx.turnAdapter, target.cacheIdentity).tokens,
-        inputBudget
-      );
+      const compacted = await turnContext.compactNow(ctx, target, 'overflow', estimatedTokens, inputBudget);
       if (!compacted) {
         throw error;
       }
@@ -113,7 +105,8 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
         reason: 'context_overflow',
         attempt: 1,
       });
-      return streamTurn(ctx, target);
+      const rebuiltTokens = await turnContext.prepareModelRequestForTurn(ctx, target);
+      return streamTurn(ctx, target, rebuiltTokens);
     }
   }
 
@@ -214,9 +207,8 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
       }
     );
     if (message.contextMeasurement && config.onContextEstimate) {
-      const history = modelRequest.messages.filter((item) => !isEphemeralMessage(item));
       config.onContextEstimate(
-        estimateModelContext({ ...modelRequest, messages: [...history, message] }, turnAdapter, target.cacheIdentity),
+        estimateCommittedContext(modelRequest, message, turnAdapter, target.cacheIdentity),
         target
       );
     }

@@ -232,7 +232,9 @@ export class AgentService<TState = unknown> {
         this.runLifecycle.launchRun(sessionId, request, { subagent }),
     });
     // 所有可能失败的配置初始化完成后才订阅，避免构造失败遗留监听器。
-    this.detachTaskListener = this.taskManager.addListener(this.taskListener());
+    if (this.isBackgroundTasksEnabled()) {
+      this.detachTaskListener = this.taskManager.addListener(this.taskListener());
+    }
   }
 
   /** 后台任务的生命周期事件：转成会话事件，并按完成策略决定是否唤醒主会话。 */

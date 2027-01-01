@@ -11,6 +11,25 @@ import type {
 import { normalizeUsage } from '#agent/protocol/usage.ts';
 import { readErrorSignal, readUpstreamError } from '#agent/model/upstream-error.ts';
 
+/** 首次实际调用时加载 SDK 模块；模块加载失败按不可重试的配置错误报告，保留原因。 */
+export async function loadSdkModule<T>(protocolLabel: string, load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    throw new InvalidModelRequest(`${protocolLabel} SDK 加载失败，请检查底座安装是否完整。`, { cause: error });
+  }
+}
+
+/** 取消发生在 SDK 加载完成前时，不再向尚未发出的请求追加等待。 */
+export function abortedStreamEvent(protocol: ProtocolFamily): ModelStreamEvent {
+  return {
+    type: 'done',
+    stopReason: 'aborted',
+    usage: normalizeUsage({ inputTokens: 0, outputTokens: 0 }, protocol),
+    usageReported: false,
+  };
+}
+
 /** 适配器在请求发出前发现的配置错误，原样重发无法恢复。 */
 export class InvalidModelRequest extends Error {
   readonly code = 'INVALID_REQUEST';

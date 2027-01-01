@@ -164,40 +164,58 @@ function modelRoute(adapter: ModelAdapter, cacheIdentity?: string): string {
 }
 
 /** Blob 水合不会改变投影身份；运行时临时尾消息不属于可复用的持久前缀。 */
-function prefixHash(request: ModelRequest, messages: InternalMessage[]): string {
-  const content = messages
-    .filter((message) => !isEphemeralMessage(message))
-    .map((message) => ({
-      id: message.id,
-      role: message.role,
-      content: message.content.map((block) => {
-        if (block.type === 'image' && block.blobId) {
-          return { type: block.type, mimeType: block.mimeType, blobId: block.blobId };
-        }
-        if (block.type === 'tool_result') {
-          return {
-            ...block,
-            content: block.content.map((part) =>
-              part.type === 'image' && part.blobId
-                ? { type: part.type, mimeType: part.mimeType, blobId: part.blobId }
-                : part
-            ),
-          };
-        }
-        return block;
-      }),
-    }));
+function projectPrefixMessage(message: InternalMessage) {
+  return {
+    id: message.id,
+    role: message.role,
+    content: message.content.map((block) => {
+      if (block.type === 'image' && block.blobId) {
+        return { type: block.type, mimeType: block.mimeType, blobId: block.blobId };
+      }
+      if (block.type === 'tool_result') {
+        return {
+          ...block,
+          content: block.content.map((part) =>
+            part.type === 'image' && part.blobId
+              ? { type: part.type, mimeType: part.mimeType, blobId: part.blobId }
+              : part
+          ),
+        };
+      }
+      return block;
+    }),
+  };
+}
+
+function prefixRequestHead(request: ModelRequest): string {
+  const empty = JSON.stringify({
+    system: request.systemPrompts,
+    tools: request.tools,
+    reasoningEffort: request.reasoningEffort,
+    outputSchema: request.outputSchema,
+    providerOptions: request.providerOptions,
+    messages: [],
+  });
+  // 去掉空数组的 `]}`，保留数组开头 `[`，后续逐条拼接与 JSON.stringify 完整数组相同的字节。
+  return empty.slice(0, -2);
+}
+
+/** 序列化半开区间，去掉数组括号；空段不占分隔符。 */
+function serializePrefixRange(messages: InternalMessage[], start: number, end: number): string {
+  const content = [];
+  for (let i = start; i < end; i++) {
+    if (!isEphemeralMessage(messages[i])) {
+      content.push(projectPrefixMessage(messages[i]));
+    }
+  }
+  return JSON.stringify(content).slice(1, -1);
+}
+
+function prefixHash(head: string, messages: InternalMessage[], end: number): string {
   return createHash('sha256')
-    .update(
-      JSON.stringify({
-        system: request.systemPrompts,
-        tools: request.tools,
-        reasoningEffort: request.reasoningEffort,
-        outputSchema: request.outputSchema,
-        providerOptions: request.providerOptions,
-        messages: content,
-      })
-    )
+    .update(head)
+    .update(serializePrefixRange(messages, 0, end))
+    .update(']}')
     .digest('hex');
 }
 
@@ -215,11 +233,41 @@ export function captureContextMeasurement(
     estimatedInputTokens,
     maxOutputTokens: request.maxTokens,
     ...(imageUsageSpike ? { imageUsageSpike } : {}),
-    prefixHash: prefixHash(request, request.messages),
+    prefixHash: prefixHash(prefixRequestHead(request), request.messages, request.messages.length),
     route: modelRoute(adapter, cacheIdentity),
     model: request.model,
     protocol: adapter.protocol,
   };
+}
+
+function measuredUsage(message: InternalMessage): number {
+  return message.usage && !message.contextMeasurement?.imageUsageSpike
+    ? usageTokens(normalizeUsage(message.usage, message.protocol))
+    : 0;
+}
+
+function measuredEstimate(
+  measurementMessageId: string,
+  measuredTokens: number,
+  estimatedTokens: number
+): ContextUsageEstimate {
+  return { tokens: measuredTokens + estimatedTokens, measuredTokens, estimatedTokens, measurementMessageId };
+}
+
+/** 只用于本次请求刚提交的测量，前缀已在提交时计算；历史数据仍须逐点验真。 */
+export function estimateCommittedContext(
+  request: ModelRequest,
+  message: InternalMessage,
+  adapter: ModelAdapter,
+  cacheIdentity?: string
+): ContextUsageEstimate {
+  const tokens = message.contextMeasurement && measuredUsage(message);
+  if (tokens) {
+    return measuredEstimate(message.id, tokens, 0);
+  }
+  const messages = request.messages.filter((item) => !isEphemeralMessage(item));
+  messages.push(message);
+  return estimateModelContext({ ...request, messages }, adapter, cacheIdentity);
 }
 
 export function estimateModelContext(
@@ -228,34 +276,63 @@ export function estimateModelContext(
   cacheIdentity?: string
 ): ContextUsageEstimate {
   const route = modelRoute(adapter, cacheIdentity);
-  for (let i = request.messages.length - 1; i >= 0; i--) {
-    const message = request.messages[i]!;
-    const measurement = message.contextMeasurement;
-    if (
-      !measurement ||
-      measurement.imageUsageSpike ||
-      !message.usage ||
-      measurement.model !== request.model ||
-      measurement.protocol !== adapter.protocol ||
-      measurement.route !== route
-    ) {
-      continue;
+  const { messages } = request;
+  function isCandidate({ contextMeasurement: measurement, usage }: InternalMessage): boolean {
+    return (
+      !!measurement &&
+      !!usage &&
+      !measurement.imageUsageSpike &&
+      measurement.model === request.model &&
+      measurement.protocol === adapter.protocol &&
+      measurement.route === route
+    );
+  }
+  let latest = messages.length - 1;
+  while (latest >= 0 && !isCandidate(messages[latest])) {
+    latest--;
+  }
+  if (latest >= 0) {
+    const head = prefixRequestHead(request);
+    const last = messages[latest];
+    // 最近命中只需一次批量投影，不为每个历史测量点复制摘要状态。
+    if (last.contextMeasurement?.prefixHash === prefixHash(head, messages, latest)) {
+      const tokens = measuredUsage(last);
+      if (tokens > 0) {
+        return measuredEstimate(last.id, tokens, estimateBranchTokens(messages.slice(latest + 1)));
+      }
     }
-    if (measurement.prefixHash !== prefixHash(request, request.messages.slice(0, i))) {
-      continue;
+
+    // 失配后顺序追加互不重叠的区间，保留最后一个有效点，只对它的尾部估算一次。
+    const hash = createHash('sha256').update(head);
+    let start = 0;
+    let hasContent = false;
+    let matched = -1;
+    let measuredTokens = 0;
+    for (let i = 0; i < latest; i++) {
+      const message = messages[i];
+      if (!isCandidate(message)) {
+        continue;
+      }
+      const segment = serializePrefixRange(messages, start, i);
+      start = i;
+      if (segment) {
+        if (hasContent) {
+          hash.update(',');
+        }
+        hash.update(segment);
+        hasContent = true;
+      }
+      if (message.contextMeasurement?.prefixHash === hash.copy().update(']}').digest('hex')) {
+        const tokens = measuredUsage(message);
+        if (tokens > 0) {
+          matched = i;
+          measuredTokens = tokens;
+        }
+      }
     }
-    const measuredTokens = usageTokens(normalizeUsage(message.usage, message.protocol));
-    if (measuredTokens === 0) {
-      continue;
+    if (matched >= 0) {
+      return measuredEstimate(messages[matched].id, measuredTokens, estimateBranchTokens(messages.slice(matched + 1)));
     }
-    // 原请求的临时尾部已经包含在测量里。继续把新尾部计入增量，宁可小幅高估，避免猜测减去未知实际 token。
-    const estimatedTokens = estimateBranchTokens(request.messages.slice(i + 1));
-    return {
-      tokens: measuredTokens + estimatedTokens,
-      measuredTokens,
-      estimatedTokens,
-      measurementMessageId: message.id,
-    };
   }
   const estimatedTokens = estimateModelRequestTokens(request);
   return { tokens: estimatedTokens, measuredTokens: 0, estimatedTokens };

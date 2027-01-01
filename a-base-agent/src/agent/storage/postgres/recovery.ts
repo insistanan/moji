@@ -8,7 +8,7 @@ import type {
   TokenUsage,
 } from '#agent/protocol/types.ts';
 import type { NewMessage } from '../session-repository.ts';
-import { classifyInterruptedRun, interruptedToolCalls } from '../interrupted-run.ts';
+import { classifyInterruptedRun } from '../interrupted-run.ts';
 import { modelCalls } from './model-calls.ts';
 import type { Sql } from './database.ts';
 
@@ -35,28 +35,17 @@ export async function recover(
       `UPDATE tool_executions SET status='interrupted',finished_at=$2 WHERE run_id=$1 AND status IN ('pending_approval','in_flight')`,
       [id, Date.now()]
     );
-    const intentsByCall = new Map(intents.rows.map((intent) => [intent.call_id, intent]));
-    const calls = interruptedToolCalls(leaf, intentsByCall);
     const { content, error } = classifyInterruptedRun(
-      calls.map((call) => {
-        const intent = intentsByCall.get(call.id);
-        return {
-          toolCallId: call.id,
-          calledToolName: call.name,
-          ...(intent
-            ? {
-                intent: {
-                  toolName: intent.name,
-                  readOnly: intent.read_only,
-                  inFlight: intent.status === 'in_flight',
-                },
-              }
-            : {}),
-        };
-      }),
+      leaf,
+      new Map(
+        intents.rows.map((row) => [
+          row.call_id,
+          { toolName: row.name, readOnly: row.read_only, inFlight: row.status === 'in_flight' },
+        ])
+      ),
       { reliableJournal: true }
     );
-    if (calls.length) {
+    if (content.length) {
       const message = await insertMessage(sql, {
         id: randomUUID(),
         sessionId,

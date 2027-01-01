@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentError, InternalMessage, RunStatus, TokenUsage } from '#agent/protocol/types.ts';
-import { classifyInterruptedRun, interruptedToolCalls } from '#agent/storage/interrupted-run.ts';
+import { classifyInterruptedRun } from '#agent/storage/interrupted-run.ts';
 import type { NewMessage } from '#agent/storage/session-repository.ts';
 import { mapMessage, mapRunRecord, type RawMessageRow, type RawRunRow } from './codecs.ts';
 import { writeRunEvent } from './events.ts';
@@ -49,31 +49,20 @@ export function recoverInterruptedRuns(ctx: SqliteRecoveryContext): void {
         read_only: number;
         status: string;
       }[];
-      const byCall = new Map(intents.map((intent) => [intent.tool_call_id, intent]));
       statements
         .get(`
         UPDATE tool_executions SET status = 'interrupted', finished_at = ?
         WHERE run_id = ? AND status IN ('pending_approval', 'in_flight')
       `)
         .run(Date.now(), run.id);
-      const calls = interruptedToolCalls(leaf?.role === 'assistant' ? mapMessage(leaf) : null, byCall);
       const { content, error } = classifyInterruptedRun(
-        calls.map((call) => {
-          const intent = byCall.get(call.id);
-          return {
-            toolCallId: call.id,
-            calledToolName: call.name,
-            ...(intent
-              ? {
-                  intent: {
-                    toolName: intent.tool_name,
-                    readOnly: intent.read_only === 1,
-                    inFlight: intent.status === 'in_flight',
-                  },
-                }
-              : {}),
-          };
-        }),
+        leaf?.role === 'assistant' ? mapMessage(leaf) : null,
+        new Map(
+          intents.map((row) => [
+            row.tool_call_id,
+            { toolName: row.tool_name, readOnly: row.read_only === 1, inFlight: row.status === 'in_flight' },
+          ])
+        ),
         { reliableJournal: run.tool_journal_enabled === 1 }
       );
       if (leaf?.role === 'assistant' && content.length) {

@@ -40,6 +40,18 @@ export interface GenerateResult {
   usageComplete: boolean;
 }
 
+/** 独立文本推理的持有者：只依赖模型解析，不创建会话、仓储或服务；close 中止尚未完成的调用。 */
+export function createTextGenerator(
+  resolve: (selection: ModelSelection) => ResolvedModelTarget,
+  closingMessage = 'Text generator is closing'
+) {
+  const shutdown = new AbortController();
+  return {
+    generate: (input: GenerateRequest) => generateText(resolve, shutdown.signal, input),
+    close: () => shutdown.abort(new Error(closingMessage)),
+  };
+}
+
 /** 复用单轮推理，不创建会话、触发工具循环或向运行事件流发布内容。 */
 export async function generateText(
   resolve: (selection: ModelSelection) => ResolvedModelTarget,

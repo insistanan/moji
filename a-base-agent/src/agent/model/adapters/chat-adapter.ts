@@ -19,10 +19,12 @@ import type { ModelAdapter } from '#agent/model/adapter.ts';
 import { normalizeChatResponsesBaseURL } from '#agent/model/url-utils.ts';
 import {
   adapterRequestOptions,
+  abortedStreamEvent,
   contentFilterError,
   finishStreamOnError,
   InvalidModelRequest,
   joinTextBlocks,
+  loadSdkModule,
   parseToolArguments,
   withPromptCacheFallback,
 } from '#agent/model/adapters/shared.ts';
@@ -39,19 +41,21 @@ export class ChatAdapter implements ModelAdapter {
     this.baseURL = options.baseURL;
   }
 
-  /** 惰性创建 SDK 客户端；凭证由调用方注入，缺失时直接报错。 */
+  /** 首次实际调用时才加载 SDK 并创建客户端；并发首调共用同一次初始化。凭证缺失或加载失败直接报错。 */
   private async getClient(): Promise<OpenAI> {
-    if (!this.client) {
-      if (!this.apiKey) {
-        throw new InvalidModelRequest('OpenAI 兼容协议的 API Key 未配置。');
-      }
-      const { default: OpenAI } = await import('openai');
-      this.client ??= new OpenAI({
-        apiKey: this.apiKey,
-        baseURL: normalizeChatResponsesBaseURL(this.baseURL),
-        maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
-      });
+    if (this.client) {
+      return this.client;
     }
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new InvalidModelRequest('OpenAI 兼容协议的 API Key 未配置。');
+    }
+    const { default: OpenAIClient } = await loadSdkModule('OpenAI', () => import('openai'));
+    this.client ??= new OpenAIClient({
+      apiKey,
+      baseURL: normalizeChatResponsesBaseURL(this.baseURL),
+      maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
+    });
     return this.client;
   }
 
@@ -60,8 +64,10 @@ export class ChatAdapter implements ModelAdapter {
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const client = await this.getClient();
-
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
     const messages = this.toChatMessages(request.systemPrompts, request.messages);
     const tools: ChatCompletionTool[] = request.tools.map((t) => ({
       type: 'function',
@@ -84,6 +90,13 @@ export class ChatAdapter implements ModelAdapter {
 
     const sessionId = request.sessionId?.trim();
     const requestOptions = adapterRequestOptions(request);
+
+    // 加载期间被取消时不再发请求，按既有中止语义结束。
+    const client = await this.getClient();
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
 
     try {
       const stream = await this.openStream(client, request, messages, tools, sessionId, requestOptions);

@@ -1,7 +1,15 @@
 import { isBuiltin } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
-import { codeTokens, readImports, resolveImport, sourceFiles } from './import-graph.ts';
+import {
+  codeTokens,
+  analyzeEntry,
+  entryPaths,
+  type ClassifiedImport,
+  classifiedImportsOf,
+  resolveImport,
+  sourceFiles,
+} from './import-graph.ts';
 
 const agent = 'src/agent/';
 const publicEntries = new Set([`${agent}index.ts`, `${agent}client/index.ts`]);
@@ -114,7 +122,7 @@ export function sourceViolations(file: string, source: string): string[] {
     }
     if (
       file !== `${agent}model/models-store.ts` &&
-      (tokens.slice(i, i + 3).join('') === 'process.env' ||
+      ((tokens[i] === 'process' && tokens[i + 1] === '.' && tokens[i + 2] === 'env') ||
         (tokens[i] === 'process' && tokens[i + 1] === '[' && ["'env'", '"env"'].includes(tokens[i + 2])))
     ) {
       violations.add('12：底座环境配置只在 ModelsStore 解析，其余配置由装配传入');
@@ -128,14 +136,46 @@ export function checkBoundaries(root = process.cwd()): string[] {
     'server.ts',
     ...['src', 'tests', 'hosts', 'examples'].flatMap((directory) => sourceFiles(root, directory)),
   ];
-  return files.flatMap((file) => {
-    const found = readImports(root, file).flatMap(({ specifier, line }) => {
+  const graph = new Map<string, ClassifiedImport[]>();
+  const violations = files.flatMap((file) => {
+    const source = readFileSync(resolve(root, file), 'utf8');
+    const imports = classifiedImportsOf(source);
+    graph.set(file, imports);
+    const found = imports.flatMap(({ specifier, line }) => {
       const rule = boundaryViolation(file, specifier);
       return rule ? [`${file}:${line} -> ${specifier} -> ${rule}`] : [];
     });
-    const source = readFileSync(resolve(root, file), 'utf8');
     return [...found, ...sourceViolations(file, source).map((message) => `${file} -> ${message}`)];
   });
+  const budgets = { client: 12, generate: 30, loop: 45 };
+  for (const [name, entry] of Object.entries(entryPaths)) {
+    if (!graph.has(entry)) {
+      continue;
+    }
+    const report = analyzeEntry(entry, (file) => graph.get(file) ?? []);
+    for (const edge of report.externalDependencies) {
+      if (
+        (edge.kind === 'value' || edge.kind === 'reexport') &&
+        /^(?:@anthropic-ai\/sdk|@google\/genai|openai)(?:\/|$)/.test(edge.specifier)
+      ) {
+        violations.push(`${edge.path.join(' -> ')} -> 13：厂商 SDK 只能在首次实际调用时动态加载`);
+      }
+    }
+    if (name === 'generate' || name === 'loop') {
+      for (const [file, path] of Object.entries(report.paths)) {
+        if (/^src\/agent\/(?:storage\/(?:sqlite|postgres)\/|extensions\/|application\/service\/)/.test(file)) {
+          violations.push(`${path.join(' -> ')} -> 14：轻量路径禁止加载具体仓储、会话服务和扩展`);
+        }
+      }
+    }
+    const limit = budgets[name as keyof typeof budgets];
+    if (limit && report.staticFilesCount > limit) {
+      violations.push(
+        `${entry} -> 15：静态依赖 ${report.staticFilesCount} 超过预算 ${limit}`
+      );
+    }
+  }
+  return violations;
 }
 
 if (import.meta.main) {

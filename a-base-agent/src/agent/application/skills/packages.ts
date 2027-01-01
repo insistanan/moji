@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { unzipSync } from 'fflate';
-import { parse } from 'yaml';
 import { z } from 'zod';
 import type { SkillDefinition } from '#agent/protocol/types.ts';
 
@@ -40,7 +38,7 @@ function valid(path: string) {
     throw Error('非法包路径：' + path);
   }
 }
-function unpack(files: Files) {
+async function unpack(files: Files) {
   const entries = new Map<string, Buffer>();
   let total = 0;
   function check(path: string, bytes: number) {
@@ -52,6 +50,7 @@ function unpack(files: Files) {
   }
   const names = Object.keys(files);
   if (names.length === 1 && names[0].toLowerCase().endsWith('.zip')) {
+    const { unzipSync } = await import('fflate');
     const archive = unzipSync(Buffer.from(files[names[0]], 'base64'), {
       filter: (f) => {
         if (f.name.endsWith('/')) {
@@ -74,8 +73,8 @@ function unpack(files: Files) {
   return entries;
 }
 
-export function packages(files: Files) {
-  const entries = unpack(files);
+export async function packages(files: Files) {
+  const entries = await unpack(files);
   const roots = [...entries.keys()]
     .filter((n) => /(^|\/)SKILL\.md$/.test(n))
     .map((n) => n.slice(0, -8))
@@ -83,6 +82,7 @@ export function packages(files: Files) {
   if (!roots.length) {
     throw Error('请选择 SKILL.md、技能目录或 ZIP');
   }
+  const { parse } = await import('yaml');
   return roots.map((prefix) => {
     const text = new TextDecoder('utf-8', { fatal: true })
       .decode(entries.get(prefix + 'SKILL.md'))
