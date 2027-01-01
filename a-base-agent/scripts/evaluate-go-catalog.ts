@@ -5,16 +5,20 @@
 import { z } from 'zod';
 import {
   createAgentKernel,
+  createBuiltinModes,
   defineTool,
   type CatalogSearchResponse,
   type ModelAdapter,
   type SkillDefinition,
   type ToolDefinition,
 } from '#agent/index.ts';
-import { CatalogRegistry, CatalogSearch, ModeRegistry } from '#agent/governance/index.ts';
-import type { BranchGovernanceState } from '#agent/governance/branch-state.ts';
-import { tokenizeHybrid } from '#agent/core/text-similarity.ts';
-import { createBuiltinModes } from '#agent/governance/modes/builtin-modes.ts';
+import {
+  type BranchGovernanceState,
+  CatalogRegistry,
+  CatalogSearch,
+  ModeRegistry,
+  tokenizeHybrid,
+} from '#agent/evaluation.ts';
 import { workspaceTools } from '../hosts/go-app/sidecar/workspace-tools.ts';
 
 function createEmptyBranchState(activeModeId: string | null): BranchGovernanceState {

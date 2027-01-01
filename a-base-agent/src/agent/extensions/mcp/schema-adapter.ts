@@ -59,18 +59,7 @@ export function convertMcpCallResult(result: McpCallToolResult): ToolExecutionOu
       continue;
     }
     if (item.type === 'resource' && isPlainRecord(item.resource)) {
-      const resource = item.resource as { uri?: string; mimeType?: string; text?: string; blob?: string };
-      if (typeof resource.text === 'string') {
-        parts.push({
-          type: 'text',
-          text: resource.uri ? `[resource: ${resource.uri}]\n${resource.text}` : resource.text,
-        });
-      } else {
-        parts.push({
-          type: 'text',
-          text: `[resource: ${resource.uri ?? 'unknown'}${resource.mimeType ? ` (${resource.mimeType})` : ''}]`,
-        });
-      }
+      parts.push(formatResource(item.resource));
       continue;
     }
     parts.push({ type: 'text', text: JSON.stringify(item) });
@@ -85,5 +74,18 @@ export function convertMcpCallResult(result: McpCallToolResult): ToolExecutionOu
     content: parts,
     ...(result.isError ? { isError: true } : {}),
     ...(result.structuredContent !== undefined ? { metadata: { structuredContent: result.structuredContent } } : {}),
+  };
+}
+
+function formatResource(resource: { uri?: string; mimeType?: string; text?: string }): ToolResultPart {
+  if (typeof resource.text === 'string') {
+    return {
+      type: 'text',
+      text: resource.uri ? `[resource: ${resource.uri}]\n${resource.text}` : resource.text,
+    };
+  }
+  return {
+    type: 'text',
+    text: `[resource: ${resource.uri ?? 'unknown'}${resource.mimeType ? ` (${resource.mimeType})` : ''}]`,
   };
 }

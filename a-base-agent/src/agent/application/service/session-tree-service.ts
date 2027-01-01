@@ -175,23 +175,7 @@ export function createSessionTreeService<TState>(deps: SessionTreeDeps<TState>) 
     });
   }
 
-  /**
-   * 从源会话的当前分支（或指定节点）分叉出一个新的用户会话。
-   * 支持在源会话运行中安全分叉：自动截掉末尾未闭合的 tool_call，不占用源会话运行锁。
-   * kind = 'side' 时受最大三层深度限制（根 0 → 侧边 1 → 侧边 2）。
-   */
-  async function forkSession(
-    sourceSessionId: string,
-    request: ForkSessionRequest = {}
-  ): Promise<ForkSessionResult<TState>> {
-    deps.assertOpen();
-    const repo = deps.config.repo;
-    if (!repo.createForkedSession) {
-      throw new AgentServiceError('FORK_UNSUPPORTED', '当前会话存储不支持分叉会话', 501);
-    }
-    const source = await deps.requireSession(sourceSessionId);
-    deps.assertUserManagedSession(source);
-
+  function forkIdentity(source: SessionRecord<TState>, request: ForkSessionRequest) {
     const kind = request.kind ?? 'side';
     const nextDepth = (source.side?.depth ?? 0) + 1;
     if (kind === 'side' && nextDepth > MAX_SIDE_SESSION_DEPTH) {
@@ -209,15 +193,10 @@ export function createSessionTreeService<TState>(deps: SessionTreeDeps<TState>) 
     if (!SESSION_ID_PATTERN.test(newSessionId) || !title) {
       throw new AgentServiceError('INVALID_SESSION', '会话 ID 或标题无效');
     }
+    return { kind, nextDepth, newSessionId, title };
+  }
 
-    const sourcePath =
-      request.leafMessageId !== undefined
-        ? buildPathToMessage(await repo.getAllSessionMessages(sourceSessionId), request.leafMessageId)
-        : await repo.getActiveBranchMessages(sourceSessionId);
-    if (!sourcePath) {
-      throw new AgentServiceError('BRANCH_TARGET_NOT_FOUND', `分叉起点节点不存在：${request.leafMessageId}`, 404);
-    }
-
+  function copyBranch(source: SessionRecord<TState>, sourcePath: InternalMessage[], newSessionId: string) {
     const safePath = trimToSafeBranchPrefix(sourcePath);
     const idMap = new Map<string, string>();
     const clonedMessages: InternalMessage[] = [];
@@ -249,6 +228,40 @@ export function createSessionTreeService<TState>(deps: SessionTreeDeps<TState>) 
       source.contextSummary && source.contextSummaryUntilId ? (idMap.get(source.contextSummaryUntilId) ?? null) : null;
     const sourceLeafMessageId = safePath.at(-1)?.id ?? null;
     const forkBoundaryMessageId = clonedMessages.at(-1)?.id ?? null;
+    return { clonedMessages, mappedSummaryUntilId, sourceLeafMessageId, forkBoundaryMessageId };
+  }
+
+  /**
+   * 从源会话的当前分支（或指定节点）分叉出一个新的用户会话。
+   * 支持在源会话运行中安全分叉：自动截掉末尾未闭合的 tool_call，不占用源会话运行锁。
+   * kind = 'side' 时受最大三层深度限制（根 0 → 侧边 1 → 侧边 2）。
+   */
+  async function forkSession(
+    sourceSessionId: string,
+    request: ForkSessionRequest = {}
+  ): Promise<ForkSessionResult<TState>> {
+    deps.assertOpen();
+    const repo = deps.config.repo;
+    if (!repo.createForkedSession) {
+      throw new AgentServiceError('FORK_UNSUPPORTED', '当前会话存储不支持分叉会话', 501);
+    }
+    const source = await deps.requireSession(sourceSessionId);
+    deps.assertUserManagedSession(source);
+
+    const { kind, nextDepth, newSessionId, title } = forkIdentity(source, request);
+    const sourcePath =
+      request.leafMessageId !== undefined
+        ? buildPathToMessage(await repo.getAllSessionMessages(sourceSessionId), request.leafMessageId)
+        : await repo.getActiveBranchMessages(sourceSessionId);
+    if (!sourcePath) {
+      throw new AgentServiceError('BRANCH_TARGET_NOT_FOUND', `分叉起点节点不存在：${request.leafMessageId}`, 404);
+    }
+
+    const { clonedMessages, mappedSummaryUntilId, sourceLeafMessageId, forkBoundaryMessageId } = copyBranch(
+      source,
+      sourcePath,
+      newSessionId
+    );
     const side =
       kind === 'side'
         ? {
@@ -259,7 +272,6 @@ export function createSessionTreeService<TState>(deps: SessionTreeDeps<TState>) 
             forkBoundaryMessageId,
           }
         : undefined;
-
     return deps.activity.reserve(newSessionId, { id: randomUUID(), kind: 'extension' }, async () => {
       if (await repo.getSession(newSessionId)) {
         throw new AgentServiceError('SESSION_EXISTS', '会话已存在', 409);

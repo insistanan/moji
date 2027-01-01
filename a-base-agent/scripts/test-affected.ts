@@ -13,6 +13,8 @@ const fullSuite = new Set([
   'src/agent/protocol/types.ts',
   'src/agent/index.ts',
   'src/agent/client/index.ts',
+  'src/agent/transport.ts',
+  'src/server/index.ts',
 ]);
 
 export function allTests(root: string): string[] {
@@ -71,7 +73,7 @@ function runNode(args: string[]): boolean {
   return process.exitCode === 0;
 }
 
-function main(args: string[]): void {
+function parseArguments(args: string[]) {
   let base: string | undefined;
   let files: string[] | undefined;
   let dryRun = false;
@@ -87,6 +89,11 @@ function main(args: string[]): void {
       throw new Error(`Invalid argument: ${arg}`);
     }
   }
+  return { base, files, dryRun };
+}
+
+function main(args: string[]): void {
+  const { base, files, dryRun } = parseArguments(args);
   const changed = files ?? [
     ...gitFiles(['diff', '--name-only', '--no-renames', '-z', base ? `${base}...HEAD` : 'HEAD', '--']),
     ...(!base ? gitFiles(['ls-files', '--others', '--exclude-standard', '-z']) : []),

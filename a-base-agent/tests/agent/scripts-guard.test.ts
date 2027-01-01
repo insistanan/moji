@@ -56,6 +56,25 @@ test('核心各层禁止依赖具体扩展，扩展仍可使用公开接缝 @gua
   assert.equal(boundaryViolation('examples/custom-extension.ts', '#agent/index.ts'), undefined);
 });
 
+test('HTTP 装配、客户端与离线评测使用各自入口 @guardrail', () => {
+  for (const file of ['server.ts', 'hosts/go-app/sidecar/main.ts', 'benchmarks/run.ts']) {
+    assert.equal(boundaryViolation(file, '#server/index.ts'), undefined);
+    assert.match(boundaryViolation(file, '#server/routes/events.ts') ?? '', /^17：/);
+  }
+  for (const file of ['src/agent/index.ts', 'src/cli/main.ts']) {
+    assert.match(boundaryViolation(file, '#server/index.ts') ?? '', /^21：/);
+  }
+  assert.equal(boundaryViolation('src/server/routes/traces.ts', '#agent/transport.ts'), undefined);
+  assert.match(boundaryViolation('src/server/routes/traces.ts', '#agent/storage/trace-store.ts') ?? '', /^1：/);
+  assert.match(boundaryViolation('src/server/routes/misc.ts', '#agent/storage/media-codec.ts') ?? '', /^1：/);
+  assert.match(boundaryViolation('hosts/app.ts', '#agent/transport.ts') ?? '', /^1：/);
+  assert.equal(boundaryViolation('src/cli/main.ts', '#agent/client/index.ts'), undefined);
+  assert.match(boundaryViolation('src/cli/main.ts', '#agent/index.ts') ?? '', /^19：/);
+  assert.equal(boundaryViolation('benchmarks/run.ts', '#agent/evaluation.ts'), undefined);
+  assert.match(boundaryViolation('src/agent/index.ts', './evaluation.ts') ?? '', /^18：/);
+  assert.match(boundaryViolation('scripts/inspect-contracts.ts', '#agent/governance/index.ts') ?? '', /^1：/);
+});
+
 test('跨别名目录必须用别名导入，目录内相对导入仍允许 @guardrail', () => {
   assert.match(boundaryViolation('tests/agent/check.test.ts', '../../src/agent/index.ts') ?? '', /^8：/);
   assert.match(boundaryViolation('src/server/routes/check.ts', '../../agent/index.ts') ?? '', /^8：/);
@@ -89,6 +108,9 @@ test('出站网络、环境读取与治理导出由门禁执行，文本不参�
   assert.equal(boundaryViolation('src/agent/model/adapters/check.ts', 'openai'), undefined);
   assert.equal(boundaryViolation('hosts/app.ts', 'node:https'), undefined);
   assert.match(boundaryViolation('src/agent/index.ts', '#agent/governance/catalog/registry.ts') ?? '', /^11：/);
+  const store = 'src/agent/storage/json/mode-store.ts';
+  assert.match(boundaryViolation(store, '../../governance/modes/mode-registry.ts') ?? '', /^16：/);
+  assert.equal(boundaryViolation(store, '#agent/core/mode-config-schema.ts'), undefined);
   const root = mkdtempSync(join(tmpdir(), 'agent-no-text-boundaries-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [file, source] of [
@@ -167,7 +189,15 @@ test('@guardrail 入口沿值再导出报告间接 SDK 路径，不把纯类型�
     provider,
     `import type OpenAI from 'openai'; export type * from '@google/genai'; export const lazy = () => import('openai');`
   );
+  const http = join(root, 'src/server');
+  mkdirSync(http, { recursive: true });
+  writeFileSync(join(http, 'index.ts'), "export * from './routes.ts';");
+  const routes = join(http, 'routes.ts');
+  writeFileSync(routes, "import type { Service } from '#agent/index.ts';");
   assert.deepEqual(checkBoundaries(root), []);
+  writeFileSync(routes, "import { type Service } from '#agent/index.ts';");
+  assert.match(checkBoundaries(root).join('\n'), /src\/server\/routes.ts -> src\/agent\/index.ts -> 20：/);
+  writeFileSync(routes, "import type { Service } from '#agent/index.ts';");
   // Node 24 会保留内联 type 绑定所在的模块边（即使所有绑定都被擦除）。
   for (const declaration of [
     "import {type ClientOptions} from 'openai';",

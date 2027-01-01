@@ -136,6 +136,82 @@ export function exportSession<TState>(ctx: SqliteExportContext<TState>, id: stri
   };
 }
 
+function restoreRuns<TState>(db: DatabaseSync, data: SessionArchive<TState>) {
+  if (!data.runs.length) {
+    return;
+  }
+  const run = db.prepare(
+    'INSERT INTO runs(id,session_id,status,trigger_message_id,leaf_message_id,total_usage_json,error_json,branch_version,started_at,ended_at,tool_journal_enabled) VALUES(?,?,?,?,?,?,?,?,?,?,1)'
+  );
+  for (const r of data.runs) {
+    run.run(
+      r.id,
+      data.session.id,
+      r.status,
+      r.triggerMessageId,
+      r.leafMessageId,
+      r.totalUsage ? JSON.stringify(r.totalUsage) : null,
+      r.error ? JSON.stringify(r.error) : null,
+      data.runBranchVersions[r.id],
+      r.startedAt,
+      r.endedAt
+    );
+  }
+}
+
+function restoreReferences(db: DatabaseSync, items: SessionArchive<unknown>['references']) {
+  if (!items.length) {
+    return;
+  }
+  const reference = db.prepare(`
+    INSERT INTO reference_inbox(
+      id,session_id,anchor_message_id,source_run_id,branch_version,source,reference_key,text,
+      token_count,received_order,created_at,expires_at,status,reason,committed_message_id
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `);
+  for (const item of items) {
+    reference.run(
+      item.id,
+      item.sessionId,
+      item.anchorMessageId,
+      item.sourceRunId ?? null,
+      item.branchVersion,
+      item.source,
+      item.key ?? null,
+      item.text,
+      item.tokenCount,
+      item.receivedOrder,
+      item.createdAt,
+      item.expiresAt,
+      item.status,
+      item.reason ?? null,
+      item.committedMessageId ?? null
+    );
+  }
+}
+
+function restoreExecutions(db: DatabaseSync, sessionId: string, executions: JournalEntry[]) {
+  if (!executions.length) {
+    return;
+  }
+  const execution = db.prepare(
+    'INSERT INTO tool_executions(session_id,run_id,assistant_message_id,tool_call_id,tool_name,read_only,status,started_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)'
+  );
+  for (const x of executions) {
+    execution.run(
+      sessionId,
+      x.runId,
+      x.assistantId,
+      x.callId,
+      x.name,
+      Number(x.readOnly),
+      x.status,
+      x.startedAt,
+      x.finishedAt
+    );
+  }
+}
+
 export function importSession<TState>(ctx: SqliteImportContext, data: SessionArchive<TState>): void {
   const { db } = ctx;
   const s = data.session;
@@ -160,64 +236,9 @@ export function importSession<TState>(ctx: SqliteImportContext, data: SessionArc
     ctx.insertMessage(m);
   }
   db.prepare('UPDATE sessions SET active_leaf_id=?,updated_at=? WHERE id=?').run(s.activeLeafId, s.updatedAt, s.id);
-  const run = db.prepare(
-    'INSERT INTO runs(id,session_id,status,trigger_message_id,leaf_message_id,total_usage_json,error_json,branch_version,started_at,ended_at,tool_journal_enabled) VALUES(?,?,?,?,?,?,?,?,?,?,1)'
-  );
-  for (const r of data.runs) {
-    run.run(
-      r.id,
-      s.id,
-      r.status,
-      r.triggerMessageId,
-      r.leafMessageId,
-      r.totalUsage ? JSON.stringify(r.totalUsage) : null,
-      r.error ? JSON.stringify(r.error) : null,
-      data.runBranchVersions[r.id],
-      r.startedAt,
-      r.endedAt
-    );
-  }
-  const reference = db.prepare(`
-    INSERT INTO reference_inbox(
-      id,session_id,anchor_message_id,source_run_id,branch_version,source,reference_key,text,
-      token_count,received_order,created_at,expires_at,status,reason,committed_message_id
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-  `);
-  for (const item of data.references) {
-    reference.run(
-      item.id,
-      item.sessionId,
-      item.anchorMessageId,
-      item.sourceRunId ?? null,
-      item.branchVersion,
-      item.source,
-      item.key ?? null,
-      item.text,
-      item.tokenCount,
-      item.receivedOrder,
-      item.createdAt,
-      item.expiresAt,
-      item.status,
-      item.reason ?? null,
-      item.committedMessageId ?? null
-    );
-  }
-  const execution = db.prepare(
-    'INSERT INTO tool_executions(session_id,run_id,assistant_message_id,tool_call_id,tool_name,read_only,status,started_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)'
-  );
-  for (const x of data.executions) {
-    execution.run(
-      s.id,
-      x.runId,
-      x.assistantId,
-      x.callId,
-      x.name,
-      Number(x.readOnly),
-      x.status,
-      x.startedAt,
-      x.finishedAt
-    );
-  }
+  restoreRuns(db, data);
+  restoreReferences(db, data.references);
+  restoreExecutions(db, s.id, data.executions);
   for (const a of data.approvals) {
     ctx.writeApproval(a);
   }

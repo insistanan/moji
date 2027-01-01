@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
-import type { ModeStore } from '#agent/governance/modes/mode-store.ts';
-import { modeSchema } from '#agent/governance/modes/mode-config-schema.ts';
+import type { ModeStore } from '../mode-store.ts';
+import { modeSchema } from '#agent/core/mode-config-schema.ts';
 import type { CreateModeRequest } from '#agent/protocol/types.ts';
 import { writeJsonConfig } from './write-config.ts';
 

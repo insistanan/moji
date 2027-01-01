@@ -292,18 +292,7 @@ function renderContextUsage(snapshot) {
   }
 }
 
-function renderInspector() {
-  const snap = state.snapshot;
-  const session = snap?.session;
-  if (!snap) {
-    activityVersion++;
-    for (const key of ['usage', 'traces', 'tasksList', 'loaded']) {
-      $(key).replaceChildren();
-    }
-    $('more').hidden = true;
-  }
-  const controls = runControlState();
-  const locked = controls.locked || controls.running || !!snap?.activeOperation;
+function renderContextMeter(snap) {
   const size = state.model?.contextWindow;
   const tokens = snap?.estimatedTokens ?? 0;
   $('meter').hidden = !size;
@@ -313,8 +302,9 @@ function renderInspector() {
   $('contextEstimateBadge').textContent = '本地约 ' + tokens.toLocaleString() + ' tok';
   renderContextUsage(snap);
   $('messageCount').textContent = (snap?.activeBranch?.length ?? 0) + ' 条消息';
-  renderApprovalMode();
-  $('modeButton').disabled = locked || !state.capabilities;
+}
+
+function renderSessionGrants(session, locked) {
   $('grants').replaceChildren();
   const grants = session?.autoApprovedTools || [];
   for (const tool of grants) {
@@ -326,6 +316,9 @@ function renderInspector() {
     revoke.disabled = locked;
     $('grants').append(revoke);
   }
+}
+
+function renderSubagentLinks(session) {
   const children = $('children');
   children.replaceChildren();
   if (session?.subagent) {
@@ -337,6 +330,10 @@ function renderInspector() {
   if (!children.childElementCount) {
     children.append(createTextEl('span', '暂无子代理', 'muted'));
   }
+}
+
+function renderBranchLinks(snap, locked) {
+  const session = snap?.session;
   const branches = $('branches');
   branches.replaceChildren();
   const history = snap?.allMessages || [];
@@ -358,6 +355,9 @@ function renderInspector() {
     branches.append(item);
   }
   $('btnInspectorTree').disabled = !snap || Boolean(session?.subagent);
+}
+
+function renderSideFamily(session) {
   const sideListEl = $('sideFamilyList');
   if (sideListEl) {
     sideListEl.replaceChildren();
@@ -390,6 +390,27 @@ function renderInspector() {
       }
     }
   }
+}
+
+function renderInspector() {
+  const snap = state.snapshot;
+  const session = snap?.session;
+  if (!snap) {
+    activityVersion++;
+    for (const key of ['usage', 'traces', 'tasksList', 'loaded']) {
+      $(key).replaceChildren();
+    }
+    $('more').hidden = true;
+  }
+  const controls = runControlState();
+  const locked = controls.locked || controls.running || !!snap?.activeOperation;
+  renderContextMeter(snap);
+  renderApprovalMode();
+  $('modeButton').disabled = locked || !state.capabilities;
+  renderSessionGrants(session, locked);
+  renderSubagentLinks(session);
+  renderBranchLinks(snap, locked);
+  renderSideFamily(session);
   const filter = $('runFilter');
   const previous = filter.value;
   filter.replaceChildren(new Option('全部运行', ''));
@@ -458,50 +479,58 @@ async function loadActivity(more = false) {
     return;
   }
   if (usage) {
-    const total = usage.totalUsage;
-    $('usage').replaceChildren();
-    for (const [name, value] of [
-      ['输入', total.inputTokens],
-      ['输出', total.outputTokens],
-      ['缓存读取', total.cacheReadTokens],
-      ['缓存写入', total.cacheWriteTokens],
-      ['推理', total.reasoningTokens],
-      ['未报告用量的调用', usage.unreportedCalls],
-    ]) {
-      if (value == null) {
-        continue;
-      }
-      const row = createTextEl('div', name, 'row-between');
-      row.append(createTextEl('span', value.toLocaleString(), 'mono'));
-      $('usage').append(row);
-    }
+    renderActivityUsage(usage);
   }
   const traces = $('traces');
   if (!more) {
     traces.replaceChildren();
   }
   for (const record of events.records) {
-    const entry = document.createElement('details');
-    const event = record.event;
-    const label =
-      event.type === 'run_finished' && event.activeDurationMs != null
-        ? `工作耗时 ${event.activeDurationMs.toLocaleString()} ms`
-        : event.toolName || event.call?.model || event.toModel || '';
-    const kind = TRACE_EVENT_LABELS[record.type] || '运行事件';
-    const summaryText = [new Date(record.timestamp).toLocaleTimeString(), kind, label].filter(Boolean).join(' · ');
-    entry.append(createTextEl('summary', summaryText));
-    entry.ontoggle = () => {
-      if (entry.open && !entry.querySelector('pre')) {
-        entry.append(createTextEl('pre', JSON.stringify(event, null, 2), 'code'));
-      }
-    };
-    traces.append(entry);
+    traces.append(createTraceEntry(record));
   }
   if (!traces.childElementCount) {
     traces.append(createTextEl('span', '暂无运行记录', 'muted'));
   }
   cursor = events.nextCursor;
   $('more').hidden = !events.hasMore;
+}
+
+function renderActivityUsage(usage) {
+  const total = usage.totalUsage;
+  $('usage').replaceChildren();
+  for (const [name, value] of [
+    ['输入', total.inputTokens],
+    ['输出', total.outputTokens],
+    ['缓存读取', total.cacheReadTokens],
+    ['缓存写入', total.cacheWriteTokens],
+    ['推理', total.reasoningTokens],
+    ['未报告用量的调用', usage.unreportedCalls],
+  ]) {
+    if (value == null) {
+      continue;
+    }
+    const row = createTextEl('div', name, 'row-between');
+    row.append(createTextEl('span', value.toLocaleString(), 'mono'));
+    $('usage').append(row);
+  }
+}
+
+function createTraceEntry(record) {
+  const entry = document.createElement('details');
+  const event = record.event;
+  const label =
+    event.type === 'run_finished' && event.activeDurationMs != null
+      ? `工作耗时 ${event.activeDurationMs.toLocaleString()} ms`
+      : event.toolName || event.call?.model || event.toModel || '';
+  const kind = TRACE_EVENT_LABELS[record.type] || '运行事件';
+  const summaryText = [new Date(record.timestamp).toLocaleTimeString(), kind, label].filter(Boolean).join(' · ');
+  entry.append(createTextEl('summary', summaryText));
+  entry.ontoggle = () => {
+    if (entry.open && !entry.querySelector('pre')) {
+      entry.append(createTextEl('pre', JSON.stringify(event, null, 2), 'code'));
+    }
+  };
+  return entry;
 }
 $('runFilter').onchange = $('descendants').onchange = action(() => loadActivity());
 $('more').onclick = action(() => loadActivity(true));

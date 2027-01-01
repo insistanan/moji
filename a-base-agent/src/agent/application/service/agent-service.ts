@@ -294,17 +294,26 @@ export class AgentService<TState = unknown> {
       this.emitBackgroundTaskHook(task.sessionId, task.status, task);
     }
 
-    const managedParent = this.activity.isManagedChild(task.sessionId);
-    const wakeEnabled =
-      managedParent ||
-      (this.config.backgroundTasks?.enabled !== false && this.config.backgroundTasks?.wakeOnComplete !== false);
-    const shouldWake =
-      wakeEnabled &&
-      ((task.status === 'completed' && task.wakeOnComplete === 'always') ||
-        (task.status === 'failed' && (task.wakeOnComplete === 'always' || task.wakeOnComplete === 'error_only')) ||
-        (managedParent && task.status === 'cancelled' && task.kind === SUBAGENT_TASK_KIND));
-    if (this.taskWakes.finish(task, shouldWake, wakeModelSelection)) {
+    if (this.taskWakes.finish(task, this.shouldWakeOnTaskFinish(task), wakeModelSelection)) {
       await this.taskWakeCoordinator.routeTaskWake(task);
+    }
+  }
+
+  private shouldWakeOnTaskFinish(task: BackgroundTaskRecord): boolean {
+    const managedParent = this.activity.isManagedChild(task.sessionId);
+    const options = this.config.backgroundTasks;
+    if (!managedParent && (options?.enabled === false || options?.wakeOnComplete === false)) {
+      return false;
+    }
+    switch (task.status) {
+      case 'completed':
+        return task.wakeOnComplete === 'always';
+      case 'failed':
+        return task.wakeOnComplete === 'always' || task.wakeOnComplete === 'error_only';
+      case 'cancelled':
+        return managedParent && task.kind === SUBAGENT_TASK_KIND;
+      default:
+        return false;
     }
   }
 

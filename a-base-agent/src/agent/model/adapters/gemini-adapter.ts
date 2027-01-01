@@ -1,5 +1,5 @@
 /** Gemini 历史只回放本协议签名的思考块；跨协议工具调用需要单独处理签名。 */
-import type { Content, FunctionDeclaration, GoogleGenAI, Part } from '@google/genai';
+import type { Content, FunctionDeclaration, GenerateContentResponse, GoogleGenAI, Part } from '@google/genai';
 import type {
   ContentBlock,
   InternalMessage,
@@ -32,6 +32,135 @@ const FILTERED_FINISH_REASONS = new Set([
   'IMAGE_PROHIBITED_CONTENT',
   'IMAGE_RECITATION',
 ]);
+
+async function geminiThinkingConfig(request: ModelRequest) {
+  // Gemini 3 / 4 使用 thinkingLevel 枚举；其他模型使用 thinkingBudget 数值。
+  const supportsThinkingLevel = /gemini[-_]?[34]/i.test(request.model);
+  const effort = request.reasoningEffort && request.reasoningEffort !== 'off' ? request.reasoningEffort : undefined;
+  const levels =
+    supportsThinkingLevel && effort
+      ? (await loadSdkModule('Gemini', () => import('@google/genai'))).ThinkingLevel
+      : undefined;
+  return !effort
+    ? undefined
+    : levels
+      ? {
+          includeThoughts: true,
+          thinkingLevel: { low: levels.LOW, medium: levels.MEDIUM, high: levels.HIGH }[effort],
+        }
+      : { includeThoughts: true, thinkingBudget: THINKING_BUDGET_TOKENS[effort] };
+}
+
+class GeminiStreamState {
+  readonly usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  usageReported = false;
+  private stopReason: Extract<ModelStreamEvent, { type: 'done' }>['stopReason'] = 'incomplete';
+  private hasToolCalls = false;
+  // thought 的文本与签名可能分片到达：这里累积文本并记录最新签名，
+  // 在遇到正文、工具调用或流结束时统一输出 thinking_done。
+  private thinkingBuf = '';
+  private thinkingSignature: string | undefined;
+
+  private updateUsage(metadata: NonNullable<GenerateContentResponse['usageMetadata']>): ModelStreamEvent {
+    const usage = this.usage;
+    usage.inputTokens = metadata.promptTokenCount ?? usage.inputTokens;
+    usage.outputTokens = metadata.candidatesTokenCount ?? usage.outputTokens;
+    if (metadata.cachedContentTokenCount !== undefined) {
+      usage.cacheReadTokens = metadata.cachedContentTokenCount;
+    }
+    if (metadata.thoughtsTokenCount !== undefined) {
+      usage.reasoningTokens = metadata.thoughtsTokenCount;
+    }
+    this.usageReported = true;
+    return { type: 'usage', usage: normalizeUsage(usage, 'gemini') };
+  }
+
+  *consume(chunk: GenerateContentResponse): Generator<ModelStreamEvent> {
+    if (chunk.usageMetadata) {
+      yield this.updateUsage(chunk.usageMetadata);
+    }
+
+    const candidate = chunk.candidates?.[0];
+    const blocked = chunk.promptFeedback?.blockReason;
+    if (
+      (blocked && blocked !== 'BLOCKED_REASON_UNSPECIFIED') ||
+      (candidate?.finishReason && FILTERED_FINISH_REASONS.has(candidate.finishReason))
+    ) {
+      yield contentFilterError(this.usageReported ? this.usage : undefined, 'gemini');
+      return;
+    }
+    const parts = candidate?.content?.parts ?? [];
+    for (const part of parts) {
+      yield* this.consumePart(part);
+    }
+    if (candidate?.finishReason === 'MAX_TOKENS') {
+      this.stopReason = 'max_tokens';
+    } else if (candidate?.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED') {
+      this.stopReason = 'end_turn';
+    }
+  }
+
+  private *consumePart(part: Part): Generator<ModelStreamEvent> {
+    // thought part：文本实时透传，签名记录下来供 thinking_done 使用。
+    if (part.thought) {
+      if (part.text) {
+        this.thinkingBuf += part.text;
+        yield { type: 'thinking_delta', delta: part.text };
+      }
+      if (part.thoughtSignature) {
+        this.thinkingSignature = part.thoughtSignature;
+      }
+      return;
+    }
+    if (part.functionCall) {
+      yield* this.flushThinking();
+      this.hasToolCalls = true;
+      // 上游未返回 id 时生成本地兜底 id。
+      const callId = part.functionCall.id ?? `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const name = part.functionCall.name ?? 'unknown_tool';
+
+      // Gemini 的 functionCall 在单个分片中完整给出，因此 start 与 done 连续输出。
+      yield { type: 'tool_call_start', id: callId, name };
+      // 只有带签名的工具调用才携带 opaque，签名供后续回合回放（见 toGeminiContents）。
+      yield {
+        type: 'tool_call_done',
+        id: callId,
+        name,
+        ...toolArgumentObject(part.functionCall.args),
+        opaque: part.thoughtSignature ? { protocol: 'gemini', signature: part.thoughtSignature } : undefined,
+      };
+      return;
+    }
+    if (part.text) {
+      yield* this.flushThinking();
+      yield { type: 'text_delta', delta: part.text };
+    }
+  }
+
+  private *flushThinking(): Generator<ModelStreamEvent> {
+    if (this.thinkingBuf || this.thinkingSignature) {
+      yield { type: 'thinking_done', thinking: this.thinkingBuf, signature: this.thinkingSignature };
+      this.thinkingBuf = '';
+      this.thinkingSignature = undefined;
+    }
+  }
+
+  *finish(signal?: AbortSignal): Generator<ModelStreamEvent> {
+    yield* this.flushThinking();
+    // 中止优先，其次是存在工具调用时为 tool_use。
+    if (signal?.aborted) {
+      this.stopReason = 'aborted';
+    } else if (this.hasToolCalls && this.stopReason === 'end_turn') {
+      this.stopReason = 'tool_use';
+    }
+    yield {
+      type: 'done',
+      stopReason: this.stopReason,
+      usage: normalizeUsage(this.usage, 'gemini'),
+      usageReported: this.usageReported,
+    };
+  }
+}
 
 /** Gemini 原生协议适配器。SDK 客户端在首次调用时惰性创建（见 getClient）。 */
 export class GeminiAdapter implements ModelAdapter {
@@ -69,6 +198,30 @@ export class GeminiAdapter implements ModelAdapter {
     return this.ai;
   }
 
+  private buildConfig(request: ModelRequest, thinkingConfig: Awaited<ReturnType<typeof geminiThinkingConfig>>) {
+    const systemInstructionText = joinSystemPrompts(request);
+    const functionDeclarations: FunctionDeclaration[] = request.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parametersJsonSchema: t.inputJsonSchema,
+    }));
+    const headers = sessionHeaders(request);
+    return {
+      ...(systemInstructionText ? { systemInstruction: systemInstructionText } : {}),
+      ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+      ...(request.outputSchema
+        ? {
+            responseMimeType: 'application/json',
+            responseJsonSchema: request.outputSchema.schema,
+          }
+        : {}),
+      ...(request.maxTokens ? { maxOutputTokens: request.maxTokens } : {}),
+      ...(headers ? { httpOptions: { headers } } : {}),
+      abortSignal: request.signal,
+    };
+  }
+
   /**
    * 发起流式 generateContent 请求，把 thought、functionCall 与正文 part 折叠为统一事件。
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
@@ -78,173 +231,107 @@ export class GeminiAdapter implements ModelAdapter {
       yield abortedStreamEvent(this.protocol);
       return;
     }
-    const systemInstructionText = joinSystemPrompts(request);
-
     const contents = this.toGeminiContents(request.messages, request.model);
-
-    const functionDeclarations: FunctionDeclaration[] = request.tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      parametersJsonSchema: t.inputJsonSchema,
-    }));
-
-    const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
-    let usageReported = false;
-    let stopReason: Extract<ModelStreamEvent, { type: 'done' }>['stopReason'] = 'incomplete';
-    let hasToolCalls = false;
-    // thought 的文本与签名可能分片到达：这里累积文本并记录最新签名，
-    // 在遇到正文、工具调用或流结束时统一输出 thinking_done。
-    let thinkingBuf = '';
-    let thinkingSignature: string | undefined;
-
+    const state = new GeminiStreamState();
     const client = await this.getClient();
     if (request.signal?.aborted) {
       yield abortedStreamEvent(this.protocol);
       return;
     }
-    // Gemini 3 / 4 使用 thinkingLevel 枚举；其他模型使用 thinkingBudget 数值。
-    const supportsThinkingLevel = /gemini[-_]?[34]/i.test(request.model);
-    const effort = request.reasoningEffort && request.reasoningEffort !== 'off' ? request.reasoningEffort : undefined;
-    const levels =
-      supportsThinkingLevel && effort
-        ? (await loadSdkModule('Gemini', () => import('@google/genai'))).ThinkingLevel
-        : undefined;
-    const thinkingConfig = !effort
-      ? undefined
-      : levels
-        ? {
-            includeThoughts: true,
-            thinkingLevel: { low: levels.LOW, medium: levels.MEDIUM, high: levels.HIGH }[effort],
-          }
-        : { includeThoughts: true, thinkingBudget: THINKING_BUDGET_TOKENS[effort] };
+    const thinkingConfig = await geminiThinkingConfig(request);
     if (request.signal?.aborted) {
       yield abortedStreamEvent(this.protocol);
       return;
     }
 
-    const headers = sessionHeaders(request);
-
     try {
       const responseStream = await client.models.generateContentStream({
         model: request.model,
         contents,
-        config: {
-          ...(systemInstructionText ? { systemInstruction: systemInstructionText } : {}),
-          ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
-          ...(thinkingConfig ? { thinkingConfig } : {}),
-          ...(request.outputSchema
-            ? {
-                responseMimeType: 'application/json',
-                responseJsonSchema: request.outputSchema.schema,
-              }
-            : {}),
-          ...(request.maxTokens ? { maxOutputTokens: request.maxTokens } : {}),
-          ...(headers ? { httpOptions: { headers } } : {}),
-          abortSignal: request.signal,
-        },
+        config: this.buildConfig(request, thinkingConfig),
       });
 
       for await (const chunk of responseStream) {
         if (request.signal?.aborted) {
-          stopReason = 'aborted';
           break;
         }
-
-        if (chunk.usageMetadata) {
-          usage.inputTokens = chunk.usageMetadata.promptTokenCount ?? usage.inputTokens;
-          usage.outputTokens = chunk.usageMetadata.candidatesTokenCount ?? usage.outputTokens;
-          if (chunk.usageMetadata.cachedContentTokenCount !== undefined) {
-            usage.cacheReadTokens = chunk.usageMetadata.cachedContentTokenCount;
+        for (const output of state.consume(chunk)) {
+          yield output;
+          if (output.type === 'error') {
+            return;
           }
-          if (chunk.usageMetadata.thoughtsTokenCount !== undefined) {
-            usage.reasoningTokens = chunk.usageMetadata.thoughtsTokenCount;
-          }
-          usageReported = true;
-          yield { type: 'usage', usage: normalizeUsage(usage, this.protocol) };
-        }
-
-        const candidate = chunk.candidates?.[0];
-        const blocked = chunk.promptFeedback?.blockReason;
-        if (
-          (blocked && blocked !== 'BLOCKED_REASON_UNSPECIFIED') ||
-          (candidate?.finishReason && FILTERED_FINISH_REASONS.has(candidate.finishReason))
-        ) {
-          yield contentFilterError(usageReported ? usage : undefined, this.protocol);
-          return;
-        }
-        const parts = candidate?.content?.parts ?? [];
-
-        for (const part of parts) {
-          // thought part：文本实时透传，签名记录下来供 thinking_done 使用。
-          if (part.thought) {
-            if (part.text) {
-              thinkingBuf += part.text;
-              yield { type: 'thinking_delta', delta: part.text };
-            }
-            if (part.thoughtSignature) {
-              thinkingSignature = part.thoughtSignature;
-            }
-            continue;
-          }
-
-          if (part.functionCall) {
-            if (thinkingBuf || thinkingSignature) {
-              yield { type: 'thinking_done', thinking: thinkingBuf, signature: thinkingSignature };
-              thinkingBuf = '';
-              thinkingSignature = undefined;
-            }
-            hasToolCalls = true;
-            // 上游未返回 id 时生成本地兜底 id。
-            const callId = part.functionCall.id ?? `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            const name = part.functionCall.name ?? 'unknown_tool';
-
-            // Gemini 的 functionCall 在单个分片中完整给出，因此 start 与 done 连续输出。
-            yield { type: 'tool_call_start', id: callId, name };
-            // 只有带签名的工具调用才携带 opaque，签名供后续回合回放（见 toGeminiContents）。
-            yield {
-              type: 'tool_call_done',
-              id: callId,
-              name,
-              ...toolArgumentObject(part.functionCall.args),
-              opaque: part.thoughtSignature ? { protocol: 'gemini', signature: part.thoughtSignature } : undefined,
-            };
-            continue;
-          }
-
-          if (part.text) {
-            // 出现正文前先结束推理段。
-            if (thinkingBuf || thinkingSignature) {
-              yield { type: 'thinking_done', thinking: thinkingBuf, signature: thinkingSignature };
-              thinkingBuf = '';
-              thinkingSignature = undefined;
-            }
-            yield { type: 'text_delta', delta: part.text };
-          }
-        }
-
-        if (candidate?.finishReason === 'MAX_TOKENS') {
-          stopReason = 'max_tokens';
-        } else if (candidate?.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED') {
-          stopReason = 'end_turn';
         }
       }
-
-      if (thinkingBuf || thinkingSignature) {
-        yield { type: 'thinking_done', thinking: thinkingBuf, signature: thinkingSignature };
-      }
-
-      // 中止优先，其次是存在工具调用时为 tool_use。
-      if (request.signal?.aborted) {
-        stopReason = 'aborted';
-      } else if (hasToolCalls && stopReason === 'end_turn') {
-        stopReason = 'tool_use';
-      }
-
-      yield { type: 'done', stopReason, usage: normalizeUsage(usage, this.protocol), usageReported };
+      yield* state.finish(request.signal);
     } catch (err) {
       // 中止导致的异常视为正常结束；其他异常转为可重试的 error 事件。
-      yield* finishStreamOnError(err, request.signal, usage, usageReported, this.protocol, 'GEMINI_STREAM_ERROR');
+      yield* finishStreamOnError(
+        err,
+        request.signal,
+        state.usage,
+        state.usageReported,
+        this.protocol,
+        'GEMINI_STREAM_ERROR'
+      );
     }
+  }
+
+  private userParts(content: ContentBlock[]): Part[] {
+    const parts = content.map((b) => this.mapUserOrToolBlock(b)).filter((p): p is Part => p !== null);
+    // 保持同轮 functionResponse 连续，随后按调用顺序附上图片。
+    for (const block of content) {
+      if (block.type !== 'tool_result' || block.isError) {
+        continue;
+      }
+      for (const part of block.content) {
+        if (part.type === 'image' && part.data) {
+          parts.push(
+            { text: `Tool image (${block.toolCallId})` },
+            { inlineData: { mimeType: part.mimeType, data: part.data } }
+          );
+        }
+      }
+    }
+    return parts;
+  }
+
+  private assistantParts(content: ContentBlock[], needsThoughtSignatureSentinel: boolean): Part[] {
+    const parts: Part[] = [];
+    for (const b of content) {
+      if (b.type === 'thinking') {
+        // 只回放带签名的本协议 thought；无签名的 thought 不回放。
+        if (b.opaque?.protocol === 'gemini' && b.opaque.signature) {
+          parts.push({
+            thought: true,
+            text: b.thinking,
+            thoughtSignature: b.opaque.signature,
+          });
+        }
+      } else if (b.type === 'text' && b.text) {
+        // 正文 part 若带有本协议签名，也一并回传。
+        parts.push({
+          text: b.text,
+          ...(b.opaque?.protocol === 'gemini' && b.opaque.signature ? { thoughtSignature: b.opaque.signature } : {}),
+        });
+      } else if (b.type === 'tool_call') {
+        // 其他协议的签名无法用于 Gemini 的历史回放。
+        const gemSig =
+          b.opaque?.protocol === 'gemini' && b.opaque.signature
+            ? b.opaque.signature
+            : needsThoughtSignatureSentinel
+              ? 'skip_thought_signature_validator'
+              : undefined;
+        parts.push({
+          functionCall: {
+            id: b.id,
+            name: b.name,
+            args: b.input,
+          },
+          ...(gemSig ? { thoughtSignature: gemSig } : {}),
+        });
+      }
+    }
+    return parts;
   }
 
   /**
@@ -259,21 +346,7 @@ export class GeminiAdapter implements ModelAdapter {
 
     for (const msg of history) {
       if (msg.role === 'user' || msg.role === 'tool') {
-        const parts = msg.content.map((b) => this.mapUserOrToolBlock(b)).filter((p): p is Part => p !== null);
-        // 保持同轮 functionResponse 连续，随后按调用顺序附上图片。
-        for (const block of msg.content) {
-          if (block.type === 'tool_result' && !block.isError) {
-            for (const part of block.content) {
-              if (part.type === 'image' && part.data) {
-                parts.push(
-                  { text: `Tool image (${block.toolCallId})` },
-                  { inlineData: { mimeType: part.mimeType, data: part.data } }
-                );
-              }
-            }
-          }
-        }
-
+        const parts = this.userParts(msg.content);
         if (parts.length === 0) {
           continue;
         }
@@ -285,43 +358,7 @@ export class GeminiAdapter implements ModelAdapter {
           out.push({ role: 'user', parts });
         }
       } else if (msg.role === 'assistant') {
-        const parts: Part[] = [];
-        for (const b of msg.content) {
-          if (b.type === 'thinking') {
-            // 只回放带签名的本协议 thought；无签名的 thought 不回放。
-            if (b.opaque?.protocol === 'gemini' && b.opaque.signature) {
-              parts.push({
-                thought: true,
-                text: b.thinking,
-                thoughtSignature: b.opaque.signature,
-              });
-            }
-          } else if (b.type === 'text' && b.text) {
-            // 正文 part 若带有本协议签名，也一并回传。
-            parts.push({
-              text: b.text,
-              ...(b.opaque?.protocol === 'gemini' && b.opaque.signature
-                ? { thoughtSignature: b.opaque.signature }
-                : {}),
-            });
-          } else if (b.type === 'tool_call') {
-            // 其他协议的签名无法用于 Gemini 的历史回放。
-            const gemSig =
-              b.opaque?.protocol === 'gemini' && b.opaque.signature
-                ? b.opaque.signature
-                : needsThoughtSignatureSentinel
-                  ? 'skip_thought_signature_validator'
-                  : undefined;
-            parts.push({
-              functionCall: {
-                id: b.id,
-                name: b.name,
-                args: b.input,
-              },
-              ...(gemSig ? { thoughtSignature: gemSig } : {}),
-            });
-          }
-        }
+        const parts = this.assistantParts(msg.content, needsThoughtSignatureSentinel);
         if (parts.length > 0) {
           out.push({ role: 'model', parts });
         }

@@ -66,50 +66,21 @@ export function tokenizeHybrid(text: string): string[] {
     .toLowerCase();
 
   const tokens: string[] = [];
-  const rawParts = normalized.split(/[^a-z0-9\u4e00-\u9fff]+/i).filter(Boolean);
-
-  for (const part of rawParts) {
-    let buf = '';
-    let bufIsCjk = isCjkChar(part[0]!);
-    const segments: Array<{ text: string; isCjk: boolean }> = [];
-
-    for (const ch of part) {
-      const cjk = isCjkChar(ch);
-      if (cjk !== bufIsCjk && buf) {
-        segments.push({ text: buf, isCjk: bufIsCjk });
-        buf = ch;
-        bufIsCjk = cjk;
-      } else {
-        buf += ch;
+  for (const part of normalized.match(/[a-z0-9]+|[\u4e00-\u9fff]+/g) ?? []) {
+    const chinese = isCjkChar(part[0]!);
+    if (!chinese || part.length === 1) {
+      if ((part.length >= 2 || chinese) && !STOPWORDS.has(part)) {
+        tokens.push(part);
       }
+      continue;
     }
-    if (buf) {
-      segments.push({ text: buf, isCjk: bufIsCjk });
-    }
-
-    for (const seg of segments) {
-      if (!seg.isCjk) {
-        if (seg.text.length >= 2 && !STOPWORDS.has(seg.text)) {
-          tokens.push(seg.text);
-        }
-      } else {
-        const chars = Array.from(seg.text);
-        if (chars.length === 1) {
-          if (!STOPWORDS.has(chars[0]!)) {
-            tokens.push(chars[0]!);
-          }
-        } else {
-          for (let i = 0; i < chars.length; i++) {
-            const bigram = i + 1 < chars.length ? chars[i]! + chars[i + 1]! : '';
-            if (bigram && !STOPWORDS.has(bigram)) {
-              tokens.push(bigram);
-            }
-            const trigram = i + 2 < chars.length ? chars[i]! + chars[i + 1]! + chars[i + 2]! : '';
-            if (trigram) {
-              tokens.push(trigram);
-            }
-          }
-        }
+    for (let i = 0; i + 1 < part.length; i++) {
+      const bigram = part.slice(i, i + 2);
+      if (!STOPWORDS.has(bigram)) {
+        tokens.push(bigram);
+      }
+      if (i + 2 < part.length) {
+        tokens.push(part.slice(i, i + 3));
       }
     }
   }

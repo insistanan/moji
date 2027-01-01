@@ -251,6 +251,35 @@ export function createMcpHttpTransport(options: McpHttpTransportOptions): McpTra
     ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
   });
 
+  function dispatchStreamEvent(data: string) {
+    try {
+      dispatchPayload(data);
+    } catch (err) {
+      transport.onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async function dispatchResponse(res: Awaited<ReturnType<typeof doHttp>>) {
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('text/event-stream')) {
+      if (res.body) {
+        await consumeSseStream(res.body, dispatchStreamEvent);
+      } else {
+        const text = await res.text();
+        for (const line of text.split(/\r?\n/)) {
+          if (line.startsWith('data:')) {
+            dispatchPayload(line.slice(5).trimStart());
+          }
+        }
+      }
+    } else {
+      const text = await res.text();
+      if (text.trim()) {
+        dispatchPayload(text);
+      }
+    }
+  }
+
   const maybeOpenEventStream = () => {
     if (!options.openEventStream || sseTask || closed) {
       return;
@@ -271,13 +300,7 @@ export function createMcpHttpTransport(options: McpHttpTransportOptions): McpTra
         if (!contentType.toLowerCase().includes('text/event-stream')) {
           return;
         }
-        await consumeSseStream(res.body, (data) => {
-          try {
-            dispatchPayload(data);
-          } catch (err) {
-            transport.onError?.(err instanceof Error ? err : new Error(String(err)));
-          }
-        });
+        await consumeSseStream(res.body, dispatchStreamEvent);
       } catch (err) {
         if (!signal.aborted && !closed) {
           transport.onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -316,38 +339,9 @@ export function createMcpHttpTransport(options: McpHttpTransportOptions): McpTra
         throw new Error(`MCP HTTP ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
       }
 
-      if (res.status === 202) {
-        if ('method' in message && message.method === 'notifications/initialized') {
-          maybeOpenEventStream();
-        }
-        return;
+      if (res.status !== 202) {
+        await dispatchResponse(res);
       }
-
-      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      if (contentType.includes('text/event-stream')) {
-        if (res.body) {
-          await consumeSseStream(res.body, (data) => {
-            try {
-              dispatchPayload(data);
-            } catch (err) {
-              transport.onError?.(err instanceof Error ? err : new Error(String(err)));
-            }
-          });
-        } else {
-          const text = await res.text();
-          for (const line of text.split(/\r?\n/)) {
-            if (line.startsWith('data:')) {
-              dispatchPayload(line.slice(5).trimStart());
-            }
-          }
-        }
-      } else {
-        const text = await res.text();
-        if (text.trim()) {
-          dispatchPayload(text);
-        }
-      }
-
       if ('method' in message && message.method === 'notifications/initialized') {
         maybeOpenEventStream();
       }

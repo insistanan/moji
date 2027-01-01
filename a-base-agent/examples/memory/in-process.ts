@@ -35,25 +35,7 @@ export function createRecallExtension(host: RecallHost) {
   const extension: AgentKernelExtension<Record<string, unknown>> = {
     id: 'host-reference-recall',
     setup(ctx) {
-      unsubscribe = ctx.events.onAny((event) => {
-        const { sessionId } = event;
-        if (event.type === 'branch_switched' || event.type === 'session_deleted') {
-          cancel(sessionId);
-          return;
-        }
-        if (event.type === 'run_finished' && (event.status === 'failed' || event.status === 'cancelled')) {
-          cancel(sessionId, event.runId);
-          return;
-        }
-        if (
-          event.type !== 'message_committed' ||
-          !isUserInputMessage(event.message) ||
-          !host.acceptsSession(sessionId)
-        ) {
-          return;
-        }
-        const { id, runId, content } = event.message;
-        const input = content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+      function scheduleRecall(sessionId: string, id: string, runId: string | undefined, input: string) {
         if (!input || jobs.has(id)) {
           return;
         }
@@ -75,6 +57,28 @@ export function createRecallExtension(host: RecallHost) {
           })
           .finally(() => jobs.delete(id));
         jobs.set(id, { sessionId, runId, controller, done });
+      }
+
+      unsubscribe = ctx.events.onAny((event) => {
+        const { sessionId } = event;
+        if (event.type === 'branch_switched' || event.type === 'session_deleted') {
+          cancel(sessionId);
+          return;
+        }
+        if (event.type === 'run_finished' && (event.status === 'failed' || event.status === 'cancelled')) {
+          cancel(sessionId, event.runId);
+          return;
+        }
+        if (
+          event.type !== 'message_committed' ||
+          !isUserInputMessage(event.message) ||
+          !host.acceptsSession(sessionId)
+        ) {
+          return;
+        }
+        const { id, runId, content } = event.message;
+        const input = content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+        scheduleRecall(sessionId, id, runId, input);
       });
     },
     async close() {

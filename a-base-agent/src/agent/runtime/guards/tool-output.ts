@@ -89,16 +89,7 @@ export function truncateToolOutput(
 
   const textParts = output.content.filter((p): p is Extract<ToolResultPart, { type: 'text' }> => p.type === 'text');
   const offloadRef = options?.offloadText?.(textParts.map((part) => part.text).join('\n\n'));
-  // 引用占用全局预算，避免多段短文本均分后没有任何一段容得下句柄。
-  const reference = offloadRef
-    ? `[Output truncated: artifact=${offloadRef.artifactId} range=0..${offloadRef.totalChars}]\n`
-    : '';
-  const prefix =
-    reference.length <= maxChars
-      ? reference
-      : offloadRef && offloadRef.artifactId.length <= maxChars
-        ? offloadRef.artifactId
-        : '';
+  const prefix = formatArtifactPrefix(offloadRef, maxChars);
   let remainingChars = Math.floor(maxChars) - prefix.length;
   let remainingParts = textParts.length;
 
@@ -131,4 +122,16 @@ export function truncateToolOutput(
         : {}),
     },
   };
+}
+
+function formatArtifactPrefix(offloadRef: OffloadedTextArtifactRef | undefined, maxChars: number): string {
+  if (!offloadRef) {
+    return '';
+  }
+  // 引用占用全局预算，避免多段短文本均分后没有任何一段容得下句柄。
+  const reference = `[Output truncated: artifact=${offloadRef.artifactId} range=0..${offloadRef.totalChars}]\n`;
+  if (reference.length <= maxChars) {
+    return reference;
+  }
+  return offloadRef.artifactId.length <= maxChars ? offloadRef.artifactId : '';
 }

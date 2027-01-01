@@ -4,7 +4,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AgentService } from '#agent/index.ts';
-import { readSessionJsonlTraces } from '#agent/storage/trace-store.ts';
+import { readSessionJsonlTraces } from '#agent/transport.ts';
 import { asyncRoute } from './helpers.ts';
 import { cursorPageFields, eventTypesField, toEventTypes } from './schemas.ts';
 

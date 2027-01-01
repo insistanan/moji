@@ -139,18 +139,7 @@ export class CatalogRegistry<TState = unknown> {
     const metadata = options?.metadata === undefined ? undefined : structuredClone(options.metadata);
     for (const definition of tools) {
       const { name } = definition;
-      if (names.has(name)) {
-        throw new Error(`批量注册包含重复工具 "${name}"`);
-      }
-      if (this.skills.has(name)) {
-        throw new Error(`工具 "${name}" 与已有技能重名`);
-      }
-      if (this.tools.has(name) && !previous.has(name)) {
-        throw new Error(`工具 "${name}" 已归属其他来源`);
-      }
-      if (sourceId !== 'kernel-meta' && this.reservedToolNames.has(name)) {
-        throw new Error(`工具 "${name}" 为保留名称`);
-      }
+      this.validateSourceToolName(sourceId, name, names, previous);
       names.add(name);
       const current = this.tools.get(name);
       // 存储的是防变更副本，按定义比较才能保留未改工具的运行身份；原对象就地修改仍会被识别。
@@ -185,6 +174,26 @@ export class CatalogRegistry<TState = unknown> {
     });
     this.dirtyIndex = true;
     return { sourceId, added, updated, removed, catalogVersion: snapshot.version };
+  }
+
+  private validateSourceToolName(
+    sourceId: string,
+    name: string,
+    names: ReadonlySet<string>,
+    previous: ReadonlySet<string>
+  ) {
+    if (names.has(name)) {
+      throw new Error(`批量注册包含重复工具 "${name}"`);
+    }
+    if (this.skills.has(name)) {
+      throw new Error(`工具 "${name}" 与已有技能重名`);
+    }
+    if (this.tools.has(name) && !previous.has(name)) {
+      throw new Error(`工具 "${name}" 已归属其他来源`);
+    }
+    if (sourceId !== 'kernel-meta' && this.reservedToolNames.has(name)) {
+      throw new Error(`工具 "${name}" 为保留名称`);
+    }
   }
 
   private buildToolEntry(tool: ToolDefinition<any, TState>): CatalogEntry {

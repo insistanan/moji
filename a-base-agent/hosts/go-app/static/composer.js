@@ -239,48 +239,26 @@ function tryRunLocalCommand(input) {
   return Promise.resolve(localCommands.get(command.name)[1](command.arg));
 }
 
-async function send(existingUserMessageId) {
-  const id = state.activeSessionId;
-  let input = promptField.value.trim();
-  const localResult = !existingUserMessageId && input ? tryRunLocalCommand(input) : null;
-  if (localResult) {
-    return localResult;
-  }
-  const canSend = () => {
-    const { locked, running } = runControlState();
-    return !locked && !running && !draft.reading;
-  };
-  if (!canSend()) {
-    return;
-  }
-  $('commands').hidden = true;
-  if (!existingUserMessageId && !input && !draft.attachments.length) {
-    return;
-  }
-  const mode = !existingUserMessageId && input.match(MODE_SWITCH_PATTERN);
-  if (mode) {
-    const version = state.selectionVersion;
-    await post(sessionPath(id) + '/mode', { mode: mode[1] || mode[2] });
-    if (version !== state.selectionVersion) {
-      return;
-    }
+function canSendMessage() {
+  const { locked, running } = runControlState();
+  return !locked && !running && !draft.reading;
+}
+
+async function switchPromptMode(id, mode, version) {
+  await post(sessionPath(id) + '/mode', { mode: mode[1] || mode[2] });
+  if (version === state.selectionVersion) {
     await refreshCapabilities();
-    if (version !== state.selectionVersion || promptField.value.trim() !== input || !canSend()) {
-      return;
-    }
-    input = input.slice(mode[0].length).trim();
-    setPrompt(input);
-    if (!input) {
-      return;
-    }
   }
-  if (!state.model?.hasApiKey) {
-    return $('modelButton').click();
-  }
-  if (!existingUserMessageId && draft.attachments.length && state.model.imageInput === 'no') {
+}
+
+function isCurrentPrompt(version, input) {
+  return version === state.selectionVersion && promptField.value.trim() === input && canSendMessage();
+}
+
+function buildRunRequest(owner, input, existingUserMessageId) {
+  if (!existingUserMessageId && owner.attachments.length && state.model.imageInput === 'no') {
     throw new Error('当前模型不支持图片，请更换模型或移除图片。');
   }
-  const owner = draft;
   const request = existingUserMessageId
     ? { existingUserMessageId }
     : {
@@ -290,10 +268,44 @@ async function send(existingUserMessageId) {
         outputSchema: owner.schema ? { name: 'answer', schema: JSON.parse(owner.schema) } : undefined,
       };
   request.reasoningEffort = $('reasoning').value;
-  const submittedText = promptField.value;
   if (!existingUserMessageId && owner.imageErrors?.length) {
     throw new Error('请先重试或移除无法读取的图片。');
   }
+  return request;
+}
+
+function clearSubmittedDraft(id, owner, submittedText) {
+  const currentText = owner === draft ? promptField.value : owner.text;
+  if (currentText === submittedText) {
+    drafts.delete(id);
+    if (owner === draft) {
+      draft = { text: '', attachments: [] };
+      promptField.value = '';
+      promptField.style.height = '';
+      renderExtras();
+    }
+  }
+}
+
+function releaseSend(id, owner) {
+  if (sending.get(id) === owner) {
+    sending.delete(id);
+    if (state.activeSessionId === id) {
+      renderRunControls();
+      if (!state.pendingQuestion) {
+        promptField.focus();
+      }
+    }
+  }
+}
+
+function requireRunReceipt(receipt) {
+  if (!receipt || typeof receipt.runId !== 'string' || !receipt.runId.trim()) {
+    throw Error('未能确认运行是否已开始，草稿已保留，请刷新会话核对运行状态');
+  }
+}
+
+async function submitRun({ id, owner, request, input, submittedText, existingUserMessageId }) {
   sending.set(id, owner);
   renderRunControls();
   try {
@@ -309,21 +321,12 @@ async function send(existingUserMessageId) {
       }
     }
     const receipt = await post(sessionPath(id) + '/runs', request);
-    if (!receipt || typeof receipt.runId !== 'string' || !receipt.runId.trim()) {
-      throw Error('未能确认运行是否已开始，草稿已保留，请刷新会话核对运行状态');
-    }
+    requireRunReceipt(receipt);
     if (sending.get(id) !== owner) {
       return;
     }
-    const currentText = owner === draft ? promptField.value : owner.text;
-    if (!existingUserMessageId && currentText === submittedText) {
-      drafts.delete(id);
-      if (owner === draft) {
-        draft = { text: '', attachments: [] };
-        promptField.value = '';
-        promptField.style.height = '';
-        renderExtras();
-      }
+    if (!existingUserMessageId) {
+      clearSubmittedDraft(id, owner, submittedText);
     }
     if (state.activeSessionId === id && !state.streamRunId) {
       await refreshSessionSnapshot();
@@ -334,16 +337,43 @@ async function send(existingUserMessageId) {
     }
     console.error('发送消息失败', id, error);
   } finally {
-    if (sending.get(id) === owner) {
-      sending.delete(id);
-      if (state.activeSessionId === id) {
-        renderRunControls();
-        if (!state.pendingQuestion) {
-          promptField.focus();
-        }
-      }
+    releaseSend(id, owner);
+  }
+}
+
+async function send(existingUserMessageId) {
+  const id = state.activeSessionId;
+  let input = promptField.value.trim();
+  const localResult = !existingUserMessageId && input ? tryRunLocalCommand(input) : null;
+  if (localResult) {
+    return localResult;
+  }
+  if (!canSendMessage()) {
+    return;
+  }
+  $('commands').hidden = true;
+  if (!existingUserMessageId && !input && !draft.attachments.length) {
+    return;
+  }
+  const mode = !existingUserMessageId && input.match(MODE_SWITCH_PATTERN);
+  if (mode) {
+    const version = state.selectionVersion;
+    await switchPromptMode(id, mode, version);
+    if (!isCurrentPrompt(version, input)) {
+      return;
+    }
+    input = input.slice(mode[0].length).trim();
+    setPrompt(input);
+    if (!input) {
+      return;
     }
   }
+  if (!state.model?.hasApiKey) {
+    return $('modelButton').click();
+  }
+  const owner = draft;
+  const request = buildRunRequest(owner, input, existingUserMessageId);
+  return submitRun({ id, owner, request, input, existingUserMessageId, submittedText: promptField.value });
 }
 
 function chooseSkill(skill) {
@@ -464,29 +494,37 @@ promptField.onkeydown = (e) => {
       return;
     }
   }
-  const menu = $('commands');
-  if (!menu.hidden) {
-    const current = menu.querySelector('.active');
-    if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
-      e.preventDefault();
-      const next =
-        e.key === 'ArrowDown' ? current.nextSibling || menu.firstChild : current.previousSibling || menu.lastChild;
-      current.classList.remove('active');
-      next.classList.add('active');
-      next.scrollIntoView({ block: 'nearest' });
-      return;
-    }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault();
-      current.click();
-      return;
-    }
+  if (handleCommandKey(e)) {
+    return;
   }
   if (e.key === 'Enter') {
     e.preventDefault();
     $(state.streamRunId ? 'btnSteer' : 'btnSend').click();
   }
 };
+
+function handleCommandKey(e) {
+  const menu = $('commands');
+  if (menu.hidden) {
+    return false;
+  }
+  const current = menu.querySelector('.active');
+  if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    const next =
+      e.key === 'ArrowDown' ? current.nextSibling || menu.firstChild : current.previousSibling || menu.lastChild;
+    current.classList.remove('active');
+    next.classList.add('active');
+    next.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    current.click();
+    return true;
+  }
+  return false;
+}
 document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.composer-card')) {
     $('commands').hidden = true;

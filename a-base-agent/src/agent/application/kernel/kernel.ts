@@ -108,14 +108,7 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
 ): Promise<AgentKernel<TState> & AgentKernelInternals<TState> & { readonly remoteTools?: RemoteToolChannel }> {
   validateKernelCapabilities(config);
   const capabilities = resolveKernelCapabilities(config);
-  const extensions = config.extensions ?? [];
-  const extensionIds = new Set<string>();
-  for (const { id } of extensions) {
-    if (!id.trim() || extensionIds.has(id)) {
-      throw new Error(`Invalid or duplicate kernel extension ID: ${id}`);
-    }
-    extensionIds.add(id);
-  }
+  validateExtensionIds(config.extensions ?? []);
   const resolveModel = createModelResolver(config.models); // 统一内存模型目录与宿主提供的解析函数
   const modeRegistry = new ModeRegistry(
     [...(config.builtinModes ?? []), ...(config.modes ?? [])], // 预置模式统一注册为 host；配置接口仅允许修改自定义模式
@@ -127,26 +120,7 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
   let assembled = false;
 
   try {
-    if (config.legacyStorage?.kind === 'sqlite' && !existsSync(config.legacyStorage.path)) {
-      throw new Error('Legacy SQLite database not found');
-    }
-    if (config.repo) {
-      repo = config.repo;
-    } else {
-      const primary = await openStorage<TState>(
-        config.storage ?? { kind: 'sqlite', path: config.dbPath ?? ':memory:' }
-      );
-      repo = primary;
-      if (config.legacyStorage) {
-        const legacy = await openStorage<TState>(config.legacyStorage);
-        try {
-          repo = await MigratingRepository.open(primary, legacy, config.migration);
-        } catch (error) {
-          await legacy.close();
-          throw error;
-        }
-      }
-    }
+    repo = await openKernelRepository(config);
     return await assembleAgentKernel(config, {
       repo,
       ownsRepo,
@@ -162,18 +136,62 @@ export async function createAgentKernelWithInternals<TState = Record<string, unk
     if (assembled) {
       throw error; // 扩展装配失败由已完成的内核统一清理。
     }
-    // 装配失败时，调用方拿不到内核的 close 方法，必须在这里清理自建资源。
-    registry.summaryCache.dispose(); // 取消能力摘要的延迟更新定时器
-    const cleanupErrors: unknown[] = [];
-    if (ownsRepo && repo) {
-      try {
-        await repo.close();
-      } catch (cleanupError) {
-        cleanupErrors.push(cleanupError);
-      }
+    const errors: unknown[] = [];
+    await collectCleanupError(errors, () => registry.summaryCache.dispose());
+    if (ownsRepo) {
+      await collectCleanupError(errors, () => repo?.close());
     }
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError([error, ...cleanupErrors], '内核装配失败，且资源清理失败', { cause: error });
+    if (errors.length) {
+      throw new AggregateError([error, ...errors], '内核装配失败，且资源清理失败', { cause: error });
+    }
+    throw error;
+  }
+}
+
+function validateExtensionIds(extensions: readonly { readonly id: string }[]): void {
+  const extensionIds = new Set<string>();
+  for (const { id } of extensions) {
+    if (!id.trim() || extensionIds.has(id)) {
+      throw new Error(`Invalid or duplicate kernel extension ID: ${id}`);
+    }
+    extensionIds.add(id);
+  }
+}
+
+async function collectCleanupError(errors: unknown[], operation: () => Promise<void> | void): Promise<void> {
+  try {
+    await operation();
+  } catch (error) {
+    errors.push(error);
+  }
+}
+
+async function openKernelRepository<TState>(
+  config: CreateAgentKernelConfig<TState>
+): Promise<SessionRepository<TState>> {
+  const { legacyStorage } = config;
+  if (legacyStorage?.kind === 'sqlite' && !existsSync(legacyStorage.path)) {
+    throw new Error('Legacy SQLite database not found');
+  }
+  if (config.repo) {
+    return config.repo;
+  }
+  const primary = await openStorage<TState>(config.storage ?? { kind: 'sqlite', path: config.dbPath ?? ':memory:' });
+  if (!legacyStorage) {
+    return primary;
+  }
+
+  // 迁移仓储成功接管前，按打开的逆序释放两个库。
+  let legacy: MigrationStorage<TState> | undefined;
+  try {
+    legacy = await openStorage<TState>(legacyStorage);
+    return await MigratingRepository.open(primary, legacy, config.migration);
+  } catch (error) {
+    const errors: unknown[] = [];
+    await collectCleanupError(errors, () => legacy?.close());
+    await collectCleanupError(errors, () => primary.close());
+    if (errors.length) {
+      throw new AggregateError([error, ...errors], '迁移初始化失败，且资源清理失败', { cause: error });
     }
     throw error;
   }
@@ -238,43 +256,7 @@ function notifySkillImported<TState>(
   }
 }
 
-/** 按依赖顺序装配能力目录、治理工具、运行时和会话服务。 */
-async function assembleAgentKernel<TState>(
-  config: CreateAgentKernelConfig<TState>,
-  dependencies: KernelDependencies<TState>
-): Promise<AgentKernel<TState> & AgentKernelInternals<TState> & { readonly remoteTools?: RemoteToolChannel }> {
-  const { repo, ownsRepo, resolveModel, modeRegistry, registry, capabilities } = dependencies;
-  const hostHooks = normalizeHooks(config.hooks); // 统一为数组，后续按顺序通知宿主的扩展回调
-
-  // 1. 准备模式管理：恢复自定义模式，并连接能力查询与工具调用入口。
-  const loader = new BranchStateReducer(registry, modeRegistry); // 从能力目录加载条目，从消息分支还原治理状态
-  const router = new ToolRouter<TState>(registry, modeRegistry, getMetaToolNames(config.governance?.enableQuestions));
-  const refreshCatalog = (): void => {
-    registry.syncModesFromRegistry();
-    registry.summaryCache.recomputeNow(registry.listEntries()); // 模式变化后立即更新能力目录和摘要
-  };
-
-  // 模式管理和元工具需要回调会话服务；这些回调执行时，下方的 service 已完成初始化。
-  let service!: AgentService<TState>;
-  const modeManager = createModeManager(config, repo, loader, modeRegistry, refreshCatalog, () => service);
-  if (config.defaultModeId) {
-    modeRegistry.setDefaultModeId(config.defaultModeId); // 自定义模式恢复完毕后，默认模式才能被正确校验
-  }
-
-  const {
-    catalogEnabled,
-    skillImportEnabled,
-    backgroundTaskToolsEnabled,
-    loadImportedSkills,
-    resolvedBackgroundTasks,
-  } = capabilities;
-
-  // 2. 准备会话治理状态：静态模式清单按会话固定，当前模式和技能从活动分支还原。
-  const sessionContext = new SessionContext(
-    modeRegistry,
-    registry.summaryCache,
-    !catalogEnabled ? Infinity : (config.governance?.maxInlineModes ?? 8)
-  ); // 会话级冻结的模式清单与能力大纲
+function createBranchViews<TState>({ repo, registry }: KernelDependencies<TState>, loader: BranchStateReducer) {
   // 同一运行内禁止切分支。只复用同一叶的派生状态；无运行的外部查询始终独立回放。
   const runViews = new Map<
     string,
@@ -311,11 +293,16 @@ async function assembleAgentKernel<TState>(
     }
     return state;
   };
+  return { getBranchState, releaseRun: (runId: string) => runViews.delete(runId) };
+}
 
-  // 3. 装载宿主能力：先登记技能与工具，再装配扩展与子代理只读白名单。
+async function loadKernelSkills<TState>(
+  config: CreateAgentKernelConfig<TState>,
+  { repo, registry, resolveModel, capabilities }: KernelDependencies<TState>
+) {
   const skillStore = await loadHostCapabilities(config, repo, registry);
   const skills = createSkillLibrary(registry, skillStore, config.skillRoots ?? [], resolveModel);
-  if (loadImportedSkills) {
+  if (capabilities.loadImportedSkills) {
     await skills.restore();
   }
   // 要求技能持久化但仓储不支持时明确拒绝，不静默降级为仅内存导入。
@@ -324,6 +311,44 @@ async function assembleAgentKernel<TState>(
       'governance.requireSkillPersistence 已启用，但当前仓储未提供技能持久化能力（需要 saveImportedSkill/listImportedSkills）'
     );
   }
+  return skills;
+}
+
+/** 按依赖顺序装配能力目录、治理工具、运行时和会话服务。 */
+async function assembleAgentKernel<TState>(
+  config: CreateAgentKernelConfig<TState>,
+  dependencies: KernelDependencies<TState>
+): Promise<AgentKernel<TState> & AgentKernelInternals<TState> & { readonly remoteTools?: RemoteToolChannel }> {
+  const { repo, ownsRepo, resolveModel, modeRegistry, registry, capabilities } = dependencies;
+  const hostHooks = normalizeHooks(config.hooks); // 统一为数组，后续按顺序通知宿主的扩展回调
+
+  // 1. 准备模式管理：恢复自定义模式，并连接能力查询与工具调用入口。
+  const loader = new BranchStateReducer(registry, modeRegistry); // 从能力目录加载条目，从消息分支还原治理状态
+  const router = new ToolRouter<TState>(registry, modeRegistry, getMetaToolNames(config.governance?.enableQuestions));
+  const refreshCatalog = (): void => {
+    registry.syncModesFromRegistry();
+    registry.summaryCache.recomputeNow(registry.listEntries()); // 模式变化后立即更新能力目录和摘要
+  };
+
+  // 模式管理和元工具需要回调会话服务；这些回调执行时，下方的 service 已完成初始化。
+  let service!: AgentService<TState>;
+  const modeManager = createModeManager(config, repo, loader, modeRegistry, refreshCatalog, () => service);
+  if (config.defaultModeId) {
+    modeRegistry.setDefaultModeId(config.defaultModeId); // 自定义模式恢复完毕后，默认模式才能被正确校验
+  }
+
+  const { catalogEnabled, skillImportEnabled, backgroundTaskToolsEnabled, resolvedBackgroundTasks } = capabilities;
+
+  // 2. 准备会话治理状态：静态模式清单按会话固定，当前模式和技能从活动分支还原。
+  const sessionContext = new SessionContext(
+    modeRegistry,
+    registry.summaryCache,
+    !catalogEnabled ? Infinity : (config.governance?.maxInlineModes ?? 8)
+  ); // 会话级冻结的模式清单与能力大纲
+  const { getBranchState, releaseRun } = createBranchViews(dependencies, loader);
+
+  // 3. 装载宿主能力：先登记技能与工具，再装配扩展与子代理只读白名单。
+  const skills = await loadKernelSkills(config, dependencies);
 
   const contributors: ContextContributor<TState>[] = [];
   const authorizers: ExtensionToolAuthorizer<TState>[] = [];
@@ -361,56 +386,60 @@ async function assembleAgentKernel<TState>(
   }
 
   // 4. 注册治理元工具：模型用它们查询能力、导入技能、切换模式和管理后台任务。
-  const metaTools = createGovernanceMetaTools<TState>({
-    registry,
-    modeRegistry,
-    router,
-    getBranchState,
-    skills,
-    enableCatalogTools: catalogEnabled,
-    enableSkillImport: skillImportEnabled,
-    // 接入自定义模式存储时，默认提供切换入口
-    enableModeSwitch: config.governance?.enableModeSwitch ?? (config.modeStore ? true : undefined),
-    enableBackgroundTasks: backgroundTaskToolsEnabled,
-    enableQuestions: config.governance?.enableQuestions,
-    questionPolicy: config.governance?.questionPolicy,
-    confirmBeforeModeSwitch: config.governance?.confirmBeforeModeSwitch,
-    maxModeSwitchesPerRun: config.governance?.maxModeSwitchesPerRun,
-    // 技能是全局配置变更：保存与目录注册在导入用例内完成后，事实立即发布，不依附工具消息提交。
-    notifySkillImported: async ({ sessionId, skill, analysis, applied }) => {
-      await service.notifyGovernanceEvent(sessionId, {
-        type: 'skill_imported',
-        sessionId,
-        skillName: skill.name,
-        category: skill.category ?? 'general',
-        riskLevel: analysis.security.riskLevel,
-        ...(applied !== undefined ? { applied } : {}),
-      });
-    },
-    onSkillImported: (event) => notifySkillImported(hostHooks, event),
-  });
+  const getRunTools = registerKernelTools();
+  function registerKernelTools() {
+    const metaTools = createGovernanceMetaTools<TState>({
+      registry,
+      modeRegistry,
+      router,
+      getBranchState,
+      skills,
+      enableCatalogTools: catalogEnabled,
+      enableSkillImport: skillImportEnabled,
+      // 接入自定义模式存储时，默认提供切换入口
+      enableModeSwitch: config.governance?.enableModeSwitch ?? (config.modeStore ? true : undefined),
+      enableBackgroundTasks: backgroundTaskToolsEnabled,
+      enableQuestions: config.governance?.enableQuestions,
+      questionPolicy: config.governance?.questionPolicy,
+      confirmBeforeModeSwitch: config.governance?.confirmBeforeModeSwitch,
+      maxModeSwitchesPerRun: config.governance?.maxModeSwitchesPerRun,
+      // 技能是全局配置变更：保存与目录注册在导入用例内完成后，事实立即发布，不依附工具消息提交。
+      notifySkillImported: async ({ sessionId, skill, analysis, applied }) => {
+        await service.notifyGovernanceEvent(sessionId, {
+          type: 'skill_imported',
+          sessionId,
+          skillName: skill.name,
+          category: skill.category ?? 'general',
+          riskLevel: analysis.security.riskLevel,
+          ...(applied !== undefined ? { applied } : {}),
+        });
+      },
+      onSkillImported: (event) => notifySkillImported(hostHooks, event),
+    });
 
-  if (subagentPolicy && subagentOptions) {
-    metaTools.push(createSpawnSubagentTool(() => service, subagentOptions)); // 配置了子代理才提供委派工具
-  }
-  if (config.governance?.enableToolOutputRead && config.blobStore) {
-    metaTools.push(createToolOutputReadTool<TState>(config.blobStore));
-  }
-  registry.registerKernelTools(metaTools);
+    if (subagentPolicy && subagentOptions) {
+      metaTools.push(createSpawnSubagentTool(() => service, subagentOptions)); // 配置了子代理才提供委派工具
+    }
+    if (config.governance?.enableToolOutputRead && config.blobStore) {
+      metaTools.push(createToolOutputReadTool<TState>(config.blobStore));
+    }
+    registry.registerKernelTools(metaTools);
 
-  // 直出工具按运行快照；扩展按会话策略单独暴露受控隐藏工具。
-  const kernelTools = metaTools.map(({ name }) => registry.getTool(name)!);
-  const getRunTools = () => [
-    ...kernelTools,
-    ...registry
-      .listTools()
-      .filter(
-        (tool) =>
-          !kernelTools.some((entry) => entry.name === tool.name) &&
-          ((tool.catalog?.visibility ?? 'direct') === 'direct' ||
-            (tool.catalog?.visibility === 'hidden' && tool.catalog.sessionGated === true))
-      ),
-  ];
+    // 直出工具按运行快照；扩展按会话策略单独暴露受控隐藏工具。
+    const kernelTools = metaTools.map(({ name }) => registry.getTool(name)!);
+    const kernelNames = new Set(kernelTools.map((tool) => tool.name));
+    return () => [
+      ...kernelTools,
+      ...registry
+        .listTools()
+        .filter(
+          (tool) =>
+            !kernelNames.has(tool.name) &&
+            ((tool.catalog?.visibility ?? 'direct') === 'direct' ||
+              (tool.catalog?.visibility === 'hidden' && tool.catalog.sessionGated === true))
+        ),
+    ];
+  }
 
   // 5. 创建会话服务：接入存储、运行时、审批、压缩和会话缓存的生命周期。
   const createInitialState = config.createInitialState ?? (() => ({}) as TState);
@@ -426,7 +455,7 @@ async function assembleAgentKernel<TState>(
       sessionContext.releaseSession(sessionId);
     },
     onRunReleased: (runId) => {
-      runViews.delete(runId);
+      releaseRun(runId);
       registry.releaseRun(runId);
     },
     resolveModel,
@@ -494,14 +523,8 @@ async function assembleAgentKernel<TState>(
   async function closeKernel(options?: { preservePendingApprovals?: boolean }): Promise<void> {
     textGenerator.close();
     const errors: unknown[] = [];
-    const cleanup = async (operation: () => Promise<void> | void) => {
-      try {
-        await operation();
-      } catch (error) {
-        errors.push(error);
-      }
-    };
-    await cleanup(async () => await service.close(options));
+    const cleanup = (operation: () => Promise<void> | void) => collectCleanupError(errors, operation);
+    await cleanup(() => service.close(options));
     await cleanup(() => skills.close());
     await cleanup(() => remoteTools?.close());
     for (const extension of initialized.reverse()) {
@@ -514,7 +537,7 @@ async function assembleAgentKernel<TState>(
       await cleanup(() => blobs.flush());
     }
     if (ownsRepo) {
-      await cleanup(async () => await repo.close());
+      await cleanup(() => repo.close());
     }
     if (errors.length === 1) {
       throw errors[0];
@@ -524,8 +547,7 @@ async function assembleAgentKernel<TState>(
     }
   }
 
-  dependencies.onAssembled();
-  try {
+  function setupExtensions() {
     for (const extension of config.extensions ?? []) {
       initialized.push(extension);
       const setup = extension.setup({
@@ -573,6 +595,12 @@ async function assembleAgentKernel<TState>(
     if (config.extensions?.length) {
       subagentPolicy?.validateTools();
     }
+  }
+
+  dependencies.onAssembled();
+  try {
+    setupExtensions();
+    skills.start(config.skillScanIntervalMs);
   } catch (error) {
     try {
       await close();
@@ -581,8 +609,6 @@ async function assembleAgentKernel<TState>(
     }
     throw error;
   }
-
-  skills.start(config.skillScanIntervalMs);
   return {
     ...(repo instanceof MigratingRepository
       ? { migration: { progress: () => repo.progress(), migrateNext: () => repo.migrateNext() } }

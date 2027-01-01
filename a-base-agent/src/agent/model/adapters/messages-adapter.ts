@@ -66,16 +66,28 @@ export class MessagesAdapter implements ModelAdapter {
     return this.client;
   }
 
-  /**
-   * 发起流式 Messages 请求，并把 SSE 事件折叠为统一事件：
-   * 文本输出 → text_delta；thinking → thinking_delta / thinking_done；工具调用 → tool_call_start / tool_call_delta / tool_call_done。
-   * 最终以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
-   */
-  async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    if (request.signal?.aborted) {
-      yield abortedStreamEvent(this.protocol);
-      return;
+  private samplingParams(
+    request: ModelRequest,
+    budget: number | undefined
+  ): Pick<Anthropic.MessageCreateParamsStreaming, 'thinking' | 'temperature'> {
+    if (budget) {
+      // DeepSeek 兼容端点不接收 display；开启思考时不同时指定 temperature。
+      return {
+        thinking: {
+          type: 'enabled',
+          budget_tokens: budget,
+          ...(!/deepseek/i.test(request.model) ? { display: 'summarized' as const } : {}),
+        },
+      };
     }
+    const disableThinking = request.reasoningEffort === 'off' && this.inferModelFamily(request.model) === 'deepseek';
+    return {
+      ...(disableThinking ? { thinking: { type: 'disabled' as const } } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+    };
+  }
+
+  private buildStreamParams(request: ModelRequest): Anthropic.MessageCreateParamsStreaming {
     // 只有标记了 cacheControl 的系统提示才加 ephemeral 缓存断点，保持 Prompt Cache 前缀稳定。
     const system: Anthropic.TextBlockParam[] = request.systemPrompts.map((s) => ({
       type: 'text',
@@ -99,215 +111,106 @@ export class MessagesAdapter implements ModelAdapter {
       throw new InvalidModelRequest(`maxTokens (${maxTokens}) must exceed thinking budget (${thinkingBudget})`);
     }
 
-    // 记录流中每个 content block 的状态，按 event.index 索引（Anthropic 流事件以 index 标识块）。
-    const activeBlocks = new Map<
-      number,
-      | { kind: 'text' }
-      | { kind: 'thinking'; text: string; signature: string }
-      | { kind: 'tool_use'; id: string; name: string; initialInput: unknown; rawJson: string }
-    >();
-
-    const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
-    let usageReported = false;
-    let stopReason: Extract<ModelStreamEvent, { type: 'done' }>['stopReason'] = 'incomplete';
-
-    // Anthropic 协议请求摘要化 thinking（display: summarized）；DeepSeek 兼容端点不传 display 字段。
-    const thinkingParam = thinkingBudget
-      ? ({
-          type: 'enabled',
-          budget_tokens: thinkingBudget,
-          ...(!/deepseek/i.test(request.model) ? { display: 'summarized' as const } : {}),
-        } as Anthropic.ThinkingConfigParam)
-      : undefined;
-
     const sessionId = request.sessionId?.trim();
     const sessionUserId = sessionId ? `user_agenthost_account_default_session_${sessionId}`.slice(0, 256) : undefined;
-    const requestOptions = adapterRequestOptions(request);
+    return {
+      model: request.model,
+      max_tokens: maxTokens,
+      system: system.length > 0 ? system : undefined,
+      messages,
+      tools: tools.length > 0 ? tools : undefined,
+      ...(request.outputSchema
+        ? {
+            output_config: {
+              format: {
+                type: 'json_schema' as const,
+                schema: request.outputSchema.schema,
+              },
+            },
+          }
+        : {}),
+      ...(sessionUserId ? { metadata: { user_id: sessionUserId } } : {}),
+      ...this.samplingParams(request, thinkingBudget),
+      stream: true,
+    };
+  }
 
+  async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
+    if (request.signal?.aborted) {
+      yield abortedStreamEvent(this.protocol);
+      return;
+    }
+    const params = this.buildStreamParams(request);
+    const requestOptions = adapterRequestOptions(request);
     const client = await this.getClient();
     if (request.signal?.aborted) {
       yield abortedStreamEvent(this.protocol);
       return;
     }
 
+    const state = new MessageStreamState();
     try {
-      const baseCreateParams: Anthropic.MessageCreateParamsStreaming = {
-        model: request.model,
-        max_tokens: maxTokens,
-        system: system.length > 0 ? system : undefined,
-        messages,
-        tools: tools.length > 0 ? tools : undefined,
-        ...(request.outputSchema
-          ? {
-              output_config: {
-                format: {
-                  type: 'json_schema' as const,
-                  schema: request.outputSchema.schema,
-                },
-              },
-            }
-          : {}),
-        ...(sessionUserId ? { metadata: { user_id: sessionUserId } } : {}),
-        ...(thinkingParam ? { thinking: thinkingParam } : {}),
-        ...(!thinkingParam && request.reasoningEffort === 'off' && this.inferModelFamily(request.model) === 'deepseek'
-          ? { thinking: { type: 'disabled' as const } }
-          : {}),
-        ...(!thinkingParam && request.temperature !== undefined ? { temperature: request.temperature } : {}),
-        stream: true,
-      };
-
-      // 每次只移除上游明确拒绝的可选字段，保留思考预算和结构化输出约束。
-      let stream: AsyncIterable<Anthropic.MessageStreamEvent>;
-      let currentParams: Anthropic.MessageCreateParamsStreaming = baseCreateParams;
-      while (true) {
-        try {
-          stream = await client.messages.create(currentParams, requestOptions);
-          break;
-        } catch (err) {
-          const hasDisplay =
-            Boolean(thinkingBudget) && Boolean(currentParams.thinking && 'display' in currentParams.thinking);
-          const hasMetadata = Boolean(currentParams.metadata);
-
-          if (hasDisplay && isUnsupportedFieldError(err, ['thinking.display', 'display'])) {
-            currentParams = {
-              ...currentParams,
-              thinking: { type: 'enabled', budget_tokens: thinkingBudget! },
-            };
-            continue;
-          }
-          if (hasMetadata && isUnsupportedFieldError(err, ['metadata', 'metadata.user_id', 'user_id'])) {
-            const { metadata: _omitted, ...withoutMetadata } = currentParams;
-            currentParams = withoutMetadata;
-            continue;
-          }
-          throw err;
-        }
-      }
-
+      const stream = await openMessageStream(client, params, requestOptions);
       for await (const event of stream) {
-        // 中止时停止消费上游流；随后 done 事件的 stopReason 为 aborted。
         if (request.signal?.aborted) {
-          stopReason = 'aborted';
+          state.stopReason = 'aborted';
           break;
         }
-
-        switch (event.type) {
-          case 'message_start': {
-            const u = event.message.usage;
-            usage.inputTokens = u.input_tokens ?? 0;
-            usage.outputTokens = u.output_tokens ?? 0;
-            usage.cacheReadTokens = u.cache_read_input_tokens ?? 0;
-            usage.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
-            usageReported = true;
-            yield { type: 'usage', usage: normalizeUsage(usage, this.protocol) };
-            break;
-          }
-
-          case 'content_block_start': {
-            const block = event.content_block;
-            if (block.type === 'text') {
-              activeBlocks.set(event.index, { kind: 'text' });
-            } else if (block.type === 'thinking') {
-              const thinkingBlock = block as { thinking?: unknown; signature?: unknown };
-              const initialThinking = typeof thinkingBlock.thinking === 'string' ? thinkingBlock.thinking : '';
-              const initialSignature = typeof thinkingBlock.signature === 'string' ? thinkingBlock.signature : '';
-              activeBlocks.set(event.index, {
-                kind: 'thinking',
-                text: initialThinking,
-                signature: initialSignature,
-              });
-              if (initialThinking.length > 0) {
-                yield { type: 'thinking_delta', delta: initialThinking };
-              }
-            } else if (block.type === 'tool_use') {
-              activeBlocks.set(event.index, {
-                kind: 'tool_use',
-                id: block.id,
-                name: block.name,
-                initialInput: block.input,
-                rawJson: '',
-              });
-              yield { type: 'tool_call_start', id: block.id, name: block.name };
-            }
-            break;
-          }
-
-          case 'content_block_delta': {
-            const active = activeBlocks.get(event.index);
-            if (!active) {
-              break;
-            }
-
-            if (event.delta.type === 'text_delta' && active.kind === 'text') {
-              yield { type: 'text_delta', delta: event.delta.text };
-            } else if (event.delta.type === 'thinking_delta' && active.kind === 'thinking') {
-              // 思考文本在此累积到 active.text，并实时透传给 thinking_delta。
-              if (event.delta.thinking.length > 0) {
-                active.text += event.delta.thinking;
-                yield { type: 'thinking_delta', delta: event.delta.thinking };
-              }
-            } else if (event.delta.type === 'signature_delta' && active.kind === 'thinking') {
-              // signature 分片到达，累积后在 content_block_stop 时随 thinking_done 一起输出。
-              active.signature += event.delta.signature;
-            } else if (event.delta.type === 'input_json_delta' && active.kind === 'tool_use') {
-              // 工具参数以 JSON 分片形式到达：这里只累积原文并实时透传，完整解析放在 content_block_stop。
-              active.rawJson += event.delta.partial_json;
-              yield { type: 'tool_call_delta', id: active.id, argsDelta: event.delta.partial_json };
-            }
-            break;
-          }
-
-          case 'content_block_stop': {
-            const active = activeBlocks.get(event.index);
-            if (!active) {
-              break;
-            }
-            if (active.kind === 'thinking') {
-              yield {
-                type: 'thinking_done',
-                thinking: active.text,
-                signature: active.signature || undefined,
-              };
-            } else if (active.kind === 'tool_use') {
-              const args = active.rawJson.trim()
-                ? parseToolArguments(active.rawJson)
-                : toolArgumentObject(active.initialInput);
-              yield { type: 'tool_call_done', id: active.id, name: active.name, ...args };
-            }
-            activeBlocks.delete(event.index);
-            break;
-          }
-
-          case 'message_delta': {
-            // stopReason 由 message_delta 给出；message_start 只携带输入侧用量，输出 token 数在这里更新。
-            if (event.delta.stop_reason === 'tool_use') {
-              stopReason = 'tool_use';
-            } else if (event.delta.stop_reason === 'max_tokens') {
-              stopReason = 'max_tokens';
-            } else if (event.delta.stop_reason) {
-              stopReason = 'end_turn';
-            }
-
-            if (event.usage) {
-              usage.outputTokens = event.usage.output_tokens ?? usage.outputTokens;
-              usageReported = true;
-              yield { type: 'usage', usage: normalizeUsage(usage, this.protocol) };
-            }
-            break;
-          }
+        const output = state.consume(event);
+        if (output) {
+          yield output;
         }
       }
 
       yield {
         type: 'done',
-        stopReason: request.signal?.aborted ? 'aborted' : stopReason,
-        usage: normalizeUsage(usage, this.protocol),
-        usageReported,
+        stopReason: request.signal?.aborted ? 'aborted' : state.stopReason,
+        usage: normalizeUsage(state.usage, this.protocol),
+        usageReported: state.usageReported,
       };
     } catch (err) {
       // 中止导致的异常视为正常结束；其他异常转为可重试的 error 事件。
-      yield* finishStreamOnError(err, request.signal, usage, usageReported, this.protocol, 'MESSAGES_STREAM_ERROR');
+      yield* finishStreamOnError(
+        err,
+        request.signal,
+        state.usage,
+        state.usageReported,
+        this.protocol,
+        'MESSAGES_STREAM_ERROR'
+      );
     }
+  }
+
+  private assistantBlocks(msg: InternalMessage, targetModelFamily: string | null): Anthropic.ContentBlockParam[] {
+    const blocks: Anthropic.ContentBlockParam[] = [];
+    const msgModelFamily = this.inferModelFamily(msg.model);
+    // 只有双方家族都可判定且相同时才允许回放 thinking 签名；缺少 model（来源不明）或目标未知时一律剥离。
+    const allowThinkingSignature =
+      msgModelFamily !== null && targetModelFamily !== null && msgModelFamily === targetModelFamily;
+
+    for (const b of msg.content) {
+      if (b.type === 'thinking') {
+        // thinking 块必须由本协议产生且带有 signature，否则不回放。
+        if (allowThinkingSignature && b.opaque?.protocol === 'messages' && b.opaque.signature) {
+          blocks.push({
+            type: 'thinking',
+            thinking: b.thinking,
+            signature: b.opaque.signature,
+          });
+        }
+      } else if (b.type === 'text' && b.text) {
+        blocks.push({ type: 'text', text: b.text });
+      } else if (b.type === 'tool_call') {
+        // tool_use 的 id 经 sanitizeToolId 清洗；tool_result 的 tool_use_id 走同一函数，保证两端一致。
+        blocks.push({
+          type: 'tool_use',
+          id: this.sanitizeToolId(b.id),
+          name: b.name,
+          input: b.input,
+        });
+      }
+    }
+    return blocks;
   }
 
   /**
@@ -356,34 +259,7 @@ export class MessagesAdapter implements ModelAdapter {
           out.push({ role: 'user', content: blocks });
         }
       } else if (msg.role === 'assistant') {
-        const blocks: Anthropic.ContentBlockParam[] = [];
-        const msgModelFamily = this.inferModelFamily(msg.model);
-        // 只有双方家族都可判定且相同时才允许回放 thinking 签名；缺少 model（来源不明）或目标未知时一律剥离。
-        const allowThinkingSignature =
-          msgModelFamily !== null && targetModelFamily !== null && msgModelFamily === targetModelFamily;
-
-        for (const b of msg.content) {
-          if (b.type === 'thinking') {
-            // thinking 块必须由本协议产生且带有 signature，否则不回放。
-            if (allowThinkingSignature && b.opaque?.protocol === 'messages' && b.opaque.signature) {
-              blocks.push({
-                type: 'thinking',
-                thinking: b.thinking,
-                signature: b.opaque.signature,
-              });
-            }
-          } else if (b.type === 'text' && b.text) {
-            blocks.push({ type: 'text', text: b.text });
-          } else if (b.type === 'tool_call') {
-            // tool_use 的 id 经 sanitizeToolId 清洗；tool_result 的 tool_use_id 走同一函数，保证两端一致。
-            blocks.push({
-              type: 'tool_use',
-              id: this.sanitizeToolId(b.id),
-              name: b.name,
-              input: b.input,
-            });
-          }
-        }
+        const blocks = this.assistantBlocks(msg, targetModelFamily);
         if (blocks.length > 0) {
           out.push({ role: 'assistant', content: blocks });
         }
@@ -451,5 +327,141 @@ export class MessagesAdapter implements ModelAdapter {
       };
     }
     return null;
+  }
+}
+
+async function openMessageStream(
+  client: Anthropic,
+  params: Anthropic.MessageCreateParamsStreaming,
+  options: ReturnType<typeof adapterRequestOptions>
+): Promise<AsyncIterable<Anthropic.MessageStreamEvent>> {
+  // 每次只移除上游明确拒绝的可选字段，保留思考预算和结构化输出约束。
+  let current = params;
+  while (true) {
+    try {
+      return await client.messages.create(current, options);
+    } catch (err) {
+      const thinking = current.thinking;
+      if (
+        thinking?.type === 'enabled' &&
+        'display' in thinking &&
+        isUnsupportedFieldError(err, ['thinking.display', 'display'])
+      ) {
+        const { display: _display, ...withoutDisplay } = thinking;
+        current = { ...current, thinking: withoutDisplay };
+        continue;
+      }
+      if (current.metadata && isUnsupportedFieldError(err, ['metadata', 'metadata.user_id', 'user_id'])) {
+        const { metadata: _metadata, ...withoutMetadata } = current;
+        current = withoutMetadata;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+type ActiveBlock =
+  | { kind: 'text' }
+  | { kind: 'thinking'; text: string; signature: string }
+  | { kind: 'tool_use'; id: string; name: string; initialInput: unknown; rawJson: string };
+
+class MessageStreamState {
+  readonly usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  usageReported = false;
+  stopReason: Extract<ModelStreamEvent, { type: 'done' }>['stopReason'] = 'incomplete';
+  private readonly blocks = new Map<number, ActiveBlock>();
+
+  consume(event: Anthropic.MessageStreamEvent): ModelStreamEvent | undefined {
+    switch (event.type) {
+      case 'message_start': {
+        const usage = event.message.usage;
+        this.usage.inputTokens = usage.input_tokens ?? 0;
+        this.usage.outputTokens = usage.output_tokens ?? 0;
+        this.usage.cacheReadTokens = usage.cache_read_input_tokens ?? 0;
+        this.usage.cacheWriteTokens = usage.cache_creation_input_tokens ?? 0;
+        return this.reportUsage();
+      }
+      case 'message_delta':
+        return this.applyMessageDelta(event);
+      case 'content_block_start':
+        return this.startBlock(event.index, event.content_block);
+      case 'content_block_delta':
+        return this.appendDelta(event.index, event.delta);
+      case 'content_block_stop':
+        return this.finishBlock(event.index);
+    }
+  }
+
+  private applyMessageDelta({ delta, usage }: Anthropic.RawMessageDeltaEvent): ModelStreamEvent | undefined {
+    const reason = delta.stop_reason;
+    if (reason) {
+      this.stopReason = reason === 'tool_use' || reason === 'max_tokens' ? reason : 'end_turn';
+    }
+    if (usage) {
+      this.usage.outputTokens = usage.output_tokens ?? this.usage.outputTokens;
+      return this.reportUsage();
+    }
+  }
+
+  private reportUsage(): ModelStreamEvent {
+    this.usageReported = true;
+    return { type: 'usage', usage: normalizeUsage(this.usage, 'messages') };
+  }
+
+  private startBlock(
+    index: number,
+    block: Anthropic.RawContentBlockStartEvent['content_block']
+  ): ModelStreamEvent | undefined {
+    if (block.type === 'text') {
+      this.blocks.set(index, { kind: 'text' });
+    } else if (block.type === 'thinking') {
+      const text = typeof block.thinking === 'string' ? block.thinking : '';
+      const signature = typeof block.signature === 'string' ? block.signature : '';
+      this.blocks.set(index, { kind: 'thinking', text, signature });
+      if (text) {
+        return { type: 'thinking_delta', delta: text };
+      }
+    } else if (block.type === 'tool_use') {
+      const { id, name, input } = block;
+      this.blocks.set(index, { kind: 'tool_use', id, name, initialInput: input, rawJson: '' });
+      return { type: 'tool_call_start', id, name };
+    }
+  }
+
+  private appendDelta(
+    index: number,
+    delta: Anthropic.RawContentBlockDeltaEvent['delta']
+  ): ModelStreamEvent | undefined {
+    const block = this.blocks.get(index);
+    if (block?.kind === 'text' && delta.type === 'text_delta') {
+      return { type: 'text_delta', delta: delta.text };
+    }
+    if (block?.kind === 'thinking') {
+      if (delta.type === 'thinking_delta' && delta.thinking.length > 0) {
+        block.text += delta.thinking;
+        return { type: 'thinking_delta', delta: delta.thinking };
+      }
+      if (delta.type === 'signature_delta') {
+        block.signature += delta.signature;
+      }
+    }
+    if (block?.kind === 'tool_use' && delta.type === 'input_json_delta') {
+      block.rawJson += delta.partial_json;
+      return { type: 'tool_call_delta', id: block.id, argsDelta: delta.partial_json };
+    }
+  }
+
+  private finishBlock(index: number): ModelStreamEvent | undefined {
+    const block = this.blocks.get(index);
+    this.blocks.delete(index);
+    if (block?.kind === 'thinking') {
+      return { type: 'thinking_done', thinking: block.text, signature: block.signature || undefined };
+    }
+    if (block?.kind === 'tool_use') {
+      // 有分片时以完整 JSON 为准；无分片时使用开始事件携带的参数。
+      const args = block.rawJson.trim() ? parseToolArguments(block.rawJson) : toolArgumentObject(block.initialInput);
+      return { type: 'tool_call_done', id: block.id, name: block.name, ...args };
+    }
   }
 }

@@ -9,19 +9,43 @@ type TurnDisposition =
   | { kind: 'settle-answer' }
   | { kind: 'execute-tools' };
 
+interface TurnLimits {
+  aborted: boolean;
+  hasToolCalls: boolean;
+  budgetSpent: number;
+  maxTotalTokens: number;
+  outputLimitedByBudget: boolean;
+  maxTokens: number | undefined;
+  continuationsLeft: number;
+  truncatedToolRecoveriesLeft: number;
+}
+
+function decideTruncation(blocks: ContentBlock[], limits: TurnLimits, balance: number): TurnDisposition {
+  const budgetLimited = limits.outputLimitedByBudget || balance <= 0;
+  if (!budgetLimited && limits.hasToolCalls && limits.truncatedToolRecoveriesLeft > 0) {
+    return { kind: 'recover-truncated-tools' };
+  }
+  if (
+    !budgetLimited &&
+    !limits.hasToolCalls &&
+    limits.continuationsLeft > 0 &&
+    blocks.some((block) => block.type === 'text' && block.text.trim())
+  ) {
+    return { kind: 'continue-output' };
+  }
+  return {
+    kind: 'fail',
+    error: new RuntimeFailure(
+      budgetLimited ? 'TOKEN_BUDGET_EXCEEDED' : 'MODEL_OUTPUT_LIMIT_EXCEEDED',
+      `Model response reached its output limit (${limits.maxTokens} tokens)`
+    ),
+  };
+}
+
 /** 只决定已提交回复的下一步。插话、通知和取消状态在实际收尾时读取。 */
 export function decideTurnDisposition(
   response: { stopReason: StopReason; assistantBlocks: ContentBlock[]; error?: RuntimeFailure },
-  limits: {
-    aborted: boolean;
-    hasToolCalls: boolean;
-    budgetSpent: number;
-    maxTotalTokens: number;
-    outputLimitedByBudget: boolean;
-    maxTokens: number | undefined;
-    continuationsLeft: number;
-    truncatedToolRecoveriesLeft: number;
-  }
+  limits: TurnLimits
 ): TurnDisposition {
   if (response.error) {
     return { kind: 'fail', error: response.error };
@@ -41,21 +65,7 @@ export function decideTurnDisposition(
 
   const balance = limits.maxTotalTokens > 0 ? limits.maxTotalTokens - limits.budgetSpent : Infinity;
   if (stopReason === 'max_tokens') {
-    const budgetLimited = limits.outputLimitedByBudget || balance <= 0;
-    if (!budgetLimited && limits.hasToolCalls && limits.truncatedToolRecoveriesLeft > 0) {
-      return { kind: 'recover-truncated-tools' };
-    }
-    const hasText = response.assistantBlocks.some((block) => block.type === 'text' && block.text.trim());
-    if (!budgetLimited && !limits.hasToolCalls && hasText && limits.continuationsLeft > 0) {
-      return { kind: 'continue-output' };
-    }
-    return {
-      kind: 'fail',
-      error: new RuntimeFailure(
-        budgetLimited ? 'TOKEN_BUDGET_EXCEEDED' : 'MODEL_OUTPUT_LIMIT_EXCEEDED',
-        `Model response reached its output limit (${limits.maxTokens} tokens)`
-      ),
-    };
+    return decideTruncation(response.assistantBlocks, limits, balance);
   }
 
   // 文本回答可以恰好用完预算。执行工具还需要下一次推理，因此必须留有余额。

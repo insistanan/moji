@@ -39,6 +39,10 @@ interface SnapshotBuilderDeps<TState> {
   requireSession: (sessionId: string) => Promise<SessionRecord<TState>>;
 }
 
+function isValidCursorPage(after: number, limit: number, maxLimit: number): boolean {
+  return Number.isSafeInteger(after) && after >= 0 && Number.isSafeInteger(limit) && limit >= 1 && limit <= maxLimit;
+}
+
 /** 快照与只读查询组装器：负责会话状态/历史/目录、上下文估算缓存及运行/事件/轨迹/调用记录查询。 */
 export function createSnapshotBuilder<TState>(deps: SnapshotBuilderDeps<TState>) {
   const estimates = new Map<
@@ -200,7 +204,7 @@ export function createSnapshotBuilder<TState>(deps: SnapshotBuilderDeps<TState>)
     subscriptionSessionId?: string,
     includeDirectory = true
   ): Promise<AgentEventEnvelope<TState>[]> {
-    if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 1001) {
+    if (!isValidCursorPage(cursor, limit, 1001)) {
       throw new AgentServiceError('INVALID_CURSOR', '事件游标或数量无效');
     }
     const repo = deps.config.repo;
@@ -228,11 +232,7 @@ export function createSnapshotBuilder<TState>(deps: SnapshotBuilderDeps<TState>)
     const after = query.after ?? 0;
     const limit = query.limit ?? 200;
     if (
-      !Number.isSafeInteger(after) ||
-      after < 0 ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > 1000 ||
+      !isValidCursorPage(after, limit, 1000) ||
       (query.types && (query.types.length > 50 || query.types.some((type) => !/^[a-z_]{1,80}$/.test(type)))) ||
       (query.runId !== undefined && !query.runId.trim())
     ) {
@@ -281,14 +281,7 @@ export function createSnapshotBuilder<TState>(deps: SnapshotBuilderDeps<TState>)
     }
     const after = query.after ?? 0;
     const limit = query.limit ?? 100;
-    if (
-      !Number.isSafeInteger(after) ||
-      after < 0 ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > 1000 ||
-      (query.includeDescendants && query.sessionId === undefined)
-    ) {
+    if (!isValidCursorPage(after, limit, 1000) || (query.includeDescendants && query.sessionId === undefined)) {
       throw new AgentServiceError('INVALID_QUERY', '模型调用查询条件无效');
     }
     return await deps.config.repo.queryModelCalls(query);

@@ -37,7 +37,13 @@ import {
   ToolExecutor,
 } from '#agent/runtime/tools/tool-executor.ts';
 import type { CommittedMessageBatch } from '#agent/storage/session-repository.ts';
-import { createModelInvoker, createRunCallRecorder, type ModelInvoker } from './model-invocation.ts';
+import type { ResolvedModelTarget } from '#agent/model/adapter.ts';
+import {
+  createModelInvoker,
+  createRunCallRecorder,
+  type ModelInvoker,
+  type TurnStreamResult,
+} from './model-invocation.ts';
 import { settleRun } from './run-settlement.ts';
 import type { AgentRuntimeConfig } from './runtime-config.ts';
 import { RuntimeFailure } from './runtime-failure.ts';
@@ -46,6 +52,7 @@ import {
   type RunProgress,
   type RunResult,
   type RunState,
+  type TurnContext,
   type TurnContextManager,
 } from './turn-context.ts';
 import { decideTurnDisposition } from './turn-disposition.ts';
@@ -271,6 +278,39 @@ export class AgentRuntime<TState = Record<string, unknown>> {
     }
   }
 
+  private async settleAnswer(
+    state: RunState<TState>,
+    turnIndex: number,
+    turnUsage: TokenUsage,
+    assistantBlocks: ContentBlock[]
+  ): Promise<TurnOutcome> {
+    const { runId, params, progress, wasCancelled } = state;
+    await state.emit({ type: 'turn_finished', runId, turnIndex, usage: turnUsage });
+    if (wasCancelled()) {
+      return { kind: 'finish', result: await state.finish('cancelled') };
+    }
+    if (
+      turnIndex + 1 < state.maxTurns &&
+      (this.config.hasPendingSteering?.() ||
+        (await this.config.readTaskNotifications?.('wake'))?.some(
+          ({ taskId }) => !progress.taskNotifications.has(taskId)
+        ))
+    ) {
+      return { kind: 'continue', consumeReferences: true };
+    }
+    if (params.outputSchema) {
+      const finalText = assistantBlocks
+        .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+        .map((block) => block.text)
+        .join('');
+      const check = validateStructuredOutputText(finalText, params.outputSchema);
+      if (!check.ok) {
+        throw new RuntimeFailure('STRUCTURED_OUTPUT_INVALID', check.error, false);
+      }
+    }
+    return { kind: 'finish', result: await state.finish('completed') };
+  }
+
   /**
    * 执行一次完整运行：用户输入 -> 多轮“模型调用 + 工具执行”，直到模型不再调用工具、
    * 或触发取消、超时、预算等终止条件。
@@ -290,12 +330,7 @@ export class AgentRuntime<TState = Record<string, unknown>> {
     signal?: AbortSignal;
     onWaitingForUser?: (waiting: boolean) => void;
   }): Promise<RunResult> {
-    if (params.outputSchema !== undefined) {
-      const schemaError = validateOutputSchemaDefinition(params.outputSchema);
-      if (schemaError) {
-        throw new RuntimeFailure('INVALID_OUTPUT_SCHEMA', schemaError, false);
-      }
-    }
+    this.validateRunSchema(params.outputSchema);
     const runId = params.runId ?? randomUUID();
     const { state, cleanup } = this.createRunContext(params, runId);
 
@@ -324,17 +359,7 @@ export class AgentRuntime<TState = Record<string, unknown>> {
         }
         await state.emit({ type: 'run_started', sessionId: params.sessionId, runId, timestamp: Date.now() });
         if (params.existingUserMessageId) {
-          const branch = await this.config.repo.getActiveBranchMessages(params.sessionId);
-          const found = branch.find(
-            (message) => message.id === params.existingUserMessageId && isUserInputMessage(message)
-          );
-          if (!found) {
-            throw new RuntimeFailure(
-              'INVALID_RETRY_TARGET',
-              `Target user message ${params.existingUserMessageId} not on active branch`,
-              false
-            );
-          }
+          await this.requireRetryTarget(params.sessionId, params.existingUserMessageId);
         } else if (params.userInput !== undefined) {
           await this.turnContext.commitInitialUserInput(
             state,
@@ -351,6 +376,23 @@ export class AgentRuntime<TState = Record<string, unknown>> {
       return await this.runTurnsFrom(state, 0, false);
     } finally {
       cleanup();
+    }
+  }
+
+  private validateRunSchema(schema: StructuredOutputSchema | undefined): void {
+    if (schema === undefined) {
+      return;
+    }
+    const schemaError = validateOutputSchemaDefinition(schema);
+    if (schemaError) {
+      throw new RuntimeFailure('INVALID_OUTPUT_SCHEMA', schemaError, false);
+    }
+  }
+
+  private async requireRetryTarget(sessionId: string, messageId: string): Promise<void> {
+    const branch = await this.config.repo.getActiveBranchMessages(sessionId);
+    if (!branch.some((message) => message.id === messageId && isUserInputMessage(message))) {
+      throw new RuntimeFailure('INVALID_RETRY_TARGET', `Target user message ${messageId} not on active branch`, false);
     }
   }
 
@@ -459,14 +501,7 @@ export class AgentRuntime<TState = Record<string, unknown>> {
     turnIndex: number,
     consumeReferences: boolean
   ): Promise<TurnOutcome> {
-    const { params, runId, runSignal, maxTotalTokens, maxTurns, progress, wasCancelled } = state;
-
-    const continueTurn = (nextConsumesReferences: boolean): TurnOutcome => {
-      if (turnIndex + 1 >= maxTurns) {
-        throw new RuntimeFailure('MAX_TURNS_EXCEEDED', `Exceeded maxTurns (${maxTurns})`, false);
-      }
-      return { kind: 'continue', consumeReferences: nextConsumesReferences };
-    };
+    const { params, runId, runSignal, progress, wasCancelled } = state;
 
     try {
       await yieldToIo(this.config.ioCheckpoint, runSignal);
@@ -483,9 +518,7 @@ export class AgentRuntime<TState = Record<string, unknown>> {
       const { turn, initialTarget } = await this.turnContext.beginTurn(state, turnIndex);
       const streamResult = await this.modelInvoker.streamTurnWithFallback(turn, initialTarget);
       await yieldToIo(this.config.ioCheckpoint, runSignal);
-      const modelRequest = turn.modelRequest;
-      const outputLimitedByTotalBudget = turn.outputLimitedByTotalBudget;
-
+      const { modelRequest, outputLimitedByTotalBudget } = turn;
       const { assistantBlocks, turnUsage, stopReason } = streamResult;
       progress.nextTurnNotice = undefined;
 
@@ -510,65 +543,11 @@ export class AgentRuntime<TState = Record<string, unknown>> {
         streamResult,
         progress.fallbackInUse ?? initialTarget
       );
-      const disposition = decideTurnDisposition(streamResult, {
-        aborted: runSignal.aborted,
-        hasToolCalls: state.pendingToolCalls.length > 0,
-        budgetSpent: progress.budgetSpent,
-        maxTotalTokens,
-        maxTokens: modelRequest.maxTokens,
-        outputLimitedByBudget: outputLimitedByTotalBudget || !!streamResult.outputLimitedByBudget,
-        continuationsLeft: (this.config.contextPolicy?.maxOutputContinuations ?? 2) - progress.outputContinuations,
-        truncatedToolRecoveriesLeft: (this.config.maxTruncatedToolRecoveries ?? 1) - progress.truncatedToolRecoveries,
-      });
+      const disposition = this.decideTurn(state, streamResult, modelRequest.maxTokens, outputLimitedByTotalBudget);
       if (disposition.kind === 'fail') {
         throw disposition.error;
       }
-      if (disposition.kind !== 'execute-tools') {
-        progress.loopDetector.observe([]);
-      }
-      if (disposition.kind === 'recover-truncated-tools' || disposition.kind === 'continue-output') {
-        await this.modelInvoker.applyTruncationRecovery(turn, disposition.kind, turnUsage, (runState, content) =>
-          this.commitToolResults(runState, content)
-        );
-        return continueTurn(false);
-      }
-      progress.outputContinuations = 0;
-      await this.turnContext.settleTaskNotifications(turn);
-
-      // 没有工具调用：检查是否有未消费的运行中插话，若有且未达轮次上限则继续下一轮响应插话；否则结束运行。
-      if (disposition.kind === 'settle-answer') {
-        await state.emit({ type: 'turn_finished', runId, turnIndex, usage: turnUsage });
-        if (wasCancelled()) {
-          return { kind: 'finish', result: await state.finish('cancelled') };
-        }
-        if (
-          turnIndex + 1 < state.maxTurns &&
-          (this.config.hasPendingSteering?.() ||
-            (await this.config.readTaskNotifications?.('wake'))?.some(
-              ({ taskId }) => !progress.taskNotifications.has(taskId)
-            ))
-        ) {
-          return continueTurn(true);
-        }
-        if (params.outputSchema) {
-          const finalText = assistantBlocks
-            .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-            .map((block) => block.text)
-            .join('');
-          const check = validateStructuredOutputText(finalText, params.outputSchema);
-          if (!check.ok) {
-            throw new RuntimeFailure('STRUCTURED_OUTPUT_INVALID', check.error, false);
-          }
-        }
-        return { kind: 'finish', result: await state.finish('completed') };
-      }
-
-      // 工具阶段使用 runSignal（包含运行超时），因此超时同样会中止尚未开始的工具。
-      if (!assistantMessage) {
-        throw new Error('Tool calls require a committed assistant message');
-      }
-      const imageInput = (progress.fallbackInUse ?? initialTarget).imageInput !== false;
-      return await this.executeToolPhase(state, turnIndex, assistantMessage.id, turnUsage, imageInput);
+      return await this.applyTurnDisposition(turn, disposition, assistantMessage, initialTarget, streamResult);
     } catch (error) {
       if (error instanceof RunSuspendedForApprovalError) {
         return { kind: 'finish', result: { runId, status: 'waiting_approval' } };
@@ -576,6 +555,62 @@ export class AgentRuntime<TState = Record<string, unknown>> {
       // 在本轮交还控制权之前结算，避免稍后排队的插话或取消抢在失败事件之前。
       return { kind: 'finish', result: await state.fail(error) };
     }
+  }
+
+  private async applyTurnDisposition(
+    turn: TurnContext<TState>,
+    disposition: Exclude<ReturnType<typeof decideTurnDisposition>, { kind: 'fail' }>,
+    assistantMessage: InternalMessage | undefined,
+    initialTarget: ResolvedModelTarget,
+    { turnUsage, assistantBlocks }: TurnStreamResult
+  ): Promise<TurnOutcome> {
+    const { run: state, turnIndex } = turn;
+    const { progress, maxTurns } = state;
+    if (disposition.kind !== 'execute-tools') {
+      progress.loopDetector.observe([]);
+    }
+    if (disposition.kind === 'recover-truncated-tools' || disposition.kind === 'continue-output') {
+      await this.modelInvoker.applyTruncationRecovery(turn, disposition.kind, turnUsage, (runState, content) =>
+        this.commitToolResults(runState, content)
+      );
+      if (turnIndex + 1 >= maxTurns) {
+        throw new RuntimeFailure('MAX_TURNS_EXCEEDED', `Exceeded maxTurns (${maxTurns})`, false);
+      }
+      return { kind: 'continue', consumeReferences: false };
+    }
+    progress.outputContinuations = 0;
+    await this.turnContext.settleTaskNotifications(turn);
+
+    // 没有工具调用：检查是否有未消费的运行中插话，若有且未达轮次上限则继续下一轮响应插话；否则结束运行。
+    if (disposition.kind === 'settle-answer') {
+      return await this.settleAnswer(state, turnIndex, turnUsage, assistantBlocks);
+    }
+
+    // 工具阶段使用 runSignal（包含运行超时），因此超时同样会中止尚未开始的工具。
+    if (!assistantMessage) {
+      throw new Error('Tool calls require a committed assistant message');
+    }
+    const imageInput = (progress.fallbackInUse ?? initialTarget).imageInput !== false;
+    return await this.executeToolPhase(state, turnIndex, assistantMessage.id, turnUsage, imageInput);
+  }
+
+  private decideTurn(
+    state: RunState<TState>,
+    streamResult: TurnStreamResult,
+    maxTokens: number | undefined,
+    outputLimitedByTotalBudget: boolean
+  ) {
+    const { runSignal, progress, maxTotalTokens } = state;
+    return decideTurnDisposition(streamResult, {
+      aborted: runSignal.aborted,
+      hasToolCalls: state.pendingToolCalls.length > 0,
+      budgetSpent: progress.budgetSpent,
+      maxTotalTokens,
+      maxTokens,
+      outputLimitedByBudget: outputLimitedByTotalBudget || !!streamResult.outputLimitedByBudget,
+      continuationsLeft: (this.config.contextPolicy?.maxOutputContinuations ?? 2) - progress.outputContinuations,
+      truncatedToolRecoveriesLeft: (this.config.maxTruncatedToolRecoveries ?? 1) - progress.truncatedToolRecoveries,
+    });
   }
 
   /** 执行单轮工具阶段并提交 tool 消息、治理事实与循环检测，供常规轮次和重启审批续跑共用。 */

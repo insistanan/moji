@@ -12,6 +12,20 @@ import { buildCharBigrams, computeDice, tokenizeHybrid, type WeightedBm25Index }
 
 const entryBigramCache = new WeakMap<CatalogEntry, Set<string>[]>();
 
+function nameBoost(entry: CatalogEntry, query: string) {
+  const name = entry.name.toLowerCase();
+  if (query === name) {
+    return 10;
+  }
+  if (query.length < 2) {
+    return 0;
+  }
+  if (name.startsWith(query) || entry.triggers.some((trigger) => trigger.toLowerCase() === query)) {
+    return 5;
+  }
+  return name.includes(query) ? 2.5 : 0;
+}
+
 /** 缓存条目的名称与各触发词字符 2-gram 集合，避免每次检索重复构造且避免多触发词拼接稀释拼写容错 Dice。 */
 function getEntryTitleBigrams(entry: CatalogEntry): Set<string>[] {
   let cached = entryBigramCache.get(entry);
@@ -158,19 +172,7 @@ interface ScoreContext {
   pinnedWinner: string | undefined;
 }
 
-/**
- * 计算一个条目的相关性。非空查询既没有精确/前缀命中，BM25 与名称/触发词 N-gram 相似度也都不够时返回 null。
- */
-function scoreEntry(entry: CatalogEntry, ctx: ScoreContext): ScoredEntry | null {
-  const nameLower = entry.name.toLowerCase();
-  const exactNameHit = ctx.queryLower === nameLower;
-  const prefixHit =
-    ctx.queryLower.length >= 2 &&
-    (nameLower.startsWith(ctx.queryLower) ||
-      entry.triggers.some((trigger) => trigger.toLowerCase() === ctx.queryLower));
-  const substringHit = ctx.queryLower.length >= 2 && nameLower.includes(ctx.queryLower);
-
-  const bm25Score = ctx.bm25.score(`${entry.kind}:${entry.name}`, ctx.queryTokens);
+function titleSimilarity(entry: CatalogEntry, ctx: ScoreContext) {
   // 名称与各触发词独立取最高 Dice 承担拼写容错；描述与 Schema 字段已由加权 BM25 覆盖。
   let ngramScore = 0;
   if (ctx.queryBigrams.size > 0) {
@@ -181,15 +183,10 @@ function scoreEntry(entry: CatalogEntry, ctx: ScoreContext): ScoredEntry | null 
       }
     }
   }
+  return ngramScore;
+}
 
-  let antiPenalty = 0;
-  for (const anti of entry.antiTriggers) {
-    const antiLower = anti.toLowerCase();
-    if (antiLower && ctx.queryLower.includes(antiLower)) {
-      antiPenalty += 4.0;
-    }
-  }
-
+function modeBoost(entry: CatalogEntry, ctx: ScoreContext) {
   let modeSkillBoost = 0;
   if (entry.kind === 'skill' && ctx.activeMode?.skillBias) {
     if (ctx.activeMode.skillBias.categories?.includes(entry.category)) {
@@ -199,10 +196,28 @@ function scoreEntry(entry: CatalogEntry, ctx: ScoreContext): ScoredEntry | null 
       modeSkillBoost += 0.6;
     }
   }
+  return modeSkillBoost;
+}
 
+/**
+ * 计算一个条目的相关性。非空查询既没有精确/前缀命中，BM25 与名称/触发词 N-gram 相似度也都不够时返回 null。
+ */
+function scoreEntry(entry: CatalogEntry, ctx: ScoreContext): ScoredEntry | null {
+  const exactBoost = nameBoost(entry, ctx.queryLower);
+
+  const bm25Score = ctx.bm25.score(`${entry.kind}:${entry.name}`, ctx.queryTokens);
+  const ngramScore = titleSimilarity(entry, ctx);
+  const modeSkillBoost = modeBoost(entry, ctx);
+
+  let antiPenalty = 0;
+  for (const anti of entry.antiTriggers) {
+    const antiLower = anti.toLowerCase();
+    if (antiLower && ctx.queryLower.includes(antiLower)) {
+      antiPenalty += 4.0;
+    }
+  }
   const affinityBoost = Math.min(2.0, ctx.affinity * 0.6);
   const mutexStickiness = ctx.pinnedWinner === entry.name ? 2.5 : ctx.pinnedWinner ? -1.0 : 0;
-  const exactBoost = exactNameHit ? 10 : prefixHit ? 5 : substringHit ? 2.5 : 0;
   // 有界优先级与默认项微调：不压倒精确命中或强会话惯性，但在相近相关性候选间让 priority / isDefault 真正起到裁决作用。
   const priorityBoost = (entry.isDefault ? 0.5 : 0) + Math.max(-0.5, Math.min(1.0, entry.priority * 0.05));
   const totalScore =
@@ -275,22 +290,7 @@ function foldConflicts(scored: ScoredWithAccess[]): CatalogSearchResultItem[] {
       continue;
     }
 
-    const resultItem: CatalogSearchResultItem = {
-      kind: entry.kind,
-      name: entry.name,
-      description: entry.description,
-      category: entry.category,
-      tags: entry.tags,
-      score: item.score,
-      ...(entry.mutexGroup ? { mutexGroup: entry.mutexGroup } : {}),
-      ...(entry.conflictsWith.length ? { conflictsWith: entry.conflictsWith } : {}),
-      ...(entry.diffSummary ? { diffSummary: entry.diffSummary } : {}),
-      ...(entry.conditions ? { conditions: entry.conditions } : {}),
-      loaded: item.loaded,
-      allowedInCurrentMode: item.allowedInMode,
-      ...(item.restrictedReason ? { restrictedReason: item.restrictedReason } : {}),
-      ...(entry.recommendedTools.length ? { recommendedTools: entry.recommendedTools } : {}),
-    };
+    const resultItem = toSearchResult(item);
     winners.push(resultItem);
     winnerByName.set(entry.name, resultItem);
     if (entry.mutexGroup) {
@@ -303,6 +303,26 @@ function foldConflicts(scored: ScoredWithAccess[]): CatalogSearchResultItem[] {
     }
   }
   return winners;
+}
+
+function toSearchResult(item: ScoredWithAccess): CatalogSearchResultItem {
+  const { entry } = item;
+  return {
+    kind: entry.kind,
+    name: entry.name,
+    description: entry.description,
+    category: entry.category,
+    tags: entry.tags,
+    score: item.score,
+    ...(entry.mutexGroup ? { mutexGroup: entry.mutexGroup } : {}),
+    ...(entry.conflictsWith.length ? { conflictsWith: entry.conflictsWith } : {}),
+    ...(entry.diffSummary ? { diffSummary: entry.diffSummary } : {}),
+    ...(entry.conditions ? { conditions: entry.conditions } : {}),
+    loaded: item.loaded,
+    allowedInCurrentMode: item.allowedInMode,
+    ...(item.restrictedReason ? { restrictedReason: item.restrictedReason } : {}),
+    ...(entry.recommendedTools.length ? { recommendedTools: entry.recommendedTools } : {}),
+  };
 }
 
 function appendAlternative(winner: CatalogSearchResultItem, entry: CatalogEntry): void {

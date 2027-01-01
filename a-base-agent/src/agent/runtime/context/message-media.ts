@@ -110,6 +110,16 @@ export async function projectImagesForModel(
       return { type: 'text', text: '[这张历史图片已缺失或损坏，无法查看。如需分析，请重新提供原图。]' };
     }
   }
+  async function projectToolImages(block: Extract<ContentBlock, { type: 'tool_result' }>) {
+    const content = block.content.slice();
+    for (let k = content.length - 1; k >= 0; k--) {
+      const part = content[k];
+      if (part.type === 'image') {
+        content[k] = await project(part, block.isError);
+      }
+    }
+    return { ...block, content };
+  }
   const projected = messages.slice();
   for (let i = projected.length - 1; i >= 0; i--) {
     const message = projected[i];
@@ -123,15 +133,8 @@ export async function projectImagesForModel(
         copy ??= message.content.slice();
         copy[j] = await project(block);
       } else if (block.type === 'tool_result' && block.content.some((part) => part.type === 'image')) {
-        const content = block.content.slice();
-        for (let k = content.length - 1; k >= 0; k--) {
-          const part = content[k];
-          if (part.type === 'image') {
-            content[k] = await project(part, block.isError);
-          }
-        }
         copy ??= message.content.slice();
-        copy[j] = { ...block, content };
+        copy[j] = await projectToolImages(block);
       }
     }
     if ((options.userInputIds?.has(message.id) ?? isUserInputMessage(message)) && !isEphemeralMessage(message)) {

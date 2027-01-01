@@ -3,7 +3,19 @@
  * 只做入参形状校验，不执行业务逻辑；错误由统一错误中间件映射为 400。
  */
 import { z } from 'zod';
-import { AgentServiceError, PROTOCOL_FAMILIES, SESSION_APPROVAL_MODES, THINKING_LEVEL_OPTIONS } from '#agent/index.ts';
+import {
+  AgentServiceError,
+  APPROVAL_ACTIONS,
+  BACKGROUND_TASK_STATUSES,
+  MODEL_CALL_KINDS,
+  PROTOCOL_FAMILIES,
+  SESSION_APPROVAL_MODES,
+  THINKING_LEVEL_OPTIONS,
+} from '#agent/transport.ts';
+
+export const approvalDecisionField = z.enum(APPROVAL_ACTIONS).optional();
+export const taskStatusField = z.enum(BACKGROUND_TASK_STATUSES).optional();
+export const modelCallKindField = z.enum(MODEL_CALL_KINDS).optional();
 
 /** 模型选择参数：支持明确的目录 key、模型 ID 或宿主直传协议、模型和凭证。 */
 export const selectionSchema = z.object({

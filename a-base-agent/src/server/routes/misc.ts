@@ -3,7 +3,7 @@
  */
 import { Router } from 'express';
 import type { AgentService, PublicSubagentDefinition } from '#agent/index.ts';
-import { isValidBlobId } from '#agent/storage/media-codec.ts';
+import { isValidBlobId } from '#agent/transport.ts';
 
 export function createMediaRouter<TState>(service: AgentService<TState>): Router {
   const router = Router();

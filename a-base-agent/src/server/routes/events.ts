@@ -1,10 +1,10 @@
 /** 持久事件分页查询、会话级 SSE 订阅与模型调用账目。 */
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { MODEL_CALL_KINDS, type AgentEventEnvelope, type AgentService } from '#agent/index.ts';
+import type { AgentEventEnvelope, AgentService } from '#agent/index.ts';
 import { asyncRoute } from './helpers.ts';
 import { readLastEventId, sseFrame, createSseWriter, MAX_PENDING_LIVE_BYTES, type SseOptions } from './sse.ts';
-import { booleanQuery, cursorPageFields, eventTypesField, toEventTypes } from './schemas.ts';
+import { booleanQuery, cursorPageFields, eventTypesField, modelCallKindField, toEventTypes } from './schemas.ts';
 
 const SESSION_DIRECTORY_EVENTS: ReadonlySet<string> = new Set([
   'session_created',
@@ -81,7 +81,7 @@ export function createEventsRouter<TState>(service: AgentService<TState>, sse?: 
           sessionId: z.string().min(1).optional(),
           runId: z.string().min(1).optional(),
           rootRunId: z.string().min(1).optional(),
-          kind: z.enum(MODEL_CALL_KINDS).optional(),
+          kind: modelCallKindField,
           includeDescendants: booleanQuery.optional(),
           ...cursorPageFields,
         })

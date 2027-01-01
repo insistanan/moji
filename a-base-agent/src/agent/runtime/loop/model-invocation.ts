@@ -20,7 +20,7 @@ import type { AgentRuntimeConfig } from './runtime-config.ts';
 import { RuntimeFailure } from './runtime-failure.ts';
 import type { RunProgress, RunState, TurnContext, TurnContextManager } from './turn-context.ts';
 
-type TurnStreamResult = Awaited<ReturnType<typeof streamTurnWithRetry>>;
+export type TurnStreamResult = Awaited<ReturnType<typeof streamTurnWithRetry>>;
 
 /** 记录单次模型调用账目：累加真实用量与预算消耗，并发布 model_call_finished 事件。 */
 export function createRunCallRecorder<TState>(params: {
@@ -172,14 +172,7 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
     }
 
     const toolCalls = assistantBlocks.filter((block): block is ToolCallBlock => block.type === 'tool_call');
-    let modelOutcome: InternalMessage['modelOutcome'] = 'complete';
-    if (response.error) {
-      modelOutcome = 'failed';
-    } else if (incomplete) {
-      modelOutcome = run.runSignal.aborted ? 'cancelled' : 'failed';
-    } else if (stopReason === 'max_tokens') {
-      modelOutcome = toolCalls.length ? 'failed' : 'truncated';
-    }
+    const modelOutcome = resolveModelOutcome(response, run.runSignal.aborted, toolCalls.length > 0);
     const measured =
       !response.error && response.usageComplete !== false && (stopReason === 'end_turn' || stopReason === 'tool_use');
     const message = await run.commitMessage(
@@ -213,6 +206,23 @@ export function createModelInvoker<TState>(deps: ModelInvokerDeps<TState>) {
       );
     }
     return message;
+  }
+
+  function resolveModelOutcome(
+    response: TurnStreamResult,
+    aborted: boolean,
+    hasTools: boolean
+  ): InternalMessage['modelOutcome'] {
+    if (response.error) {
+      return 'failed';
+    }
+    if (response.stopReason === 'incomplete' || response.stopReason === 'aborted') {
+      return aborted ? 'cancelled' : 'failed';
+    }
+    if (response.stopReason === 'max_tokens') {
+      return hasTools ? 'failed' : 'truncated';
+    }
+    return 'complete';
   }
 
   /** 处理输出截断续写与半截工具调用恢复：补齐配对结果、更新续写状态并发布恢复事件。 */

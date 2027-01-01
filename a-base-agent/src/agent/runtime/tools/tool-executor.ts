@@ -305,14 +305,7 @@ export class ToolExecutor<TState> {
         entry.result = item.result;
         return;
       }
-      if (
-        item.needsApproval &&
-        item.allowSessionAutoApprove &&
-        (this.deps.isToolAutoApproved?.(item.effectiveToolName) ||
-          session?.autoApprovedTools?.includes(item.effectiveToolName))
-      ) {
-        item = { ...item, needsApproval: false };
-      }
+      item = this.applySessionApproval(item, session?.autoApprovedTools);
       // 从读取策略到发出 tool_started 之间不要再让出执行权。
       if (item.concurrencySafe) {
         queue.start(
@@ -327,6 +320,17 @@ export class ToolExecutor<TState> {
       return;
     }
     entry.result = cancelledToolResult(call.tc);
+  }
+
+  private applySessionApproval(item: ExecuteToolCall<TState>, approved?: readonly string[]): ExecuteToolCall<TState> {
+    if (
+      item.needsApproval &&
+      item.allowSessionAutoApprove &&
+      (this.deps.isToolAutoApproved?.(item.effectiveToolName) || approved?.includes(item.effectiveToolName))
+    ) {
+      return { ...item, needsApproval: false };
+    }
+    return item;
   }
 
   private async resolveCall(
@@ -367,6 +371,16 @@ export class ToolExecutor<TState> {
       return this.rejectedCall(tc, resolution.earlyError);
     }
 
+    return this.resolveEffectiveCall(ctx, tc, tool, parsed.data, resolution);
+  }
+
+  private async resolveEffectiveCall(
+    ctx: ToolBatchContext<TState>,
+    tc: ToolCallBlock,
+    tool: ResolvedCall<TState>['tool'],
+    parsedInput: unknown,
+    resolution: ResolvedCall<TState>['resolution']
+  ): Promise<ResolvedCall<TState> | SettledCall> {
     const effectiveTool = resolution?.effectiveTool ?? tool;
     if (effectiveTool !== tool) {
       const unavailable = await this.deps.checkToolAvailability?.(effectiveTool, this.deps.toolsByName, ctx);
@@ -375,7 +389,7 @@ export class ToolExecutor<TState> {
       }
     }
     const effectiveToolName = resolution?.effectiveToolName ?? effectiveTool.name;
-    let input = resolution?.effectiveInput !== undefined ? resolution.effectiveInput : parsed.data;
+    let input = resolution?.effectiveInput !== undefined ? resolution.effectiveInput : parsedInput;
     if (this.deps.hooksList.some((hook) => hook.beforeToolExecute)) {
       const gated = await this.runBeforeHooks(ctx, tc, effectiveToolName, input);
       if ('blocked' in gated) {
@@ -387,6 +401,49 @@ export class ToolExecutor<TState> {
       input = gated.input;
     }
     return { kind: 'resolved', tc, tool: effectiveTool, effectiveToolName, parsedInput: input, resolution };
+  }
+
+  private async approvalPolicy(
+    call: ResolvedCall<TState>,
+    approvalMode: SessionApprovalMode,
+    auth: ToolAuthorization<TState>,
+    isMetaTool: boolean,
+    effectiveProbeCtx: ToolContext<TState>
+  ) {
+    const { tool: effectiveTool, resolution } = call;
+    const strict =
+      approvalMode === 'always_ask' && !auth?.exemptStrictApproval && !(isMetaTool && effectiveTool.readOnly === true);
+    const toolAllowsAutoApprove = effectiveTool.allowSessionAutoApprove !== false;
+    const forceApproval = auth?.forceApproval === true;
+    let needsApproval = forceApproval || strict;
+    if (!needsApproval && approvalMode !== 'auto_allow') {
+      needsApproval = await this.requiresApproval(call, auth, effectiveProbeCtx);
+    }
+    return {
+      needsApproval,
+      allowSessionAutoApprove:
+        !forceApproval &&
+        !strict &&
+        toolAllowsAutoApprove &&
+        auth?.allowSessionAutoApprove !== false &&
+        resolution?.allowSessionAutoApprove !== false,
+    };
+  }
+
+  private async requiresApproval(
+    call: ResolvedCall<TState>,
+    auth: ToolAuthorization<TState>,
+    effectiveProbeCtx: ToolContext<TState>
+  ) {
+    const { tool: effectiveTool, parsedInput: effectiveInput, resolution } = call;
+    return (
+      auth?.needsApproval === true ||
+      (resolution?.needsApproval ??
+        auth?.needsApproval ??
+        (typeof effectiveTool.requiresApproval === 'function'
+          ? await effectiveTool.requiresApproval(effectiveInput, effectiveProbeCtx)
+          : Boolean(effectiveTool.requiresApproval)))
+    );
   }
 
   private async authorizeCall(
@@ -419,20 +476,13 @@ export class ToolExecutor<TState> {
       return this.rejectedCall(tc, auth.earlyError);
     }
 
-    const strict =
-      approvalMode === 'always_ask' && !auth?.exemptStrictApproval && !(isMetaTool && effectiveTool.readOnly === true);
-    const toolAllowsAutoApprove = effectiveTool.allowSessionAutoApprove !== false;
-    const forceApproval = auth?.forceApproval === true;
-    let needsApproval = forceApproval || strict;
-    if (!needsApproval && approvalMode !== 'auto_allow') {
-      needsApproval =
-        auth?.needsApproval === true ||
-        (resolution?.needsApproval ??
-          auth?.needsApproval ??
-          (typeof effectiveTool.requiresApproval === 'function'
-            ? await effectiveTool.requiresApproval(effectiveInput, effectiveProbeCtx)
-            : Boolean(effectiveTool.requiresApproval)));
-    }
+    const { needsApproval, allowSessionAutoApprove } = await this.approvalPolicy(
+      call,
+      approvalMode,
+      auth,
+      isMetaTool,
+      effectiveProbeCtx
+    );
 
     return {
       kind: 'execute',
@@ -440,12 +490,7 @@ export class ToolExecutor<TState> {
       tool: effectiveTool,
       parsedInput: effectiveInput,
       effectiveToolName,
-      allowSessionAutoApprove:
-        !forceApproval &&
-        !strict &&
-        toolAllowsAutoApprove &&
-        auth?.allowSessionAutoApprove !== false &&
-        resolution?.allowSessionAutoApprove !== false,
+      allowSessionAutoApprove,
       timeoutMs: resolution?.timeoutMs ?? effectiveTool.timeoutMs,
       maxTimeoutMs: resolution?.maxTimeoutMs ?? effectiveTool.maxTimeoutMs,
       maxOutputChars: resolution?.maxOutputChars ?? effectiveTool.maxOutputChars,
@@ -558,17 +603,15 @@ export class ToolExecutor<TState> {
     item: ExecuteToolCall<TState>,
     completedResults: ToolResult[] = []
   ): Promise<ToolResult> {
-    const { tc, tool, parsedInput, needsApproval, effectiveToolName } = item;
+    const { tc, tool, needsApproval, effectiveToolName } = item;
     if (ctx.signal.aborted) {
       return cancelledToolResult(tc);
     }
     const restored = ctx.recoveredApproval;
     if (restored && restored.toolCallId === tc.id) {
-      if (!restored.decision.approved) {
-        return this.buildDeniedToolResult(ctx, tc, effectiveToolName, restored.decision.feedback);
-      }
-      if (restored.toolName !== effectiveToolName || !isDeepStrictEqual(restored.input, parsedInput)) {
-        return this.buildDeniedToolResult(ctx, tc, effectiveToolName, '恢复时工具或参数已变化，请重新发起调用并确认。');
+      const denial = this.restoredApprovalDenial(ctx, item, restored);
+      if (denial) {
+        return denial;
       }
       if (item.allowSessionAutoApprove) {
         await restored.remember?.();
@@ -587,12 +630,17 @@ export class ToolExecutor<TState> {
       }
     }
 
+    return this.executeApprovedTool(ctx, item, needsApproval || restored?.toolCallId === tc.id);
+  }
+
+  private async executeApprovedTool(
+    ctx: ToolBatchContext<TState>,
+    item: ExecuteToolCall<TState>,
+    afterApproval: boolean
+  ): Promise<ToolResult> {
+    const { tc, tool, effectiveToolName, parsedInput } = item;
     // 等待期间可能已收紧为只读。明确批准只能满足询问，不能越过新的写入限制。
-    if (
-      (needsApproval || restored?.toolCallId === tc.id) &&
-      tool.readOnly !== true &&
-      !this.deps.metaToolNames?.has(tool.name)
-    ) {
+    if (afterApproval && tool.readOnly !== true && !this.deps.metaToolNames?.has(tool.name)) {
       const mode = (await this.deps.repo.getSession(ctx.sessionId))?.approvalMode;
       if (mode === 'read_only') {
         return this.finishEarly(
@@ -628,6 +676,20 @@ export class ToolExecutor<TState> {
       isError: Boolean(output.isError),
       ...(!output.isError && output.governanceDelta ? { governanceDelta: output.governanceDelta } : {}),
     };
+  }
+
+  private restoredApprovalDenial(
+    ctx: ToolBatchContext<TState>,
+    item: ExecuteToolCall<TState>,
+    restored: RecoveredApproval
+  ) {
+    const { tc, effectiveToolName, parsedInput } = item;
+    if (!restored.decision.approved) {
+      return this.buildDeniedToolResult(ctx, tc, effectiveToolName, restored.decision.feedback);
+    }
+    if (restored.toolName !== effectiveToolName || !isDeepStrictEqual(restored.input, parsedInput)) {
+      return this.buildDeniedToolResult(ctx, tc, effectiveToolName, '恢复时工具或参数已变化，请重新发起调用并确认。');
+    }
   }
 
   /** 挂起等待审批决定。拒绝时直接给出错误结果，批准返回 undefined。 */
@@ -761,6 +823,44 @@ export class ToolExecutor<TState> {
     return { type: 'tool_result', toolCallId: tc.id, toolName: tc.name, content: output.content, isError: true };
   }
 
+  private async invokeTool(
+    ctx: ToolBatchContext<TState>,
+    item: ExecuteToolCall<TState>,
+    input: unknown,
+    toolCtx: ToolContext<TState>,
+    toolSignal: AbortSignal,
+    idle: ReturnType<typeof createStreamWatchdog>
+  ): Promise<ToolExecutionOutput> {
+    const { tool, tc } = item;
+    const { questionHandler, metaToolNames } = this.deps;
+    const clock = ctx.clock;
+    if (tool.userInput && clock) {
+      toolCtx.waitForUserInput = (receive) => {
+        toolSignal.throwIfAborted();
+        return clock.waitForUser(() => waitWithAbort(receive(toolSignal), toolSignal));
+      };
+    }
+    if (tool.userInput && metaToolNames?.has(tool.name) && questionHandler && clock) {
+      // 内置通道由服务处理取消，等待结算事件写入后再结束工具。
+      toolCtx.askUser = (question, timeoutMs) =>
+        clock.waitForUser(() => questionHandler(ctx.runId, tc.id, question, timeoutMs, toolSignal, ctx.emit));
+      try {
+        return await tool.execute(input, toolCtx);
+      } catch (error) {
+        if (toolSignal.aborted && error === toolSignal.reason) {
+          return this.executionError(error);
+        }
+        throw error;
+      }
+    }
+    idle.arm('idle');
+    try {
+      return await waitWithAbort(tool.execute(input, toolCtx), toolSignal);
+    } catch (error) {
+      return this.executionError(error);
+    }
+  }
+
   /** 合并运行中止与超时信号后执行工具。超时、中止和工具抛出的异常都转成错误输出，不向外抛。 */
   private async executeWithGuards(
     ctx: ToolBatchContext<TState>,
@@ -768,14 +868,11 @@ export class ToolExecutor<TState> {
     input: unknown
   ): Promise<ToolExecutionOutput> {
     const { tc, tool, effectiveToolName } = item;
-    if (tool.userInput && (!tool.readOnly || item.timeoutMs || item.maxTimeoutMs)) {
-      return this.executionError('User input tools must be read-only and manage their own input deadlines');
+    const timeouts = this.resolveTimeouts(item);
+    if ('error' in timeouts) {
+      return this.executionError(timeouts.error);
     }
-    const timeoutMs = tool.userInput
-      ? 0
-      : (item.timeoutMs ?? this.deps.defaultToolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
-
-    const maxTimeoutMs = tool.userInput ? 0 : (item.maxTimeoutMs ?? Math.max(timeoutMs, 600_000));
+    const { timeoutMs, maxTimeoutMs } = timeouts;
     const executionController = new AbortController();
     const idle = createStreamWatchdog(
       0,
@@ -830,33 +927,7 @@ export class ToolExecutor<TState> {
       if (toolSignal.aborted) {
         return this.executionError(toolSignal.reason);
       }
-      const { questionHandler, metaToolNames } = this.deps;
-      const clock = ctx.clock;
-      if (tool.userInput && clock) {
-        toolCtx.waitForUserInput = (receive) => {
-          toolSignal.throwIfAborted();
-          return clock.waitForUser(() => waitWithAbort(receive(toolSignal), toolSignal));
-        };
-      }
-      if (tool.userInput && metaToolNames?.has(tool.name) && questionHandler && clock) {
-        // 内置通道由服务处理取消，等待结算事件写入后再结束工具。
-        toolCtx.askUser = (question, timeoutMs) =>
-          clock.waitForUser(() => questionHandler(ctx.runId, tc.id, question, timeoutMs, toolSignal, ctx.emit));
-        try {
-          return await tool.execute(input, toolCtx);
-        } catch (error) {
-          if (toolSignal.aborted && error === toolSignal.reason) {
-            return this.executionError(error);
-          }
-          throw error;
-        }
-      }
-      idle.arm('idle');
-      try {
-        return await waitWithAbort(tool.execute(input, toolCtx), toolSignal);
-      } catch (error) {
-        return this.executionError(error);
-      }
+      return await this.invokeTool(ctx, item, input, toolCtx, toolSignal, idle);
     } finally {
       idle.clear();
       hard.cleanup();
@@ -864,6 +935,21 @@ export class ToolExecutor<TState> {
       executionController.abort(new Error('Tool execution finished'));
       cleanupToolSignal();
     }
+  }
+
+  private resolveTimeouts(
+    item: ExecuteToolCall<TState>
+  ): { error: string } | { timeoutMs: number; maxTimeoutMs: number } {
+    const { tool } = item;
+    if (tool.userInput && (!tool.readOnly || item.timeoutMs || item.maxTimeoutMs)) {
+      return { error: 'User input tools must be read-only and manage their own input deadlines' };
+    }
+    const timeoutMs = tool.userInput
+      ? 0
+      : (item.timeoutMs ?? this.deps.defaultToolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS);
+
+    const maxTimeoutMs = tool.userInput ? 0 : (item.maxTimeoutMs ?? Math.max(timeoutMs, 600_000));
+    return { timeoutMs, maxTimeoutMs };
   }
 
   private executionError(error: unknown): ToolExecutionOutput {

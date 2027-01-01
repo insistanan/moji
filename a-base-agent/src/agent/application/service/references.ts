@@ -74,19 +74,7 @@ function readReferenceEntry(value: unknown, index: number): ReferenceData {
   if (/[\p{Cc}\p{Cs}]/u.test(source)) {
     throw invalid(`第 ${index + 1} 条参考资料的来源名包含控制字符或无效 Unicode`);
   }
-  let key: string | undefined;
-  if (entry.key !== undefined) {
-    if (typeof entry.key !== 'string' || !entry.key.trim()) {
-      throw invalid(`第 ${index + 1} 条参考资料的 key 必须是非空字符串`);
-    }
-    key = entry.key.trim();
-    if (key.length > MAX_REFERENCE_KEY_CHARS) {
-      throw invalid(`第 ${index + 1} 条参考资料的 key 超过 ${MAX_REFERENCE_KEY_CHARS} 字符`);
-    }
-    if (/[\p{Cc}\p{Cs}]/u.test(key)) {
-      throw invalid(`第 ${index + 1} 条参考资料的 key 包含控制字符或无效 Unicode`);
-    }
-  }
+  const key = readReferenceKey(entry.key, index);
   if (typeof entry.text !== 'string' || !entry.text.trim()) {
     throw invalid(`第 ${index + 1} 条参考资料缺少正文 text`);
   }
@@ -98,6 +86,23 @@ function readReferenceEntry(value: unknown, index: number): ReferenceData {
     throw invalid(`第 ${index + 1} 条参考资料的正文包含空字符或无效 Unicode`);
   }
   return { source, ...(key !== undefined ? { key } : {}), text: entry.text };
+}
+
+function readReferenceKey(value: unknown, index: number): string | undefined {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== 'string' || !value.trim()) {
+    throw invalid(`第 ${index + 1} 条参考资料的 key 必须是非空字符串`);
+  }
+  const key = value.trim();
+  if (key.length > MAX_REFERENCE_KEY_CHARS) {
+    throw invalid(`第 ${index + 1} 条参考资料的 key 超过 ${MAX_REFERENCE_KEY_CHARS} 字符`);
+  }
+  if (/[\p{Cc}\p{Cs}]/u.test(key)) {
+    throw invalid(`第 ${index + 1} 条参考资料的 key 包含控制字符或无效 Unicode`);
+  }
+  return key;
 }
 
 /** 一条资料的批次标识键：同一来源的同名标识视为同一条资料。 */

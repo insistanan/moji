@@ -32,7 +32,7 @@ export { ModelsStore, ModelConfigError } from '#agent/model/models-store.ts';
 export { ModeManager } from '#agent/application/modes/mode-manager.ts';
 export { createBuiltinModes } from '#agent/governance/modes/builtin-modes.ts';
 export { JsonModeStore } from '#agent/storage/json/mode-store.ts';
-export type { ModeStore } from '#agent/governance/modes/mode-store.ts';
+export type { ModeStore } from '#agent/storage/mode-store.ts';
 // 通用工具定义 SDK；参考宿主实现位于 examples/。
 export { defineTool, toolResult } from '#agent/tools/define-tool.ts';
 export { createToolOutputReadTool, type ToolOutputReadOptions } from '#agent/tools/tool-output-read.ts';
@@ -47,8 +47,8 @@ export type {
 } from '#agent/application/kernel/extension-contracts.ts';
 export type { DefineToolOptions, ToolResultHelpers } from '#agent/tools/define-tool.ts';
 // 供宿主通过 HTTP/SSE 连接已运行的服务，与进程内的 AgentService 不共享内存状态
-export { HttpAgentClient, AgentClientError } from '#agent/client/http-client.ts';
-export type { AgentTransportFrame } from '#agent/client/http-client.ts';
+export { HttpAgentClient, AgentClientError } from '#agent/client/index.ts';
+export type { AgentTransportFrame } from '#agent/client/index.ts';
 // 只读订阅视图：宿主可以订阅事件，但不能从外部发布事件
 export type { EventSource } from '#agent/core/event-bus.ts';
 export { attachAgentEventSink } from '#agent/listeners/event-sink.ts';

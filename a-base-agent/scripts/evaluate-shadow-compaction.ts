@@ -2,7 +2,7 @@
 // 实证测量压缩预计算（Shadow Cache）在多种会话形态下的命中率、废弃后台调用占比与正式压缩延迟收益。
 import { z } from 'zod';
 import { AgentService, SqliteSessionRepository, type ModelAdapter, type ModelStreamEvent } from '#agent/index.ts';
-import { estimateModelRequestTokens, estimateTextTokens } from '#agent/runtime/context/context-window.ts';
+import { estimateModelRequestTokens, estimateTextTokens } from '#agent/evaluation.ts';
 
 interface ScenarioMetrics {
   scenario: string;
@@ -118,35 +118,38 @@ async function runScenario(
     },
   });
 
-  service.events.on('model_call_finished', (ev) => {
-    if (ev.call.kind === 'shadow_compaction') {
-      shadowCalls++;
-      const inTok = ev.call.usage?.inputTokens ?? 0;
-      totalShadowInputTokens += inTok;
-      lastShadowInputTokens = inTok;
-      if (options.trace) {
-        console.log(`  [trace] shadow_call #${shadowCalls} inTok=${inTok}`);
+  observeCompactions();
+  function observeCompactions() {
+    service.events.on('model_call_finished', (ev) => {
+      if (ev.call.kind === 'shadow_compaction') {
+        shadowCalls++;
+        const inTok = ev.call.usage?.inputTokens ?? 0;
+        totalShadowInputTokens += inTok;
+        lastShadowInputTokens = inTok;
+        if (options.trace) {
+          console.log(`  [trace] shadow_call #${shadowCalls} inTok=${inTok}`);
+        }
       }
-    }
-  });
-  service.events.on('compaction_precomputed', (ev) => {
-    if (options.trace) {
-      console.log(`  [trace] precomputed until=${ev.untilMessageId} compacted=${ev.compactedCount}`);
-    }
-  });
-  service.events.on('compaction_finished', (ev) => {
-    formalCompactions++;
-    formalDurations.push(ev.result.durationMs ?? 0);
-    if (ev.result.usedShadowCache) {
-      shadowHits++;
-      hitShadowTokens.push(lastShadowInputTokens);
-    }
-    if (options.trace) {
-      console.log(
-        `  [trace] formal #${formalCompactions} until=${ev.result.untilMessageId} usedShadow=${ev.result.usedShadowCache} ms=${ev.result.durationMs}`
-      );
-    }
-  });
+    });
+    service.events.on('compaction_precomputed', (ev) => {
+      if (options.trace) {
+        console.log(`  [trace] precomputed until=${ev.untilMessageId} compacted=${ev.compactedCount}`);
+      }
+    });
+    service.events.on('compaction_finished', (ev) => {
+      formalCompactions++;
+      formalDurations.push(ev.result.durationMs ?? 0);
+      if (ev.result.usedShadowCache) {
+        shadowHits++;
+        hitShadowTokens.push(lastShadowInputTokens);
+      }
+      if (options.trace) {
+        console.log(
+          `  [trace] formal #${formalCompactions} until=${ev.result.untilMessageId} usedShadow=${ev.result.usedShadowCache} ms=${ev.result.durationMs}`
+        );
+      }
+    });
+  }
 
   try {
     const session = await service.createSession(name);
@@ -182,24 +185,27 @@ async function runScenario(
     await repo.close();
   }
 
-  const wastedShadowCalls = Math.max(0, shadowCalls - shadowHits);
-  const usedShadowTokens = hitShadowTokens.reduce((a, b) => a + b, 0);
-  const avgFormalDurationMs =
-    formalDurations.length > 0 ? Math.round(formalDurations.reduce((a, b) => a + b, 0) / formalDurations.length) : 0;
+  return summarizeScenario();
+  function summarizeScenario(): ScenarioMetrics {
+    const wastedShadowCalls = Math.max(0, shadowCalls - shadowHits);
+    const usedShadowTokens = hitShadowTokens.reduce((a, b) => a + b, 0);
+    const avgFormalDurationMs =
+      formalDurations.length > 0 ? Math.round(formalDurations.reduce((a, b) => a + b, 0) / formalDurations.length) : 0;
 
-  return {
-    scenario: name,
-    mode: precomputeEnabled ? 'precompute_on' : 'precompute_off',
-    runs: options.turns.length,
-    shadowCalls,
-    formalCompactions,
-    shadowHits,
-    wastedShadowCalls,
-    shadowUtilization: shadowCalls > 0 ? `${((shadowHits / shadowCalls) * 100).toFixed(1)}%` : 'N/A',
-    formalHitRate: formalCompactions > 0 ? `${((shadowHits / formalCompactions) * 100).toFixed(1)}%` : 'N/A',
-    wastedShadowInputTokens: Math.max(0, totalShadowInputTokens - usedShadowTokens),
-    avgFormalDurationMs,
-  };
+    return {
+      scenario: name,
+      mode: precomputeEnabled ? 'precompute_on' : 'precompute_off',
+      runs: options.turns.length,
+      shadowCalls,
+      formalCompactions,
+      shadowHits,
+      wastedShadowCalls,
+      shadowUtilization: shadowCalls > 0 ? `${((shadowHits / shadowCalls) * 100).toFixed(1)}%` : 'N/A',
+      formalHitRate: formalCompactions > 0 ? `${((shadowHits / formalCompactions) * 100).toFixed(1)}%` : 'N/A',
+      wastedShadowInputTokens: Math.max(0, totalShadowInputTokens - usedShadowTokens),
+      avgFormalDurationMs,
+    };
+  }
 }
 
 // 128k 窗口：precompute = 96k (75%)，formal = 108.8k (85%)，差带 12.8k；keepTail = 20k

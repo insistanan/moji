@@ -49,7 +49,11 @@ function applySnapshotStreamFields(target, snap) {
   target.pendingQuestion = snap.pendingQuestion?.runId === target.streamRunId ? snap.pendingQuestion : null;
   target.compacting = snap.activeOperation === 'compact' || Boolean(snap.compactionProgress);
 
-  const latestRun = Array.isArray(snap.runs) ? snap.runs[0] : null;
+  applyLatestRunError(target, snap.runs);
+}
+
+function applyLatestRunError(target, runs) {
+  const latestRun = Array.isArray(runs) ? runs[0] : null;
   if (!target.streamRunId && latestRun?.status === 'failed' && latestRun.error) {
     target.lastRunError = latestRun.error;
   } else if (target.streamRunId || (latestRun && latestRun.status !== 'failed')) {
@@ -57,13 +61,101 @@ function applySnapshotStreamFields(target, snap) {
   }
 }
 
-/**
- * 统一处理主对话与侧边对话共享的运行时增量事件，强制校验 sessionId 与 runId 绑定。
- * 返回 true 表示事件已消费；未识别事件由调用方自行处理（如 steering、tasks 等）。
- */
-function applySharedRunEvent(target, ev, hooks = {}) {
-  const sameRun = !ev.runId || !target.streamRunId || ev.runId === target.streamRunId;
-  const sameTurn = ev.runId === target.streamRunId && ev.turnIndex === target.streamTurnIndex;
+function applyModelEvent(target, ev, hooks) {
+  if (ev.runId !== target.streamRunId || ev.turnIndex !== target.streamTurnIndex) {
+    return true;
+  }
+  if (ev.type !== 'model_stream') {
+    target.streamThinking = '';
+    target.streamText = '';
+    target.activeTools = [];
+    target.retryAttempt = ev.type === 'model_retry' ? ev.attempt : null;
+    hooks.onStreamDelta?.();
+    return ev.type === 'model_retry';
+  }
+  const inner = ev.event;
+  if (inner?.type === 'usage') {
+    return true;
+  }
+  if (inner?.type === 'thinking_delta') {
+    target.streamThinking += inner.delta || '';
+  } else if (inner?.type === 'text_delta') {
+    target.streamText += inner.delta || '';
+  } else if (!target.retryAttempt) {
+    return true;
+  }
+  target.retryAttempt = null;
+  hooks.onStreamDelta?.();
+  return true;
+}
+
+function commitRunMessage(target, ev, hooks) {
+  const msg = ev.message;
+  hooks.validateMessage?.(msg);
+  if (target.snapshot && msg && (!hooks.sessionId || msg.sessionId === hooks.sessionId)) {
+    if (!target.snapshot.activeBranch.some((m) => m.id === msg.id)) {
+      target.snapshot.activeBranch.push(msg);
+    }
+    if (target.snapshot.allMessages && !target.snapshot.allMessages.some((m) => m.id === msg.id)) {
+      target.snapshot.allMessages.push(msg);
+    }
+    if (msg.role === 'assistant' && msg.runId === target.streamRunId) {
+      target.streamThinking = '';
+      target.streamText = '';
+    }
+  }
+  hooks.onMessageCommitted?.(ev);
+}
+
+function applyRunToolEvent(target, ev, hooks) {
+  if (ev.type === 'tool_started') {
+    if (!target.activeTools.some((t) => t.id === ev.toolCallId)) {
+      target.activeTools.push({ id: ev.toolCallId, name: ev.toolName, status: 'running' });
+    }
+    hooks.onToolStarted?.(ev);
+    return;
+  }
+  const tool = target.activeTools.find((x) => x.id === ev.toolCallId);
+  if (tool) {
+    tool.status = 'done';
+    tool.durationMs = ev.durationMs;
+    tool.isError = Boolean(ev.output?.isError);
+  }
+  hooks.onToolFinished?.(ev);
+}
+
+function applyRunApproval(target, ev, hooks) {
+  if (ev.type === 'tool_approval_requested') {
+    if (ev.runId !== target.streamRunId) {
+      return;
+    }
+    target.pendingApproval = {
+      runId: ev.runId,
+      toolCallId: ev.toolCallId,
+      toolName: ev.toolName,
+      input: ev.input,
+      allowSessionAutoApprove: ev.allowSessionAutoApprove,
+    };
+    hooks.onApprovalChanged?.(ev);
+  } else if (target.pendingApproval?.runId === ev.runId && target.pendingApproval.toolCallId === ev.toolCallId) {
+    target.pendingApproval = null;
+    hooks.onApprovalChanged?.(ev);
+  }
+}
+
+function applyRunQuestion(target, ev, hooks) {
+  if (ev.type === 'question_requested') {
+    if (ev.runId === target.streamRunId && ev.pendingQuestion?.runId === ev.runId) {
+      target.pendingQuestion = ev.pendingQuestion;
+      hooks.onQuestionChanged?.(ev);
+    }
+  } else if (target.pendingQuestion?.runId === ev.runId && target.pendingQuestion.questionId === ev.questionId) {
+    target.pendingQuestion = null;
+    hooks.onQuestionChanged?.(ev);
+  }
+}
+
+function applyRunLifecycle(target, ev, hooks) {
   switch (ev.type) {
     case 'run_started':
       resetStreamFields(target);
@@ -73,141 +165,23 @@ function applySharedRunEvent(target, ev, hooks = {}) {
         target.snapshot.activeOperation = 'run';
       }
       hooks.onRunStarted?.(ev);
-      return true;
+      return;
 
     case 'turn_started':
-      if (!sameRun) {
-        return true;
-      }
       target.streamTurnIndex = ev.turnIndex ?? 0;
       target.retryAttempt = null;
       target.streamThinking = '';
       target.streamText = '';
       target.activeTools = [];
       hooks.onTurnStarted?.(ev);
-      return true;
-
-    case 'model_retry':
-    case 'model_fallback':
-      if (!sameTurn) {
-        return true;
-      }
-      target.streamThinking = '';
-      target.streamText = '';
-      target.activeTools = [];
-      target.retryAttempt = ev.type === 'model_retry' ? ev.attempt : null;
-      hooks.onStreamDelta?.();
-      return ev.type === 'model_retry';
-
-    case 'model_stream': {
-      if (!sameTurn) {
-        return true;
-      }
-      const inner = ev.event;
-      if (inner?.type === 'usage') {
-        return true;
-      }
-      if (inner?.type === 'thinking_delta') {
-        target.streamThinking += inner.delta || '';
-      } else if (inner?.type === 'text_delta') {
-        target.streamText += inner.delta || '';
-      } else if (!target.retryAttempt) {
-        return true;
-      }
-      target.retryAttempt = null;
-      hooks.onStreamDelta?.();
-      return true;
-    }
-
-    case 'message_committed': {
-      const msg = ev.message;
-      hooks.validateMessage?.(msg);
-      if (target.snapshot && msg && (!hooks.sessionId || msg.sessionId === hooks.sessionId)) {
-        if (!target.snapshot.activeBranch.some((m) => m.id === msg.id)) {
-          target.snapshot.activeBranch.push(msg);
-        }
-        if (target.snapshot.allMessages && !target.snapshot.allMessages.some((m) => m.id === msg.id)) {
-          target.snapshot.allMessages.push(msg);
-        }
-        if (msg.role === 'assistant' && msg.runId === target.streamRunId) {
-          target.streamThinking = '';
-          target.streamText = '';
-        }
-      }
-      hooks.onMessageCommitted?.(ev);
-      return true;
-    }
-
-    case 'tool_started':
-      if (!sameRun) {
-        return true;
-      }
-      if (!target.activeTools.some((t) => t.id === ev.toolCallId)) {
-        target.activeTools.push({ id: ev.toolCallId, name: ev.toolName, status: 'running' });
-      }
-      hooks.onToolStarted?.(ev);
-      return true;
-
-    case 'tool_finished': {
-      if (!sameRun) {
-        return true;
-      }
-      const tool = target.activeTools.find((x) => x.id === ev.toolCallId);
-      if (tool) {
-        tool.status = 'done';
-        tool.durationMs = ev.durationMs;
-        tool.isError = Boolean(ev.output?.isError);
-      }
-      hooks.onToolFinished?.(ev);
-      return true;
-    }
-
-    case 'tool_approval_requested':
-      if (ev.runId !== target.streamRunId) {
-        return true;
-      }
-      target.pendingApproval = {
-        runId: ev.runId,
-        toolCallId: ev.toolCallId,
-        toolName: ev.toolName,
-        input: ev.input,
-        allowSessionAutoApprove: ev.allowSessionAutoApprove,
-      };
-      hooks.onApprovalChanged?.(ev);
-      return true;
-
-    case 'tool_approval_resolved':
-      if (target.pendingApproval?.runId === ev.runId && target.pendingApproval.toolCallId === ev.toolCallId) {
-        target.pendingApproval = null;
-        hooks.onApprovalChanged?.(ev);
-      }
-      return true;
-
-    case 'question_requested':
-      if (ev.runId === target.streamRunId && ev.pendingQuestion?.runId === ev.runId) {
-        target.pendingQuestion = ev.pendingQuestion;
-        hooks.onQuestionChanged?.(ev);
-      }
-      return true;
-
-    case 'question_resolved':
-      if (target.pendingQuestion?.runId === ev.runId && target.pendingQuestion.questionId === ev.questionId) {
-        target.pendingQuestion = null;
-        hooks.onQuestionChanged?.(ev);
-      }
-      return true;
-
+      return;
     case 'run_error':
-      if (!sameRun) {
-        return true;
-      }
       target.lastRunError = ev.error || { code: 'ERROR', message: '运行失败' };
       hooks.onRunError?.(ev);
-      return true;
-
+      return;
     case 'run_finished':
       if (!target.streamRunId || ev.runId !== target.streamRunId) {
-        return true;
+        return;
       }
       hooks.beforeRunFinished?.(ev);
       resetStreamFields(target);
@@ -215,11 +189,45 @@ function applySharedRunEvent(target, ev, hooks = {}) {
         target.snapshot.activeOperation = null;
       }
       hooks.onRunFinished?.(ev);
-      return true;
-
-    default:
-      return false;
   }
+}
+
+function applyCurrentRunEvent(target, ev, hooks) {
+  if (ev.runId && target.streamRunId && ev.runId !== target.streamRunId) {
+    return;
+  }
+  if (ev.type === 'tool_started' || ev.type === 'tool_finished') {
+    applyRunToolEvent(target, ev, hooks);
+  } else {
+    applyRunLifecycle(target, ev, hooks);
+  }
+}
+
+const sharedRunHandlers = new Map([
+  ['run_started', applyRunLifecycle],
+  ['run_finished', applyRunLifecycle],
+  ['turn_started', applyCurrentRunEvent],
+  ['run_error', applyCurrentRunEvent],
+  ['tool_started', applyCurrentRunEvent],
+  ['tool_finished', applyCurrentRunEvent],
+  ['message_committed', commitRunMessage],
+  ['tool_approval_requested', applyRunApproval],
+  ['tool_approval_resolved', applyRunApproval],
+  ['question_requested', applyRunQuestion],
+  ['question_resolved', applyRunQuestion],
+]);
+
+// false 表示调用方还需处理该事件，例如展示模型切换提示。
+function applySharedRunEvent(target, ev, hooks = {}) {
+  if (ev.type === 'model_stream' || ev.type === 'model_retry' || ev.type === 'model_fallback') {
+    return applyModelEvent(target, ev, hooks);
+  }
+  const handle = sharedRunHandlers.get(ev.type);
+  if (!handle) {
+    return false;
+  }
+  handle(target, ev, hooks);
+  return true;
 }
 
 /** 连续的失败草稿合并展示，不跨越压缩或侧边对话继承边界。 */
@@ -267,12 +275,130 @@ function renderFailedReplies(drafts) {
   return details;
 }
 
+function timelineMessageActions(msg, { canChangeBranch, canOpenSide, leafId }) {
+  const canResume = canChangeBranch && msg.id !== leafId;
+  if (msg.branchSummary) {
+    return { resume: canResume };
+  }
+  const resume = canResume && msg.role === 'assistant';
+  const hasToolCall = (resume || canOpenSide) && (msg.content || []).some((part) => part.type === 'tool_call');
+  return {
+    regenerate: canChangeBranch && msg.role === 'user' && !msg.reference,
+    resume: resume && !hasToolCall,
+    side: canOpenSide && !hasToolCall,
+  };
+}
+
+function appendTimelineActions(box, msg, context) {
+  const { regenerate, resume, side } = timelineMessageActions(msg, context);
+  const text = extractTextContent(msg.content);
+  const actions = createTextEl('div', '', 'msg-actions');
+  if (text) {
+    actions.append(copyTextButton('复制', text));
+  }
+  if (regenerate) {
+    actions.append(button('重新生成', () => context.regenerate(msg.id), 'rotate-ccw'));
+  }
+  if (resume) {
+    actions.append(button('从这里继续', () => context.resume(msg.id), 'git-branch'));
+  }
+  if (side) {
+    actions.append(
+      button(
+        '开侧边',
+        () =>
+          openSideConversation({
+            sourceSessionId: state.activeSessionId,
+            leafMessageId: msg.id,
+            reuseExisting: false,
+          }),
+        'panel-right'
+      )
+    );
+  }
+  if (actions.childElementCount) {
+    box.append(actions);
+  }
+}
+
+function appendTimelineError(el, title, message) {
+  const banner = createTextEl('div', '', 'run-error-banner');
+  banner.appendChild(createTextEl('div', title, 'run-error-title'));
+  banner.appendChild(createTextEl('div', message, 'run-error-msg'));
+  el.appendChild(banner);
+}
+
+function appendToolCallBlock(box, block) {
+  if (block.name === 'question' && typeof block.input?.question === 'string') {
+    box.append(createTextEl('div', block.input.question, 'msg-text'));
+    return;
+  }
+  const tb = document.createElement('details');
+  tb.className = 'tool-block';
+  const tbHead = createTextEl('summary', '', 'tool-block-head');
+  tbHead.append(createTextEl('span', `调用工具 · ${block.name}`));
+  tb.append(tbHead, createTextEl('pre', JSON.stringify(block.input, null, 2), 'code'));
+  box.append(tb);
+}
+
+function appendToolResultBlock(box, block, pictures, gallery) {
+  const textParts = extractTextContent(block.content);
+  if (block.toolName === 'question' && !block.isError) {
+    box.append(createTextEl('div', textParts, 'msg-text'));
+    return;
+  }
+  const tb = document.createElement('details');
+  tb.className = 'tool-block';
+  const tbHead = createTextEl('summary', '', 'tool-block-head');
+  tbHead.append(
+    createTextEl('span', block.toolName),
+    createTextEl('span', block.isError ? '失败' : '成功', block.isError ? 'state-err' : 'state-ok')
+  );
+  tb.append(tbHead);
+  if (textParts) {
+    tb.append(createTextEl('pre', textParts, 'code'));
+  }
+  for (const part of block.content || []) {
+    if (pictures.has(part)) {
+      tb.append(imageView(pictures.get(part), gallery));
+    }
+  }
+  for (const [, artifactId] of textParts.matchAll(/artifact=([a-f0-9]{64}\.txt)/g)) {
+    tb.append(
+      button('读取完整输出', () => showOutput('/api/host/artifacts/' + artifactId, block.toolName), 'file-text')
+    );
+  }
+  box.append(tb);
+}
+
+function appendMessageText(box, msg, block, contentIndex, budget, options) {
+  const body = createTextEl('div', '', 'msg-text');
+  if (msg.role === 'assistant') {
+    renderMarkdown(body, block.text, {
+      phase: options.phase || 'summary',
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(options.phase === 'assistant'
+        ? {
+            message: msg,
+            contentIndex,
+            budget,
+            completed: options.completed,
+            signal: options.signal,
+          }
+        : {}),
+      aliases: options.imageAliases?.get(msg.id),
+    });
+  } else {
+    body.textContent = block.text;
+  }
+  box.append(body);
+}
+
 /** 统一渲染消息内容块（思考、图片、Markdown 文本、工具调用与结果、artifact 链接）。 */
 function renderMessageBlocks(box, msg, options = {}) {
   const pictures = messagePictures(msg);
   const gallery = Array.from(pictures.values());
   const budget = { diagrams: 0 };
-  const imageAliases = options.imageAliases;
 
   for (const [contentIndex, block] of (msg.content || []).entries()) {
     if (block.type === 'thinking' && block.thinking) {
@@ -283,65 +409,11 @@ function renderMessageBlocks(box, msg, options = {}) {
     } else if (block.type === 'image') {
       box.append(imageView(pictures.get(block), gallery));
     } else if (block.type === 'text') {
-      const body = createTextEl('div', '', 'msg-text');
-      if (msg.role === 'assistant') {
-        renderMarkdown(body, block.text, {
-          phase: options.phase || 'summary',
-          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-          ...(options.phase === 'assistant'
-            ? {
-                message: msg,
-                contentIndex,
-                budget,
-                completed: options.completed,
-                signal: options.signal,
-              }
-            : {}),
-          aliases: imageAliases?.get(msg.id),
-        });
-      } else {
-        body.textContent = block.text;
-      }
-      box.append(body);
+      appendMessageText(box, msg, block, contentIndex, budget, options);
     } else if (block.type === 'tool_call') {
-      if (block.name === 'question' && typeof block.input?.question === 'string') {
-        box.append(createTextEl('div', block.input.question, 'msg-text'));
-        continue;
-      }
-      const tb = document.createElement('details');
-      tb.className = 'tool-block';
-      const tbHead = createTextEl('summary', '', 'tool-block-head');
-      tbHead.append(createTextEl('span', `调用工具 · ${block.name}`));
-      tb.append(tbHead, createTextEl('pre', JSON.stringify(block.input, null, 2), 'code'));
-      box.append(tb);
+      appendToolCallBlock(box, block);
     } else if (block.type === 'tool_result') {
-      const textParts = extractTextContent(block.content);
-      if (block.toolName === 'question' && !block.isError) {
-        box.append(createTextEl('div', textParts, 'msg-text'));
-        continue;
-      }
-      const tb = document.createElement('details');
-      tb.className = 'tool-block';
-      const tbHead = createTextEl('summary', '', 'tool-block-head');
-      tbHead.append(
-        createTextEl('span', block.toolName),
-        createTextEl('span', block.isError ? '失败' : '成功', block.isError ? 'state-err' : 'state-ok')
-      );
-      tb.append(tbHead);
-      if (textParts) {
-        tb.append(createTextEl('pre', textParts, 'code'));
-      }
-      for (const part of block.content || []) {
-        if (pictures.has(part)) {
-          tb.append(imageView(pictures.get(part), gallery));
-        }
-      }
-      for (const [, artifactId] of textParts.matchAll(/artifact=([a-f0-9]{64}\.txt)/g)) {
-        tb.append(
-          button('读取完整输出', () => showOutput('/api/host/artifacts/' + artifactId, block.toolName), 'file-text')
-        );
-      }
-      box.append(tb);
+      appendToolResultBlock(box, block, pictures, gallery);
     }
   }
 }
@@ -419,6 +491,71 @@ async function submitToolApproval({ target, approval, decision, feedback, onClea
   }
 }
 
+function updateLiveTools(toolsRowEl, activeTools) {
+  const tools = activeTools.filter((tool) => tool.name !== 'question' || tool.isError);
+  let index = 0;
+  for (const t of tools) {
+    const stateText =
+      t.status === 'running'
+        ? '执行中...'
+        : `${t.isError ? '失败' : '完成'}${t.durationMs != null ? ' ' + t.durationMs + 'ms' : ''}`;
+    const label = `${t.name} · ${stateText}`;
+    const item = toolsRowEl.children[index++];
+    if (!item) {
+      toolsRowEl.append(createTextEl('span', label, 'tool-live-item'));
+    } else if (item.textContent !== label) {
+      item.textContent = label;
+    }
+  }
+  while (toolsRowEl.children.length > index) {
+    toolsRowEl.lastElementChild.remove();
+  }
+  toolsRowEl.style.display = tools.length ? 'flex' : 'none';
+}
+
+function createStreamingDraft(draftId, timelineEl) {
+  const draftEl = document.createElement('div');
+  draftEl.id = draftId;
+  draftEl.className = 'msg assistant';
+
+  const head = document.createElement('div');
+  head.className = 'msg-header';
+  const status = createTextEl('span', '', 'msg-author');
+  status.setAttribute('role', 'status');
+  head.append(status);
+  draftEl.append(head);
+
+  const det = document.createElement('details');
+  det.className = 'thinking';
+  det.open = true;
+  det.style.display = 'none';
+  det.append(createTextEl('summary', '思考过程（生成中...）'), createTextEl('div', '', 'think-body'));
+  draftEl.append(det);
+
+  const toolsRow = document.createElement('div');
+  toolsRow.className = 'tool-live-row';
+  toolsRow.style.display = 'none';
+  draftEl.append(toolsRow);
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'msg-text';
+  textWrap.append(document.createElement('div'), createTextEl('span', '▍', 'cursor-blink'));
+  draftEl.append(textWrap);
+
+  timelineEl.append(draftEl);
+  return draftEl;
+}
+
+function updateDraftText(textBodyEl, text, useRaf) {
+  if (useRaf && typeof renderMarkdownDraft === 'function') {
+    renderMarkdownDraft(textBodyEl, text);
+  } else if (text) {
+    renderMarkdown(textBodyEl, text, { phase: 'draft' });
+  } else {
+    textBodyEl.textContent = '';
+  }
+}
+
 /** 统一渲染流式草稿（思考、工具活动、草稿文本与贴底滚动），支持主对话与侧边栏各自独立容器。 */
 function renderStreamingDraftCard({
   scroller,
@@ -441,37 +578,7 @@ function renderStreamingDraftCard({
   }
 
   const hasContent = Boolean(target.streamThinking || target.streamText || target.activeTools.length > 0);
-  if (!draftEl) {
-    draftEl = document.createElement('div');
-    draftEl.id = draftId;
-    draftEl.className = 'msg assistant';
-
-    const head = document.createElement('div');
-    head.className = 'msg-header';
-    const status = createTextEl('span', '', 'msg-author');
-    status.setAttribute('role', 'status');
-    head.append(status);
-    draftEl.append(head);
-
-    const det = document.createElement('details');
-    det.className = 'thinking';
-    det.open = true;
-    det.style.display = 'none';
-    det.append(createTextEl('summary', '思考过程（生成中...）'), createTextEl('div', '', 'think-body'));
-    draftEl.append(det);
-
-    const toolsRow = document.createElement('div');
-    toolsRow.className = 'tool-live-row';
-    toolsRow.style.display = 'none';
-    draftEl.append(toolsRow);
-
-    const textWrap = document.createElement('div');
-    textWrap.className = 'msg-text';
-    textWrap.append(document.createElement('div'), createTextEl('span', '▍', 'cursor-blink'));
-    draftEl.append(textWrap);
-
-    timelineEl.append(draftEl);
-  }
+  draftEl ??= createStreamingDraft(draftId, timelineEl);
 
   const roleEl = draftEl.querySelector('.msg-author');
   const detEl = draftEl.querySelector('details.thinking');
@@ -480,11 +587,7 @@ function renderStreamingDraftCard({
   const textBodyEl = draftEl.querySelector('.msg-text > div');
   const caretEl = draftEl.querySelector('.cursor-blink');
 
-  const progress = target.retryAttempt ? `第 ${target.retryAttempt} 次重试中` : hasContent ? '输出中' : '思考中';
-  const label = `Seed · 第 ${target.streamTurnIndex + 1} 轮 · ${waitingText || progress}`;
-  if (roleEl.textContent !== label) {
-    roleEl.textContent = label;
-  }
+  updateDraftHeader(roleEl, target, hasContent, waitingText);
 
   if (target.streamThinking) {
     detEl.style.display = 'block';
@@ -494,32 +597,20 @@ function renderStreamingDraftCard({
     thinkBodyEl.textContent = '';
   }
 
-  toolsRowEl.replaceChildren();
-  const tools = target.activeTools.filter((tool) => tool.name !== 'question' || tool.isError);
-  if (tools.length > 0) {
-    toolsRowEl.style.display = 'flex';
-    for (const t of tools) {
-      const stateText =
-        t.status === 'running'
-          ? '执行中...'
-          : `${t.isError ? '失败' : '完成'}${t.durationMs != null ? ' ' + t.durationMs + 'ms' : ''}`;
-      toolsRowEl.append(createTextEl('span', `${t.name} · ${stateText}`, 'tool-live-item'));
-    }
-  } else {
-    toolsRowEl.style.display = 'none';
-  }
-
-  if (useRaf && typeof renderMarkdownDraft === 'function') {
-    renderMarkdownDraft(textBodyEl, target.streamText);
-  } else if (target.streamText) {
-    renderMarkdown(textBodyEl, target.streamText, { phase: 'draft' });
-  } else {
-    textBodyEl.textContent = '';
-  }
+  updateLiveTools(toolsRowEl, target.activeTools);
+  updateDraftText(textBodyEl, target.streamText, useRaf);
   caretEl.style.display = target.streamText || !hasContent ? 'inline-block' : 'none';
 
   if (stickBottom) {
     scroller.scrollTop = scroller.scrollHeight;
+  }
+}
+
+function updateDraftHeader(roleEl, target, hasContent, waitingText) {
+  const progress = target.retryAttempt ? `第 ${target.retryAttempt} 次重试中` : hasContent ? '输出中' : '思考中';
+  const label = `Seed · 第 ${target.streamTurnIndex + 1} 轮 · ${waitingText || progress}`;
+  if (roleEl.textContent !== label) {
+    roleEl.textContent = label;
   }
 }
 

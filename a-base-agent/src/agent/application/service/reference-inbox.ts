@@ -243,30 +243,34 @@ export function createReferenceInbox<TState>(
         remaining = Math.min(remaining, await request.availableTokens(session, windowed));
       }
       request.signal.throwIfAborted();
-      const decisions: CommitReferenceInboxRequest['decisions'] = [];
       const now = Date.now();
-      // 历史按时间、写入顺序排序，批次前缀不能晚于它后面的输入。
-      const createdAt = trailing[0]?.createdAt ?? now;
-      for (const item of pending) {
-        // 选模期间过期的资料不占后续额度，事务执行时还会复核有效期。
-        if (item.expiresAt <= now) {
-          continue;
+      const decisions = selectPendingReferences(remaining);
+      function selectPendingReferences(budget: number) {
+        const decisions: CommitReferenceInboxRequest['decisions'] = [];
+        // 历史按时间、写入顺序排序，批次前缀不能晚于它后面的输入。
+        const createdAt = trailing[0]?.createdAt ?? now;
+        for (const item of pending) {
+          // 选模期间过期的资料不占后续额度，事务执行时还会复核有效期。
+          if (item.expiresAt <= now) {
+            continue;
+          }
+          const identity = referenceIdentity(item);
+          const prior = identity === null ? undefined : identities.get(identity);
+          if (prior !== undefined) {
+            decisions.push({ itemId: item.id, action: 'skip', reason: prior === item.text ? 'duplicate' : 'conflict' });
+            continue;
+          }
+          if (item.tokenCount > limits.maxItemTokens || item.tokenCount > budget) {
+            decisions.push({ itemId: item.id, action: 'skip', reason: 'window_budget' });
+            continue;
+          }
+          if (identity !== null) {
+            identities.set(identity, item.text);
+          }
+          budget -= item.tokenCount;
+          decisions.push({ itemId: item.id, action: 'commit', messageId: randomUUID(), createdAt });
         }
-        const identity = referenceIdentity(item);
-        const prior = identity === null ? undefined : identities.get(identity);
-        if (prior !== undefined) {
-          decisions.push({ itemId: item.id, action: 'skip', reason: prior === item.text ? 'duplicate' : 'conflict' });
-          continue;
-        }
-        if (item.tokenCount > limits.maxItemTokens || item.tokenCount > remaining) {
-          decisions.push({ itemId: item.id, action: 'skip', reason: 'window_budget' });
-          continue;
-        }
-        if (identity !== null) {
-          identities.set(identity, item.text);
-        }
-        remaining -= item.tokenCount;
-        decisions.push({ itemId: item.id, action: 'commit', messageId: randomUUID(), createdAt });
+        return decisions;
       }
 
       let result: CommitReferenceInboxResult<TState>;

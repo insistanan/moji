@@ -3,13 +3,8 @@
  * 所有成功响应经过公开视图；文件失败交给统一错误处理中间件返回 500。
  */
 import type { Express } from 'express';
-import {
-  type ModelsStore,
-  ModelConfigError,
-  PROTOCOL_FAMILIES,
-  type ProtocolFamily,
-  type ProtocolHealthEntry,
-} from '#agent/index.ts';
+import type { ModelsStore, ProtocolFamily, ProtocolHealthEntry } from '#agent/index.ts';
+import { ModelConfigError, PROTOCOL_FAMILIES } from '#agent/transport.ts';
 
 export function registerModelRoutes(
   app: Express,

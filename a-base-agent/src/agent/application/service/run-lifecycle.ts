@@ -10,10 +10,12 @@ import type {
   AgentServiceHooks,
   ContextUsageEstimate,
   ModelSelection,
+  ModelStreamEvent,
   ReferenceData,
   SessionRecord,
   StartRunRequest,
   StartedRun,
+  StreamingRunSnapshot,
   TokenUsage,
 } from '#agent/protocol/types.ts';
 import { isUserInputMessage } from '#agent/protocol/types.ts';
@@ -40,14 +42,15 @@ import type { AgentServiceConfig } from './service-config.ts';
 import type { QuestionBroker } from './question-broker.ts';
 import { supportsDurableApprovals } from '#agent/application/approval/approval-capability.ts';
 
+interface PreparedRunInput {
+  references: ReferenceData[];
+  attachments: Awaited<ReturnType<typeof validateAttachments>>;
+}
+
 /** launchRun 的可选参数：唤醒运行、已解析的模型，或子代理继承的信号与审批。 */
 interface LaunchOptions<TState> {
   wake?: boolean;
-  replacement?: {
-    target: ResolvedModelTarget;
-    references: ReferenceData[];
-    attachments: Awaited<ReturnType<typeof validateAttachments>>;
-  };
+  replacement?: PreparedRunInput & { target: ResolvedModelTarget };
   subagent?: {
     signal: AbortSignal;
     inheritedApproval?: SubagentApproval<TState>;
@@ -98,6 +101,26 @@ interface RunLifecycleDeps<TState> {
   ) => Promise<void>;
   drainPendingWakes: (sessionId: string) => Promise<void>;
   eligibleTaskWakes: (sessionId: string, mode: 'turn' | 'wake') => Promise<TaskWakeNotification[]>;
+}
+
+function validateRunOutputSchema(request: StartRunRequest) {
+  if (request.outputSchema !== undefined) {
+    const error = validateOutputSchemaDefinition(request.outputSchema);
+    if (error) {
+      throw new AgentServiceError('INVALID_OUTPUT_SCHEMA', error);
+    }
+  }
+}
+
+function requireRunInput(request: StartRunRequest, prepared: PreparedRunInput, wake = false) {
+  const input = request.input?.trim() ?? '';
+  if (!wake && !input && !prepared.attachments.length && !request.existingUserMessageId) {
+    throw new AgentServiceError(
+      'EMPTY_INPUT',
+      prepared.references.length ? '参考资料须随用户输入或附件一起提交' : '请输入指令或附带图片'
+    );
+  }
+  return input;
 }
 
 /** 运行生命周期：创建 ActiveRun、维护流式草稿、衔接运行结束（自动压缩 + 任务唤醒）。 */
@@ -155,12 +178,7 @@ export function createRunLifecycle<TState>(deps: RunLifecycleDeps<TState>) {
     if (request.context !== undefined && typeof request.context !== 'string') {
       throw new AgentServiceError('INVALID_CONTEXT', 'context 必须是字符串');
     }
-    if (request.outputSchema !== undefined) {
-      const error = validateOutputSchemaDefinition(request.outputSchema);
-      if (error) {
-        throw new AgentServiceError('INVALID_OUTPUT_SCHEMA', error);
-      }
-    }
+    validateRunOutputSchema(request);
     const references = deps.referenceInbox.prepareStart(request);
     const attachments = await validateAttachments(request.attachments ?? [], deps.config.blobStore);
     if (
@@ -182,6 +200,18 @@ export function createRunLifecycle<TState>(deps: RunLifecycleDeps<TState>) {
     return { ...prepared, target: deps.config.resolveModel(request) };
   }
 
+  function resolveChildPolicy(sessionRecord: SessionRecord<TState>, subagent: LaunchOptions<TState>['subagent']) {
+    if (!subagent) {
+      deps.assertUserManagedSession(sessionRecord);
+    }
+    subagent?.signal.throwIfAborted();
+    const childPolicy = sessionRecord.subagent ? deps.config.subagentPolicy : undefined;
+    if (sessionRecord.subagent && !childPolicy) {
+      throw new AgentServiceError('SUBAGENTS_DISABLED', '当前宿主未启用子代理');
+    }
+    return childPolicy;
+  }
+
   async function prepareRun(
     sessionId: string,
     runId: string,
@@ -189,22 +219,9 @@ export function createRunLifecycle<TState>(deps: RunLifecycleDeps<TState>) {
     options: LaunchOptions<TState>
   ): Promise<LaunchedRun<TState>> {
     const sessionRecord = await deps.requireAvailableSession(sessionId);
-    if (!options.subagent) {
-      deps.assertUserManagedSession(sessionRecord);
-    }
-    options.subagent?.signal.throwIfAborted();
-    const childPolicy = sessionRecord.subagent ? deps.config.subagentPolicy : undefined;
-    if (sessionRecord.subagent && !childPolicy) {
-      throw new AgentServiceError('SUBAGENTS_DISABLED', '当前宿主未启用子代理');
-    }
+    const childPolicy = resolveChildPolicy(sessionRecord, options.subagent);
     const prepared = options.replacement ?? (await validateStart(sessionId, request));
-    const input = request.input?.trim() ?? '';
-    if (!options.wake && !input && !prepared.attachments.length && !request.existingUserMessageId) {
-      throw new AgentServiceError(
-        'EMPTY_INPUT',
-        prepared.references.length ? '参考资料须随用户输入或附件一起提交' : '请输入指令或附带图片'
-      );
-    }
+    const input = requireRunInput(request, prepared, options.wake);
     const references = prepared.references.length
       ? await deps.referenceInbox.selectStart(sessionRecord, prepared.references, request)
       : prepared.references;
@@ -212,9 +229,8 @@ export function createRunLifecycle<TState>(deps: RunLifecycleDeps<TState>) {
     const target = options.subagent?.target ?? options.replacement?.target ?? deps.config.resolveModel(request);
     const attachments = saveAttachments(prepared.attachments, deps.config.blobStore);
     const activeRun = createActiveRun(sessionId, runId, options);
-    const modelSelection = toModelSelection(request);
     if (!options.wake && !childPolicy) {
-      deps.activity.rememberModel(sessionId, modelSelection);
+      deps.activity.rememberModel(sessionId, toModelSelection(request));
     }
 
     const {
@@ -294,12 +310,7 @@ export function createRunLifecycle<TState>(deps: RunLifecycleDeps<TState>) {
       target: finalTarget,
       estimate: finalEstimate,
     } = assembleRuntime(sessionId, request, runId, target, activeRun, undefined, sessionRecord);
-    if (request.outputSchema) {
-      const error = validateOutputSchemaDefinition(request.outputSchema);
-      if (error) {
-        throw new AgentServiceError('INVALID_OUTPUT_SCHEMA', error);
-      }
-    }
+    validateRunOutputSchema(request);
     deps.assertOpen();
     deps.activity.startRun(runId, activeRun);
     try {
@@ -616,27 +627,11 @@ function updateDraftOf<TState>(activity: SessionActivity<TState>, event: AgentEv
     return;
   }
   if (event.type === 'turn_started' || event.type === 'model_retry') {
-    draft.turnIndex = event.turnIndex;
-    draft.text = '';
-    draft.thinking = '';
-    draft.activeTools = [];
-    if (event.type === 'model_retry') {
-      draft.retryAttempt = event.attempt;
-    } else {
-      delete draft.retryAttempt;
-    }
+    resetTurnDraft(draft, event);
   } else if (event.type === 'model_fallback') {
     delete draft.retryAttempt;
   } else if (event.type === 'model_stream') {
-    if (event.event.type !== 'usage') {
-      delete draft.retryAttempt;
-    }
-    if (event.event.type === 'text_delta') {
-      draft.text += event.event.delta;
-    }
-    if (event.event.type === 'thinking_delta') {
-      draft.thinking += event.event.delta;
-    }
+    applyDraftStream(draft, event.event);
   } else if (event.type === 'message_committed' && event.message.role === 'assistant') {
     draft.text = '';
     draft.thinking = '';
@@ -648,5 +643,32 @@ function updateDraftOf<TState>(activity: SessionActivity<TState>, event: AgentEv
       tool.status = 'done';
       tool.durationMs = event.durationMs;
     }
+  }
+}
+
+function resetTurnDraft(
+  draft: StreamingRunSnapshot,
+  event: Extract<AgentEvent<unknown>, { type: 'turn_started' | 'model_retry' }>
+): void {
+  draft.turnIndex = event.turnIndex;
+  draft.text = '';
+  draft.thinking = '';
+  draft.activeTools = [];
+  if (event.type === 'model_retry') {
+    draft.retryAttempt = event.attempt;
+  } else {
+    delete draft.retryAttempt;
+  }
+}
+
+function applyDraftStream(draft: StreamingRunSnapshot, event: ModelStreamEvent): void {
+  if (event.type === 'usage') {
+    return;
+  }
+  delete draft.retryAttempt;
+  if (event.type === 'text_delta') {
+    draft.text += event.delta;
+  } else if (event.type === 'thinking_delta') {
+    draft.thinking += event.delta;
   }
 }

@@ -352,14 +352,7 @@ export function createSkillLibrary(
             .map(effective);
           result = await analyze(resolveModel(selection), effective(entry), candidates, stop.signal);
         } catch (e) {
-          if (e instanceof SkillAnalysisError) {
-            error = e.message;
-          } else if (e instanceof SyntaxError) {
-            error = '模型未返回合法 JSON';
-          } else {
-            error = '技能分析失败，请检查模型配置后重试';
-            console.error('[SkillLibrary] 技能分析失败', name, e instanceof Error ? e.name : typeof e);
-          }
+          error = describeAnalysisFailure(name, e);
         }
 
         await serialize(async () => {
@@ -382,6 +375,17 @@ export function createSkillLibrary(
           await save(row);
         });
       }
+    }
+
+    function describeAnalysisFailure(name: string, e: unknown): string {
+      if (e instanceof SkillAnalysisError) {
+        return e.message;
+      }
+      if (e instanceof SyntaxError) {
+        return '模型未返回合法 JSON';
+      }
+      console.error('[SkillLibrary] 技能分析失败', name, e instanceof Error ? e.name : typeof e);
+      return '技能分析失败，请检查模型配置后重试';
     }
     errors.delete('analysis');
     running = execute().finally(() => {

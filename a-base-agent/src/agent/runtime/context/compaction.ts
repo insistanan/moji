@@ -8,6 +8,7 @@ import { isUserInputMessage, type InternalMessage, type TranscriptLevel } from '
 import {
   estimateBranchTokens,
   estimateTextTokens,
+  TEXT_CHARS_PER_TOKEN,
   extractMessageText,
   groupIntoSteps,
   modelInputBudget,
@@ -66,8 +67,29 @@ function clipMiddleText(text: string, headChars = CLIP_HEAD_CHARS, tailChars = C
   return `${text.slice(0, headChars)}\n...[已截断 ${omitted} 字符]...\n${text.slice(text.length - tailChars)}`;
 }
 
+function formatTranscriptBlock(block: InternalMessage['content'][number], level: 0 | 1 | 2 | 3): string | null {
+  if (block.type === 'text') {
+    return block.text.trim() ? block.text : null;
+  }
+  if (block.type === 'image') {
+    return '[图片]';
+  }
+  if (level === 3 || block.type === 'thinking') {
+    return null;
+  }
+  if (block.type === 'tool_call') {
+    return `[调用 ${block.name}: ${JSON.stringify(block.input ?? {})}]`;
+  }
+  if (level === 2) {
+    return `[${block.toolName}: 输出已省略${block.isError ? ' (错误)' : ''}]`;
+  }
+  const rawText = block.content.map((part) => (part.type === 'text' ? part.text : '[图片]')).join(' ');
+  const rendered = level === 1 ? clipMiddleText(rawText) : rawText;
+  return `[${block.toolName}: ${rendered}]`;
+}
+
 /**
- * 按指定抽脂降级等级格式化单条消息；返回 null 表示该等级下整条消息被剥离。
+ * 按降级等级格式化消息，跳过不需要的内容。
  * 参考消息不是用户指令：USER_ONLY 会跳过它，其余等级也标明来源并用参考包装，避免摘要把资料当作用户要求。
  */
 function formatMessageAtLevel(message: InternalMessage, level: 0 | 1 | 2 | 3): string | null {
@@ -75,39 +97,7 @@ function formatMessageAtLevel(message: InternalMessage, level: 0 | 1 | 2 | 3): s
     return null;
   }
 
-  const parts: string[] = [];
-  for (const block of message.content) {
-    if (block.type === 'text') {
-      if (block.text.trim()) {
-        parts.push(block.text);
-      }
-      continue;
-    }
-    if (block.type === 'image') {
-      parts.push('[图片]');
-      continue;
-    }
-    if (block.type === 'thinking') {
-      continue;
-    }
-    if (level === 3) {
-      continue;
-    }
-    if (block.type === 'tool_call') {
-      const argsJson = JSON.stringify(block.input ?? {});
-      parts.push(`[调用 ${block.name}: ${argsJson}]`);
-      continue;
-    }
-    if (block.type === 'tool_result') {
-      if (level === 2) {
-        parts.push(`[${block.toolName}: 输出已省略${block.isError ? ' (错误)' : ''}]`);
-        continue;
-      }
-      const rawText = block.content.map((part) => (part.type === 'text' ? part.text : '[图片]')).join(' ');
-      const rendered = level === 1 ? clipMiddleText(rawText) : rawText;
-      parts.push(`[${block.toolName}: ${rendered}]`);
-    }
-  }
+  const parts = message.content.map((block) => formatTranscriptBlock(block, level)).filter((part) => part !== null);
 
   if (parts.length === 0) {
     return null;
@@ -118,19 +108,24 @@ function formatMessageAtLevel(message: InternalMessage, level: 0 | 1 | 2 | 3): s
   return `${message.role}: ${parts.join('\n')}`;
 }
 
-/** 按完整回合把待压缩部分与 Keep Tail（黄金尾巴）切分开。 */
+function canCompactEntireBranch(messages: InternalMessage[]) {
+  if (messages.length < 2) {
+    return false;
+  }
+  const pending = new Set<string>();
+  for (const message of messages) {
+    trackPendingToolCalls(message, pending);
+  }
+  return pending.size === 0;
+}
+
+/** 按完整步骤划分待压缩历史和近期保留消息。 */
 function selectCompactAndTailTurns(
   turns: InternalMessage[][],
   options: PrepareCompactionOptions
 ): { compactTurns: InternalMessage[][]; tailTurns: InternalMessage[][] } | null {
-  if (options.mode === 'overflow' && options.keepTailTokens === 0 && turns.flat().length > 1) {
-    const pending = new Set<string>();
-    for (const message of turns.flat()) {
-      trackPendingToolCalls(message, pending);
-    }
-    if (!pending.size) {
-      return { compactTurns: turns, tailTurns: [] };
-    }
+  if (options.mode === 'overflow' && options.keepTailTokens === 0 && canCompactEntireBranch(turns.flat())) {
+    return { compactTurns: turns, tailTurns: [] };
   }
   if (turns.length < 2) {
     return null;
@@ -169,93 +164,130 @@ function selectCompactAndTailTurns(
   };
 }
 
-/** 将一批完整回合格式化为指定等级的文本块数组（每个回合一段，便于 Level 4 按回合丢弃）。 */
-function formatTurnsAtLevel(turns: InternalMessage[][], level: 0 | 1 | 2 | 3): string[] {
-  const blocks: string[] = [];
-  for (const turn of turns) {
-    const msgTexts = turn.map((msg) => formatMessageAtLevel(msg, level)).filter((txt): txt is string => Boolean(txt));
-    if (msgTexts.length > 0) {
-      blocks.push(msgTexts.join('\n\n'));
-    }
-  }
-  return blocks;
+function formatTurn(turn: InternalMessage[], level: 0 | 1 | 2 | 3): string {
+  return turn
+    .map((message) => formatMessageAtLevel(message, level))
+    .filter(Boolean)
+    .join('\n\n');
 }
 
-/** 从 Level 0 到 Level 4 逐级缩减；摘要服务仍须核对完整请求的输入容量。 */
+const separator = '\n\n';
+
+// 每段预计一个分隔符，整段文本没有首分隔符。空步骤保留原索引，但不占用长度。
+function blockSize(text: string) {
+  return text ? text.length + separator.length : 0;
+}
+
+function transcriptLength(prefix: string, blocks: string[]) {
+  const size = blocks.reduce((total, block) => total + blockSize(block), blockSize(prefix));
+  return Math.max(0, size - separator.length);
+}
+
+function joinTranscript(prefix: string, blocks: string[]) {
+  return [prefix, ...blocks].filter(Boolean).join(separator);
+}
+
+function fitText(text: string, budget: number) {
+  if (text.length <= budget) {
+    return text;
+  }
+  const marker = '\n[内容省略]\n';
+  if (budget <= marker.length) {
+    return marker.slice(0, budget);
+  }
+  const head = Math.ceil((budget - marker.length) / 2);
+  const tail = budget - marker.length - head;
+  return text.slice(0, head) + marker + (tail ? text.slice(-tail) : '');
+}
+
+function omitOldestTurns(prefix: string, blocks: string[], maxChars: number) {
+  let length = transcriptLength(prefix, blocks);
+  let droppedTurnsCount = 0;
+  while (droppedTurnsCount + 1 < blocks.length && length > maxChars) {
+    length -= blockSize(blocks[droppedTurnsCount]!);
+    droppedTurnsCount++;
+  }
+  const remaining = blocks.slice(droppedTurnsCount);
+  if (length <= maxChars) {
+    return { transcript: joinTranscript(prefix, remaining), droppedTurnsCount };
+  }
+  const effectivePrefix = prefix ? fitText(prefix, Math.min(prefix.length, Math.floor(maxChars * 0.45))) : '';
+  const gap = effectivePrefix ? separator : '';
+  const bodyBudgetChars = Math.max(0, maxChars - effectivePrefix.length - gap.length);
+  const rawBody = remaining.join(separator);
+  const transcript = (effectivePrefix + gap + fitText(rawBody, bodyBudgetChars)).slice(0, maxChars);
+  return { transcript, droppedTurnsCount };
+}
+
+function splitTaskStart(messages: InternalMessage[], tail: InternalMessage[]) {
+  if (startsWithUserInput(tail)) {
+    return;
+  }
+  for (let i = Math.min(messages.length - 1, messages.length - tail.length); i >= 0; i--) {
+    if (isUserInputMessage(messages[i]!)) {
+      return messages[i]!;
+    }
+  }
+}
+
+/** 按最旧步骤优先降级，直到满足预算；摘要服务另行校验完整请求。 */
 function buildDegradedTranscript(
   compactTurns: InternalMessage[][],
   priorSummary: string | null,
   maxTranscriptTokens: number
 ): { transcript: string; transcriptLevel: TranscriptLevel; droppedTurnsCount: number } {
   const prefix = priorSummary ? `[既有摘要]\n${priorSummary}` : '';
-  const assemble = (turnBlocks: string[]) => {
-    const body = turnBlocks.join('\n\n');
-    if (!prefix) {
-      return body;
-    }
-    return body ? `${prefix}\n\n${body}` : prefix;
-  };
-
-  const levels: Array<0 | 1 | 2> = compactTurns.map(() => 0);
-  const render = () => assemble(compactTurns.flatMap((turn, index) => formatTurnsAtLevel([turn], levels[index]!)));
-  let candidate = render();
-  if (candidate && estimateTextTokens(candidate) <= maxTranscriptTokens) {
-    return { transcript: candidate, transcriptLevel: 0, droppedTurnsCount: 0 };
+  const maxChars = Math.floor(maxTranscriptTokens) * TEXT_CHARS_PER_TOKEN;
+  const blocks = compactTurns.map((turn) => formatTurn(turn, 0));
+  let length = transcriptLength(prefix, blocks);
+  if (length > 0 && length <= maxChars) {
+    return { transcript: joinTranscript(prefix, blocks), transcriptLevel: 0, droppedTurnsCount: 0 };
   }
-  // 同一等级先缩最旧步骤，较新的工具证据尽量保持原文。
   for (const level of [1, 2] as const) {
-    for (let index = 0; index < compactTurns.length; index++) {
-      levels[index] = level;
-      candidate = render();
-      if (candidate && estimateTextTokens(candidate) <= maxTranscriptTokens) {
-        return { transcript: candidate, transcriptLevel: level, droppedTurnsCount: 0 };
+    for (const [index, turn] of compactTurns.entries()) {
+      const next = formatTurn(turn, level);
+      length += blockSize(next) - blockSize(blocks[index]!);
+      blocks[index] = next;
+      if (length > 0 && length <= maxChars) {
+        return { transcript: joinTranscript(prefix, blocks), transcriptLevel: level, droppedTurnsCount: 0 };
       }
     }
   }
 
   // USER_ONLY 约束整段转录，不能在较新的步骤中保留助手回答或参考资料。
-  let remainingBlocks = formatTurnsAtLevel(compactTurns, 3);
-  candidate = assemble(remainingBlocks);
-  if (candidate && estimateTextTokens(candidate) <= maxTranscriptTokens) {
-    return { transcript: candidate, transcriptLevel: 3, droppedTurnsCount: 0 };
+  const userBlocks = compactTurns.map((turn) => formatTurn(turn, 3)).filter(Boolean);
+  const userLength = transcriptLength(prefix, userBlocks);
+  if (userLength > 0 && userLength <= maxChars) {
+    return { transcript: joinTranscript(prefix, userBlocks), transcriptLevel: 3, droppedTurnsCount: 0 };
   }
+  const remaining = userBlocks.length ? userBlocks : blocks.filter(Boolean);
+  return { ...omitOldestTurns(prefix, remaining, maxChars), transcriptLevel: 4 };
+}
 
-  // Level 4 (OMITTED)：从最早完整回合开始淘汰，直到装入预算。
-  if (remainingBlocks.length === 0) {
-    remainingBlocks = formatTurnsAtLevel(compactTurns, 2);
+function validateCompactionOptions(options: PrepareCompactionOptions) {
+  if (options.summarySystemPrompt !== undefined && !options.summarySystemPrompt.trim()) {
+    throw new Error('压缩摘要提示词不能为空');
   }
-  let droppedTurnsCount = 0;
-
-  while (remainingBlocks.length > 1 && estimateTextTokens(assemble(remainingBlocks)) > maxTranscriptTokens) {
-    remainingBlocks.shift();
-    droppedTurnsCount += 1;
+  for (const key of ['maxTranscriptTokens', 'keepTailTokens'] as const) {
+    const value = options[key];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < (key === 'maxTranscriptTokens' ? 1 : 0))) {
+      throw new Error(`Invalid compaction ${key}`);
+    }
   }
+}
 
-  let transcript = assemble(remainingBlocks);
-
-  // 单条指令或既有摘要本身超预算时明确标记省略，并严格计入省略标记的长度。
-  if (estimateTextTokens(transcript) > maxTranscriptTokens) {
-    const fitText = (text: string, budget: number) => {
-      if (text.length <= budget) {
-        return text;
-      }
-      const marker = '\n[内容省略]\n';
-      if (budget <= marker.length) {
-        return marker.slice(0, budget);
-      }
-      const head = Math.ceil((budget - marker.length) / 2);
-      const tail = budget - marker.length - head;
-      return text.slice(0, head) + marker + (tail ? text.slice(-tail) : '');
-    };
-    const maxChars = maxTranscriptTokens * 3;
-    const effectivePrefix = prefix ? fitText(prefix, Math.min(prefix.length, Math.floor(maxChars * 0.45))) : '';
-    const separator = effectivePrefix ? '\n\n' : '';
-    const bodyBudgetChars = Math.max(0, maxChars - effectivePrefix.length - separator.length);
-    const rawBody = remainingBlocks.join('\n\n');
-    transcript = (effectivePrefix + separator + fitText(rawBody, bodyBudgetChars)).slice(0, maxChars);
-  }
-
-  return { transcript, transcriptLevel: 4, droppedTurnsCount };
+function transcriptBudget(options: PrepareCompactionOptions): number {
+  return (
+    options.maxTranscriptTokens ??
+    (options.contextWindow
+      ? Math.max(
+          1,
+          modelInputBudget(options.contextWindow, undefined, options) -
+            estimateTextTokens(options.summarySystemPrompt ?? COMPACTION_SUMMARY_SYSTEM_PROMPT) -
+            14
+        )
+      : DEFAULT_MAX_COMPACTION_INPUT_TOKENS)
+  );
 }
 
 /**
@@ -268,15 +300,7 @@ export function prepareCompaction(
   summaryUntilId?: string | null,
   options: PrepareCompactionOptions = {}
 ): CompactionPlan | null {
-  if (options.summarySystemPrompt !== undefined && !options.summarySystemPrompt.trim()) {
-    throw new Error('压缩摘要提示词不能为空');
-  }
-  for (const key of ['maxTranscriptTokens', 'keepTailTokens'] as const) {
-    const value = options[key];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < (key === 'maxTranscriptTokens' ? 1 : 0))) {
-      throw new Error(`Invalid compaction ${key}`);
-    }
-  }
+  validateCompactionOptions(options);
   const summaryIndex = summaryUntilId ? messages.findIndex((message) => message.id === summaryUntilId) : -1;
   const remaining = summaryIndex >= 0 ? messages.slice(summaryIndex + 1) : messages;
   const turns = groupIntoSteps(remaining);
@@ -291,26 +315,10 @@ export function prepareCompaction(
     return null;
   }
 
-  const maxTranscriptTokens =
-    options.maxTranscriptTokens ??
-    (options.contextWindow
-      ? Math.max(
-          1,
-          modelInputBudget(options.contextWindow, undefined, options) -
-            estimateTextTokens(options.summarySystemPrompt ?? COMPACTION_SUMMARY_SYSTEM_PROMPT) -
-            14
-        )
-      : DEFAULT_MAX_COMPACTION_INPUT_TOKENS);
-
+  const maxTranscriptTokens = transcriptBudget(options);
   const priorSummary = summaryIndex >= 0 && summary ? summary : null;
-  const firstKeptIndex = keptTailMessages.length
-    ? messages.findIndex((message) => message.id === keptTailMessages[0]?.id)
-    : messages.length - 1;
-  const taskStart = messages
-    .slice(0, firstKeptIndex + 1)
-    .reverse()
-    .find(isUserInputMessage);
-  const splitTask = !startsWithUserInput(keptTailMessages) && taskStart !== undefined;
+  const taskStart = splitTaskStart(messages, keptTailMessages);
+  const splitTask = taskStart !== undefined;
   const taskContext = splitTask ? buildCompactionTaskContext(extractMessageText(taskStart)) : undefined;
   const effectivePrior = [priorSummary, taskContext].filter(Boolean).join('\n\n') || null;
   const degraded = buildDegradedTranscript(sliced.compactTurns, effectivePrior, maxTranscriptTokens);

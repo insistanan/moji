@@ -10,19 +10,19 @@ import { SqliteSessionRepository } from '#agent/storage/sqlite/repository.ts';
 import { AgentService } from '#agent/application/service/agent-service.ts';
 import type { ModelAdapter } from '#agent/model/adapter.ts';
 import { sleepWithAbort } from '#agent/runtime/guards/resilience.ts';
-import { HttpAgentClient, AgentClientError } from '#agent/client/http-client.ts';
-import type { AgentTransportFrame } from '#agent/client/http-client.ts';
-import { agentErrorHandler, createAgentRouter } from '#server/agent-routes.ts';
-import { createModeRouter } from '#server/mode-routes.ts';
-import { registerModelRoutes } from '#server/model-routes.ts';
-import { createSkillRouter } from '#server/routes/skills.ts';
+import { HttpAgentClient, AgentClientError, type AgentTransportFrame } from '#agent/client/index.ts';
 import {
+  agentErrorHandler,
+  createAgentRouter,
+  createModeRouter,
+  registerModelRoutes,
+  createSkillRouter,
   isLoopbackHost,
   listenOnAvailablePort,
   readJsonBodyLimit,
   readServerHost,
   readServerPort,
-} from '#server/http-listener.ts';
+} from '#server/index.ts';
 import {
   createGate,
   createServiceFixture,

@@ -1,6 +1,6 @@
 import type { Express } from 'express';
 import { isUserInputMessage, type BlobStore, type InternalMessage, type SessionRepository } from '#agent/index.ts';
-import { asyncRoute } from '#server/routes/helpers.ts';
+import { asyncRoute } from '#server/index.ts';
 
 function messageImages(message: InternalMessage) {
   const images = [];

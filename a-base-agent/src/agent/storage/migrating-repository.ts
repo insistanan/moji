@@ -5,6 +5,7 @@ import type {
   ImportedSkillRecord,
   ModelCallPage,
   ModelCallQuery,
+  ModelCallRecord,
   SessionMetaPatch,
   SubagentSession,
   TokenUsage,
@@ -24,6 +25,50 @@ import {
   type ToolExecutionIntent,
 } from './session-repository.ts';
 import { prepareArchive, type MigrationStorage } from './migration-data.ts';
+
+function collectModelCalls(query: ModelCallQuery) {
+  const { after, limit } = resolveModelCallPagination(query);
+  const totalUsage: TokenUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    accounting: 'inclusive',
+  };
+  const calls: ModelCallPage['calls'] = [];
+  let unreportedCalls = 0;
+  let hasMore = false;
+  const matchesCall = (call: ModelCallRecord) =>
+    !(
+      (query.runId && call.runId !== query.runId) ||
+      (query.rootRunId && call.rootRunId !== query.rootRunId) ||
+      (query.kind && call.kind !== query.kind)
+    );
+  function append(call: ModelCallRecord, cursor: number) {
+    if (!matchesCall(call)) {
+      return;
+    }
+    if (call.usage) {
+      addUsage(totalUsage, call.usage);
+    }
+    if (!call.usage || call.usageComplete === false) {
+      unreportedCalls++;
+    }
+    if (cursor <= after) {
+      return;
+    }
+    if (calls.length < limit) {
+      calls.push({ ...call, cursor });
+    } else {
+      hasMore = true;
+    }
+  }
+  function page(): ModelCallPage {
+    return { calls, totalUsage, unreportedCalls, hasMore, nextCursor: calls.at(-1)?.cursor ?? after };
+  }
+  return { append, page };
+}
 
 /** 旧库由本实例独占，初始化后冻结。首次操作先迁入，所有新事实只写主库。 */
 export class MigratingRepository<S> implements Required<SessionRepository<S>> {
@@ -322,69 +367,42 @@ export class MigratingRepository<S> implements Required<SessionRepository<S>> {
   getSubscriptionEventsAfter(id: string, cursor: number, limit: number) {
     return this.merge(cursor, limit, (db, after) => db.getSubscriptionEventsAfter(id, after, limit));
   }
+  private async modelCallScope(sessionId: string) {
+    const scope = new Set([sessionId]);
+    const sessions = (await this.listSessions()).sort((a, b) => (a.subagent?.depth ?? 0) - (b.subagent?.depth ?? 0));
+    for (const s of sessions) {
+      if (s.subagent && scope.has(s.subagent.parentSessionId)) {
+        scope.add(s.id);
+      }
+    }
+    return scope;
+  }
+
   async queryModelCalls(query: ModelCallQuery = {}): Promise<ModelCallPage> {
     if (query.sessionId !== undefined && !query.includeDescendants) {
       await this.move(query.sessionId);
-    }
-    if (!this.pending.size || (query.sessionId !== undefined && !query.includeDescendants)) {
       return this.primary.queryModelCalls(query);
     }
-    const { after, limit } = resolveModelCallPagination(query);
-    const scope = new Set([query.sessionId]);
-    if (query.sessionId) {
-      const sessions = (await this.listSessions()).sort((a, b) => (a.subagent?.depth ?? 0) - (b.subagent?.depth ?? 0));
-      for (const s of sessions) {
-        if (s.subagent && scope.has(s.subagent.parentSessionId)) {
-          scope.add(s.id);
-        }
-      }
+    if (!this.pending.size) {
+      return this.primary.queryModelCalls(query);
     }
-    const totalUsage: TokenUsage = {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      reasoningTokens: 0,
-      accounting: 'inclusive',
-    };
-    const calls: ModelCallPage['calls'] = [];
-    let cursor = 0,
-      unreportedCalls = 0,
-      hasMore = false;
+    const result = collectModelCalls(query);
+    const scope = query.sessionId ? await this.modelCallScope(query.sessionId) : undefined;
+    let cursor = 0;
     for (;;) {
       const rows = await this.getEventsAfter(cursor, 500, { types: ['model_call_finished'] });
       for (const e of rows) {
         cursor = e.cursor!;
-        if (e.type !== 'model_call_finished' || (query.sessionId && !scope.has(e.sessionId))) {
+        if (e.type !== 'model_call_finished' || (scope && !scope.has(e.sessionId))) {
           continue;
         }
-        const call = e.call;
-        if (
-          (query.runId && call.runId !== query.runId) ||
-          (query.rootRunId && call.rootRunId !== query.rootRunId) ||
-          (query.kind && call.kind !== query.kind)
-        ) {
-          continue;
-        }
-        if (call.usage) {
-          addUsage(totalUsage, call.usage);
-        }
-        if (!call.usage || call.usageComplete === false) {
-          unreportedCalls++;
-        }
-        if (cursor > after) {
-          if (calls.length < limit) {
-            calls.push({ ...call, cursor });
-          } else {
-            hasMore = true;
-          }
-        }
+        result.append(e.call, cursor);
       }
       if (rows.length < 500) {
         break;
       }
     }
-    return { calls, totalUsage, unreportedCalls, hasMore, nextCursor: calls.at(-1)?.cursor ?? after };
+    return result.page();
   }
   listImportedSkills() {
     return this.primary.listImportedSkills();

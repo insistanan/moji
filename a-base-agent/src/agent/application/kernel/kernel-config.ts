@@ -25,7 +25,7 @@ import type { BranchGovernanceState } from '#agent/governance/index.ts';
 import type { AgentService } from '#agent/application/service/agent-service.ts';
 import type { AgentServiceConfig } from '#agent/application/service/service-config.ts';
 import type { RemoteToolChannel } from '#agent/application/remote-tools/remote-tool-broker.ts';
-import type { ModeStore } from '#agent/governance/modes/mode-store.ts';
+import type { ModeStore } from '#agent/storage/mode-store.ts';
 import type { ModeManager } from '#agent/application/modes/mode-manager.ts';
 import type { SubagentConfig } from '#agent/application/subagents/policy.ts';
 import type { PublicSubagentDefinition } from '#agent/protocol/types.ts';

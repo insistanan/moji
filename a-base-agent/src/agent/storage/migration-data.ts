@@ -54,8 +54,7 @@ export interface MigrationStorage<S> extends Required<SessionRepository<S>> {
 }
 
 /** 不依赖 createdAt 或数据库返回次序；显式拒绝孤儿、跨会话父节点和环。 */
-export function prepareArchive<S>(archive: SessionArchive<S>) {
-  const { session, messages, runs, approvals, references, events } = archive;
+function orderMessages<S>({ session, messages }: SessionArchive<S>) {
   const children = new Map<string, InternalMessage[]>();
   const ordered: InternalMessage[] = [];
   const ids = new Set<string>();
@@ -81,6 +80,11 @@ export function prepareArchive<S>(archive: SessionArchive<S>) {
   if (ordered.length !== messages.length || (session.activeLeafId !== null && !ids.has(session.activeLeafId))) {
     throw new Error('Invalid migration tree: ' + session.id);
   }
+  return ordered;
+}
+
+function validateRunVersions<S>(archive: SessionArchive<S>) {
+  const { runs, session } = archive;
   if (runs.some((r) => r.status === 'running')) {
     throw new Error('Cannot migrate active run: ' + session.id);
   }
@@ -93,9 +97,17 @@ export function prepareArchive<S>(archive: SessionArchive<S>) {
       throw new Error('Invalid migration run branch version: ' + run.id);
     }
   }
-  for (const row of [...runs, ...approvals, ...references, ...events]) {
-    if (row.sessionId !== session.id) {
-      throw new Error('Mixed migration sessions');
+}
+
+export function prepareArchive<S>(archive: SessionArchive<S>) {
+  const ordered = orderMessages(archive);
+  validateRunVersions(archive);
+  const { session, runs, approvals, references, events } = archive;
+  for (const rows of [runs, approvals, references, events]) {
+    for (const row of rows) {
+      if (row.sessionId !== session.id) {
+        throw new Error('Mixed migration sessions');
+      }
     }
   }
   for (const { resumeContext } of approvals) {

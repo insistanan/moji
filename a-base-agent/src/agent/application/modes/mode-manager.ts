@@ -6,8 +6,8 @@ import type {
   PublicModeDefinition,
 } from '#agent/protocol/types.ts';
 import type { ModeRegistry } from '#agent/governance/modes/mode-registry.ts';
-import type { ModeStore } from '#agent/governance/modes/mode-store.ts';
-import { modeSchema, modePatchSchema, toPublicModelSelection } from '#agent/governance/modes/mode-config-schema.ts';
+import type { ModeStore } from '#agent/storage/mode-store.ts';
+import { modeSchema, modePatchSchema, toPublicModelSelection } from '#agent/core/mode-config-schema.ts';
 import { AgentServiceError } from '#agent/application/service/service-error.ts';
 
 /** 显式投影公共字段，宿主的函数策略和模型凭证不进入配置接口。 */

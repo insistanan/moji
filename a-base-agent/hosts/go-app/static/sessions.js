@@ -29,6 +29,7 @@ function resetSessionRuntime() {
   // 中断请求跨越旧运行结束与新运行开始，提交锁由请求结束或切换会话释放。
   state.interrupting = false;
   state.steeringSubmitting = false;
+  cancelTaskRefresh();
   state.taskQueryVersion++;
   resetRunStream();
   state.lastRunError = null;
@@ -214,6 +215,7 @@ function applySnapshot(snap) {
   renderTimeline();
   renderApproval();
   renderSteeringQueue();
+  cancelTaskRefresh();
   state.taskQueryVersion++;
   renderTasks(snap.backgroundTasks || []);
   renderInspector();
@@ -248,6 +250,7 @@ async function refreshSessionSnapshot() {
 }
 
 async function refreshSessionTasks() {
+  cancelTaskRefresh();
   const sessionId = state.activeSessionId;
   if (!sessionId) {
     return;
@@ -275,7 +278,7 @@ function clearCompactionProgress() {
   }
 }
 
-function applyCompactionSuccess(result) {
+function applyCompactionSuccess(result, replaying = false) {
   state.showCompactedHistory = false;
   clearCompactionProgress();
   state.compactionError = null;
@@ -295,8 +298,10 @@ function applyCompactionSuccess(result) {
       };
     }
   }
-  renderRunControls();
-  renderTimeline();
+  if (!replaying) {
+    renderRunControls();
+    renderTimeline();
+  }
   setStatus(
     result
       ? `上下文压缩完成：本次覆盖 ${result.compactedCount ?? '?'} 条，保留原文 ${result.keptTailCount ?? '?'} 条`
@@ -304,99 +309,123 @@ function applyCompactionSuccess(result) {
   );
 }
 
-function applyCompactionFailure(error) {
+function applyCompactionFailure(error, replaying = false) {
   clearCompactionProgress();
   const failure = error || { code: 'COMPACTION_FAILED', message: '上下文压缩失败' };
   state.compactionError = ['COMPACTION_CANCELLED', 'INSUFFICIENT_HISTORY'].includes(failure.code) ? null : failure;
-  renderRunControls();
-  renderTimeline();
+  if (!replaying) {
+    renderRunControls();
+    renderTimeline();
+  }
   setStatus(failure.message || '上下文压缩失败');
 }
 
-function handleAgentEvent(ev, replaying = false) {
-  if (ev.type === 'session_created' || ev.type === 'session_updated') {
-    const session = ev.session;
-    if (session) {
-      state.sessionUpdateVersion++;
-      const idx = state.sessions.findIndex((s) => s.id === session.id);
-      if (idx >= 0) {
-        state.sessions[idx] = session;
-      } else {
-        state.sessions.unshift(session);
-      }
-      renderSessions();
-      if (typeof updateMainSideControls === 'function') {
-        updateMainSideControls();
-      }
-      if (typeof sideState !== 'undefined' && sideState.open) {
-        renderSideTabs();
-      }
-      if (session.id === state.activeSessionId) {
-        if (state.snapshot) {
-          state.snapshot.session = session;
-        }
-        updateSessionHeader(session);
-        renderInspector();
-      }
-    }
+function updateSessionEntry(session) {
+  if (!session) {
     return;
   }
-  if (ev.type === 'session_deleted') {
-    state.sessionUpdateVersion++;
-    state.sessions = state.sessions.filter((s) => s.id !== ev.sessionId);
-    if (ev.sessionId === state.deletingSessionId) {
-      if (ev.sessionId === state.activeSessionId) {
-        state.selectionVersion++;
-      }
-      renderSessions();
-      return;
-    }
-    const deletedActive = ev.sessionId === state.activeSessionId;
-    forgetSessionDrafts(ev.sessionId);
-    renderSessions();
-    if (typeof updateMainSideControls === 'function') {
-      updateMainSideControls();
-    }
-    if (typeof sideState !== 'undefined' && sideState.sessionId === ev.sessionId) {
-      const fallback = getFamilySessions(currentFamilyRootId()).find((s) => s.id !== state.activeSessionId);
-      if (fallback) {
-        void selectSideSession(fallback.id);
-      } else {
-        disconnectSidePane();
-      }
-    } else if (typeof sideState !== 'undefined' && sideState.open) {
-      renderSideTabs();
-    }
-    if (!deletedActive) {
-      return;
-    }
-    clearActiveSession();
-    if (state.sessions.length) {
-      void selectSession(state.sessions[0].id).catch(report);
-    } else {
-      void newSession().catch(report);
-    }
-    return;
-  }
-
-  if (ev.sessionId && ev.sessionId !== state.activeSessionId) {
-    return;
-  }
-  // 流式文本和压缩进度也会改变快照中的草稿，不能让较早发出的 HTTP 刷新覆盖它们。
   state.sessionUpdateVersion++;
+  const idx = state.sessions.findIndex((s) => s.id === session.id);
+  if (idx >= 0) {
+    state.sessions[idx] = session;
+  } else {
+    state.sessions.unshift(session);
+  }
+  renderSessions();
+  if (typeof updateMainSideControls === 'function') {
+    updateMainSideControls();
+  }
+  if (typeof sideState !== 'undefined' && sideState.open) {
+    renderSideTabs();
+  }
+  if (session.id === state.activeSessionId) {
+    if (state.snapshot) {
+      state.snapshot.session = session;
+    }
+    updateSessionHeader(session);
+    renderInspector();
+  }
+}
 
-  const handled = applySharedRunEvent(state, ev, {
+function removeSessionEntry(ev) {
+  state.sessionUpdateVersion++;
+  state.sessions = state.sessions.filter((s) => s.id !== ev.sessionId);
+  if (ev.sessionId === state.deletingSessionId) {
+    if (ev.sessionId === state.activeSessionId) {
+      state.selectionVersion++;
+    }
+    renderSessions();
+    return;
+  }
+  const deletedActive = ev.sessionId === state.activeSessionId;
+  forgetSessionDrafts(ev.sessionId);
+  renderSessions();
+  if (typeof updateMainSideControls === 'function') {
+    updateMainSideControls();
+  }
+  if (typeof sideState !== 'undefined' && sideState.sessionId === ev.sessionId) {
+    const fallback = getFamilySessions(currentFamilyRootId()).find((s) => s.id !== state.activeSessionId);
+    if (fallback) {
+      void selectSideSession(fallback.id);
+    } else {
+      disconnectSidePane();
+    }
+  } else if (typeof sideState !== 'undefined' && sideState.open) {
+    renderSideTabs();
+  }
+  if (!deletedActive) {
+    return;
+  }
+  clearActiveSession();
+  if (state.sessions.length) {
+    void selectSession(state.sessions[0].id).catch(report);
+  } else {
+    void newSession().catch(report);
+  }
+}
+
+function prepareRunFinish(event, replaying) {
+  for (const item of state.steeringQueue) {
+    recoverSteering(
+      item.id,
+      state.steeringEdit?.id === item.id ? state.steeringEdit.text : (item.text ?? item.preview)
+    );
+  }
+  if (event.status === 'failed' && state.lastRunError) {
+    setStatus(formatRunErrorStatus(state.lastRunError));
+  } else {
+    setStatus(event.status === 'cancelled' ? '已停止' : '');
+  }
+  const leaf = state.snapshot?.activeBranch.at(-1);
+  // 补发可能截断，且 run_finished 不含结束叶子。重连时以随后的快照为准。
+  if (!replaying && event.status === 'completed' && leaf?.role === 'assistant' && leaf.runId === event.runId) {
+    state.completedReplies.set(event.runId, leaf.id);
+  }
+  completedForHints = !replaying && event.status === 'completed' && hintsToggle.checked ? event.runId : undefined;
+}
+
+function mainRunHooks(replaying) {
+  const common = {
     sessionId: state.activeSessionId,
     validateMessage: (msg) => {
       if (msg?.id && state.snapshot) {
         requireActiveMessage(msg);
       }
     },
+    beforeRunFinished: (event) => prepareRunFinish(event, replaying),
+  };
+  // 重连快照会重绘界面并恢复工作区；补发期间只维护本地状态和未送达的插话。
+  if (replaying) {
+    return {
+      ...common,
+      onRunStarted: resetMainRun,
+      onRunFinished: resetSteeringState,
+    };
+  }
+  return {
+    ...common,
     onRunStarted: () => {
-      completedForHints = undefined;
-      state.compactionRequestVersion++;
-      resetSteeringState();
-      clearCompactionProgress();
+      resetMainRun();
       setStatus('');
       renderApproval();
       renderSteeringQueue();
@@ -450,25 +479,6 @@ function handleAgentEvent(ev, replaying = false) {
       setStatus(formatRunErrorStatus(state.lastRunError));
       renderTimeline();
     },
-    beforeRunFinished: (event) => {
-      for (const item of state.steeringQueue) {
-        recoverSteering(
-          item.id,
-          state.steeringEdit?.id === item.id ? state.steeringEdit.text : (item.text ?? item.preview)
-        );
-      }
-      if (event.status === 'failed' && state.lastRunError) {
-        setStatus(formatRunErrorStatus(state.lastRunError));
-      } else {
-        setStatus(event.status === 'cancelled' ? '已停止' : '');
-      }
-      const leaf = state.snapshot?.activeBranch.at(-1);
-      // 补发可能截断，且 run_finished 不含结束叶子。重连时以随后的快照为准。
-      if (!replaying && event.status === 'completed' && leaf?.role === 'assistant' && leaf.runId === event.runId) {
-        state.completedReplies.set(event.runId, leaf.id);
-      }
-      completedForHints = !replaying && event.status === 'completed' && hintsToggle.checked ? event.runId : undefined;
-    },
     onRunFinished: () => {
       resetSteeringState();
       if (state.snapshot) {
@@ -481,75 +491,165 @@ function handleAgentEvent(ev, replaying = false) {
       void loadWorkspace();
       void refreshSessionSnapshot();
     },
-  });
-  if (handled) {
+  };
+}
+
+function resetMainRun() {
+  completedForHints = undefined;
+  state.compactionRequestVersion++;
+  resetSteeringState();
+  clearCompactionProgress();
+}
+
+function applyBranchSwitch(ev, replaying) {
+  if (state.snapshot && ev.leafMessageId !== state.snapshot.activeBranch.at(-1)?.id) {
+    if (ev.leafMessageId === null) {
+      state.snapshot.activeBranch = [];
+    } else if (state.snapshot.allMessages?.length && typeof buildMessagePath === 'function') {
+      state.snapshot.activeBranch = buildMessagePath(state.snapshot.allMessages, ev.leafMessageId);
+    } else {
+      const branch = state.snapshot.activeBranch;
+      const index = branch.findIndex((message) => message.id === ev.leafMessageId);
+      state.snapshot.activeBranch = index >= 0 ? branch.slice(0, index + 1) : [];
+    }
+    if (!replaying) {
+      renderTimeline();
+    }
+  }
+  completedForHints = undefined;
+  clearConversationHints();
+  if (!replaying) {
+    void refreshSessionSnapshot();
+  }
+}
+
+function applySteeringEvent(ev, replaying) {
+  if (ev.runId !== state.streamRunId) {
     return;
   }
+  if (ev.type === 'steering_queued') {
+    if (!state.steeringQueue.some((item) => item.id === ev.steeringId)) {
+      state.steeringQueue.push({ id: ev.steeringId, preview: ev.preview });
+    }
+  } else if (ev.type === 'steering_updated') {
+    state.steeringQueue = state.steeringQueue.map((item) =>
+      item.id === ev.steeringId ? { id: item.id, preview: ev.preview } : item
+    );
+  } else {
+    if (state.steeringEdit?.id === ev.steeringId) {
+      if (
+        ev.type === 'steering_applied' &&
+        !state.steeringEdit.saving &&
+        state.steeringEdit.text !== state.steeringEdit.originalText
+      ) {
+        recoverSteering(ev.steeringId, state.steeringEdit.text);
+      }
+      state.steeringEdit = null;
+    }
+    state.steeringQueryVersion++;
+    state.steeringQueue = state.steeringQueue.filter((item) => item.id !== ev.steeringId);
+  }
+  if (replaying) {
+    return;
+  }
+  renderSteeringQueue();
+  if (ev.type === 'steering_queued' || ev.type === 'steering_updated') {
+    void syncSteeringQueue();
+  } else if (ev.type === 'steering_applied') {
+    setStatus('插话已送达');
+  }
+}
 
+let taskRefreshTimer;
+function scheduleTaskRefresh() {
+  if (taskRefreshTimer !== undefined) {
+    return;
+  }
+  taskRefreshTimer = setTimeout(() => {
+    taskRefreshTimer = undefined;
+    void refreshSessionTasks();
+  }, 200);
+}
+
+function cancelTaskRefresh() {
+  if (taskRefreshTimer !== undefined) {
+    clearTimeout(taskRefreshTimer);
+    taskRefreshTimer = undefined;
+  }
+}
+
+function applyTaskEvent(ev) {
+  if (ev.type === 'task_progress') {
+    setStatus(`任务进度 (${ev.taskId}): ${ev.message || ''}`);
+    scheduleTaskRefresh();
+    return;
+  }
+  if (ev.task) {
+    setStatus(`任务更新: ${ev.task.title || ev.task.id} (${ev.task.status})`);
+  }
+  void refreshSessionTasks();
+}
+
+function applyCompactionEvent(ev, replaying) {
   switch (ev.type) {
-    case 'branch_switched':
-      if (state.snapshot && ev.leafMessageId !== state.snapshot.activeBranch.at(-1)?.id) {
-        if (ev.leafMessageId === null) {
-          state.snapshot.activeBranch = [];
-        } else if (state.snapshot.allMessages?.length && typeof buildMessagePath === 'function') {
-          state.snapshot.activeBranch = buildMessagePath(state.snapshot.allMessages, ev.leafMessageId);
-        } else {
-          const branch = state.snapshot.activeBranch;
-          const index = branch.findIndex((message) => message.id === ev.leafMessageId);
-          state.snapshot.activeBranch = index >= 0 ? branch.slice(0, index + 1) : [];
-        }
-        renderTimeline();
+    case 'compaction_started':
+      state.compacting = true;
+      state.compactionError = null;
+      if (state.snapshot && !state.streamRunId) {
+        state.snapshot.activeOperation = 'compact';
       }
-      completedForHints = undefined;
-      clearConversationHints();
-      void refreshSessionSnapshot();
+      if (!replaying) {
+        renderRunControls();
+      }
+      setStatus('正在调用模型压缩上下文...');
       break;
 
-    case 'steering_queued':
-      if (ev.runId !== state.streamRunId) {
-        break;
-      }
-      if (!state.steeringQueue.some((item) => item.id === ev.steeringId)) {
-        state.steeringQueue.push({ id: ev.steeringId, preview: ev.preview });
-      }
-      renderSteeringQueue();
-      void syncSteeringQueue();
-      break;
-
-    case 'steering_updated':
-      if (ev.runId !== state.streamRunId) {
-        break;
-      }
-      state.steeringQueue = state.steeringQueue.map((item) =>
-        item.id === ev.steeringId ? { id: item.id, preview: ev.preview } : item
-      );
-      renderSteeringQueue();
-      void syncSteeringQueue();
-      break;
-
-    case 'steering_removed':
-    case 'steering_applied':
-      if (ev.runId !== state.streamRunId) {
-        break;
-      }
-      if (state.steeringEdit?.id === ev.steeringId) {
-        if (
-          ev.type === 'steering_applied' &&
-          !state.steeringEdit.saving &&
-          state.steeringEdit.text !== state.steeringEdit.originalText
-        ) {
-          recoverSteering(ev.steeringId, state.steeringEdit.text);
-        }
-        state.steeringEdit = null;
-      }
-      state.steeringQueryVersion++;
-      state.steeringQueue = state.steeringQueue.filter((item) => item.id !== ev.steeringId);
-      renderSteeringQueue();
-      if (ev.type === 'steering_applied') {
-        setStatus('插话已送达');
+    case 'compaction_progress':
+      state.compacting = true;
+      state.compactionProgress = ev.progress;
+      if (!replaying) {
+        renderRunControls();
       }
       break;
 
+    case 'compaction_finished':
+      // SSE 可能先于手动压缩的 HTTP 回执到达，同一次压缩只处理一次结果。
+      state.compactionRequestVersion++;
+      applyCompactionSuccess(ev.result, replaying);
+      if (!replaying) {
+        void refreshSessionSnapshot();
+      }
+      break;
+
+    case 'compaction_failed':
+      state.compactionRequestVersion++;
+      applyCompactionFailure(ev.error, replaying);
+      break;
+  }
+}
+
+const sessionEventHandlers = new Map([
+  ['branch_switched', applyBranchSwitch],
+  ['steering_queued', applySteeringEvent],
+  ['steering_updated', applySteeringEvent],
+  ['steering_removed', applySteeringEvent],
+  ['steering_applied', applySteeringEvent],
+  ['compaction_started', applyCompactionEvent],
+  ['compaction_progress', applyCompactionEvent],
+  ['compaction_finished', applyCompactionEvent],
+  ['compaction_failed', applyCompactionEvent],
+]);
+
+function handleSessionEvent(ev, replaying) {
+  const handle = sessionEventHandlers.get(ev.type);
+  if (handle) {
+    handle(ev, replaying);
+    return;
+  }
+  if (replaying) {
+    return;
+  }
+  switch (ev.type) {
     case 'model_fallback':
       setStatus('切换备用模型：' + ev.fromModel + ' → ' + ev.toModel);
       break;
@@ -566,43 +666,27 @@ function handleAgentEvent(ev, replaying = false) {
     case 'task_completed':
     case 'task_failed':
     case 'task_cancelled':
-      if (ev.task) {
-        setStatus(`任务更新: ${ev.task.title || ev.task.id} (${ev.task.status})`);
-      }
-      void refreshSessionTasks();
-      break;
-
     case 'task_progress':
-      setStatus(`任务进度 (${ev.taskId}): ${ev.message || ''}`);
-      void refreshSessionTasks();
+      applyTaskEvent(ev);
       break;
+  }
+}
 
-    case 'compaction_started':
-      state.compacting = true;
-      state.compactionError = null;
-      if (state.snapshot && !state.streamRunId) {
-        state.snapshot.activeOperation = 'compact';
-      }
-      renderRunControls();
-      setStatus('正在调用模型压缩上下文...');
-      break;
-
-    case 'compaction_progress':
-      state.compacting = true;
-      state.compactionProgress = ev.progress;
-      renderRunControls();
-      break;
-
-    case 'compaction_finished':
-      // SSE 可能先于手动压缩的 HTTP 回执到达，同一次压缩只处理一次结果。
-      state.compactionRequestVersion++;
-      applyCompactionSuccess(ev.result);
-      void refreshSessionSnapshot();
-      break;
-
-    case 'compaction_failed':
-      state.compactionRequestVersion++;
-      applyCompactionFailure(ev.error);
-      break;
+function handleAgentEvent(ev, replaying = false) {
+  if (ev.type === 'session_created' || ev.type === 'session_updated') {
+    updateSessionEntry(ev.session);
+    return;
+  }
+  if (ev.type === 'session_deleted') {
+    removeSessionEntry(ev);
+    return;
+  }
+  if (ev.sessionId && ev.sessionId !== state.activeSessionId) {
+    return;
+  }
+  // 流式文本和压缩进度也会改变快照中的草稿，不能让较早发出的 HTTP 刷新覆盖它们。
+  state.sessionUpdateVersion++;
+  if (!applySharedRunEvent(state, ev, mainRunHooks(replaying))) {
+    handleSessionEvent(ev, replaying);
   }
 }

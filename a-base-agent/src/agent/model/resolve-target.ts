@@ -12,19 +12,12 @@ import {
   type ProtocolFamily,
   type ThinkingLevelOption,
 } from '#agent/protocol/types.ts';
+import { ModelSelectionError } from '#agent/core/errors.ts';
 import type { ModelAdapter, ResolvedModelTarget } from './adapter.ts';
 import type { ModelsStore } from './models-store.ts';
 import { createModelAdapter } from './registry.ts';
 
-/** 模型选择失败由调用方转换为其传输协议的错误。 */
-export class ModelSelectionError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-    this.name = 'ModelSelectionError';
-  }
-}
+export { ModelSelectionError };
 
 /** 纯内存模型目录条目（供 createAgentKernel 无本地 config/models.json 直接接入使用）。 */
 export interface InMemoryModelEntry {
@@ -112,37 +105,24 @@ export function createPassthroughModelResolver(
   };
 }
 
-/**
- * 内存与文件目录共用的条目选择与参数合并规则：
- * 1. modelKey 精确匹配条目，若同时给出 protocol/model 必须一致。
- * 2. 未指定 modelKey 但给出 model：按 modelId（可附加 protocol 过滤）查找，多匹配报歧义。
- * 3. 思考等级、上下文窗口等参数以显式选择为准，缺失回退条目默认值。
- */
-function selectModel<T extends ModelCatalogEntryView>(
-  selection: ModelSelection,
-  entries: T[]
-): { entry: T | undefined; protocol: ProtocolFamily; model: string; reasoningEffort: ThinkingLevelOption } {
-  requireConcreteModel(selection);
-  const requestedEntry = selection.modelKey ? entries.find((e) => e.key === selection.modelKey) : undefined;
-  if (selection.modelKey && !requestedEntry) {
+function resolveCatalogEntry<T extends ModelCatalogEntryView>(selection: ModelSelection, entries: T[]): T | undefined {
+  if (!selection.modelKey) {
+    return findUniqueModel(entries, selection, (entry) => entry.modelId);
+  }
+  const requestedEntry = entries.find((entry) => entry.key === selection.modelKey);
+  if (!requestedEntry) {
     throw new ModelSelectionError('MODEL_NOT_FOUND', '模型条目不存在');
   }
   if (
-    requestedEntry &&
-    ((selection.protocol && selection.protocol !== requestedEntry.protocol) ||
-      (selection.model && selection.model !== requestedEntry.modelId))
+    (selection.protocol && selection.protocol !== requestedEntry.protocol) ||
+    (selection.model && selection.model !== requestedEntry.modelId)
   ) {
     throw new ModelSelectionError('MODEL_SELECTION_MISMATCH', '模型条目与指定协议或模型 ID 不一致');
   }
-  const entry = requestedEntry ?? findUniqueModel(entries, selection, (entry) => entry.modelId);
-  if (!entry && !selection.protocol) {
-    throw new ModelSelectionError('MODEL_NOT_FOUND', '模型 ID 不在目录中，请核对 ID 或明确指定协议');
-  }
-  const protocol = selection.protocol ?? entry?.protocol;
-  const model = selection.model?.trim() || entry?.modelId;
-  if (!protocol || !model) {
-    throw new ModelSelectionError('MODEL_REQUIRED', '请选择模型，或明确指定协议和模型 ID');
-  }
+  return requestedEntry;
+}
+
+function resolveThinkingLevel(selection: ModelSelection, entry?: ModelCatalogEntryView): ThinkingLevelOption {
   const reasoningEffort = selection.reasoningEffort ?? entry?.defaultThinkingLevel ?? 'off';
   if (
     entry &&
@@ -156,6 +136,30 @@ function selectModel<T extends ModelCatalogEntryView>(
       `模型 ${entry.name ?? entry.key} 不支持思考强度 ${reasoningEffort}`
     );
   }
+  return reasoningEffort;
+}
+
+/**
+ * 内存与文件目录共用的条目选择与参数合并规则：
+ * 1. modelKey 精确匹配条目，若同时给出 protocol/model 必须一致。
+ * 2. 未指定 modelKey 但给出 model：按 modelId（可附加 protocol 过滤）查找，多匹配报歧义。
+ * 3. 思考等级、上下文窗口等参数以显式选择为准，缺失回退条目默认值。
+ */
+function selectModel<T extends ModelCatalogEntryView>(
+  selection: ModelSelection,
+  entries: T[]
+): { entry: T | undefined; protocol: ProtocolFamily; model: string; reasoningEffort: ThinkingLevelOption } {
+  requireConcreteModel(selection);
+  const entry = resolveCatalogEntry(selection, entries);
+  if (!entry && !selection.protocol) {
+    throw new ModelSelectionError('MODEL_NOT_FOUND', '模型 ID 不在目录中，请核对 ID 或明确指定协议');
+  }
+  const protocol = selection.protocol ?? entry?.protocol;
+  const model = selection.model?.trim() || entry?.modelId;
+  if (!protocol || !model) {
+    throw new ModelSelectionError('MODEL_REQUIRED', '请选择模型，或明确指定协议和模型 ID');
+  }
+  const reasoningEffort = resolveThinkingLevel(selection, entry);
   return { entry, protocol, model, reasoningEffort };
 }
 
@@ -166,12 +170,7 @@ function selectModel<T extends ModelCatalogEntryView>(
 export function createMemoryModelResolver(
   entries: InMemoryModelEntry[]
 ): (selection: ModelSelection) => ResolvedModelTarget {
-  if (
-    new Set(entries.map((entry) => entry.key)).size !== entries.length ||
-    entries.some((entry) => !entry.key.trim() || !entry.modelId.trim() || !PROTOCOL_FAMILIES.includes(entry.protocol))
-  ) {
-    throw new ModelSelectionError('INVALID_MODEL_CONFIG', '内存模型目录存在非法条目或重复 key');
-  }
+  validateMemoryCatalog(entries);
 
   return (selection: ModelSelection): ResolvedModelTarget => {
     const passthrough = buildPassthroughTarget(selection);
@@ -205,6 +204,15 @@ export function createMemoryModelResolver(
       targetLimits(selection, entry, entry?.fallbackModel)
     );
   };
+}
+
+function validateMemoryCatalog(entries: InMemoryModelEntry[]) {
+  if (
+    new Set(entries.map((entry) => entry.key)).size !== entries.length ||
+    entries.some((entry) => !entry.key.trim() || !entry.modelId.trim() || !PROTOCOL_FAMILIES.includes(entry.protocol))
+  ) {
+    throw new ModelSelectionError('INVALID_MODEL_CONFIG', '内存模型目录存在非法条目或重复 key');
+  }
 }
 
 /** 组装调用目标。窗口参数只在有值时写入，避免把 undefined 带进结果。 */

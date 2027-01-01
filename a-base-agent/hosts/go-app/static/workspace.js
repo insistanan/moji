@@ -4,20 +4,8 @@ async function loadHostConfig() {
 }
 
 function fillHostModel(m) {
-  $('cfgProtocol').value = m.protocol || '';
-  $('cfgModel').value = m.model || '';
-  $('cfgBaseUrl').value = m.baseUrl || '';
-  $('cfgReasoning').value = m.reasoningEffort || 'off';
-  $('cfgCtxWindow').value = m.contextWindow || '';
-  $('cfgApiKey').value = '';
-  $('cfgApiKey').placeholder = m.hasApiKey ? '已保存密钥，留空继续使用' : '输入模型 API Key';
-  $('cfgMax').value = m.maxOutputTokens || '';
-  $('cfgThreshold').value = m.autoCompactThreshold ? +(m.autoCompactThreshold * 100).toFixed(6) : '';
-  $('cfgFallback').value = m.fallbackModel || '';
-  $('cfgFallbackProtocol').value = m.fallbackProtocol || '';
-  $('cfgFallbackBaseUrl').value = m.fallbackBaseUrl || '';
-  $('cfgFallbackApiKey').value = '';
-  $('cfgFallbackApiKey').placeholder = m.hasFallbackApiKey ? '已保存备用密钥，留空继续使用' : '留空跟随主模型密钥';
+  fillPrimaryModel(m);
+  fillFallbackModel(m);
   $('modelSummaryPrimary').textContent = m.model || '选择模型';
   if (!state.model || state.model.reasoningEffort !== m.reasoningEffort) {
     $('reasoning').value = m.reasoningEffort || 'off';
@@ -28,6 +16,26 @@ function fillHostModel(m) {
     renderExtras();
   }
   renderInspector();
+}
+
+function fillPrimaryModel(m) {
+  $('cfgProtocol').value = m.protocol || '';
+  $('cfgModel').value = m.model || '';
+  $('cfgBaseUrl').value = m.baseUrl || '';
+  $('cfgReasoning').value = m.reasoningEffort || 'off';
+  $('cfgCtxWindow').value = m.contextWindow || '';
+  $('cfgApiKey').value = '';
+  $('cfgApiKey').placeholder = m.hasApiKey ? '已保存密钥，留空继续使用' : '输入模型 API Key';
+  $('cfgMax').value = m.maxOutputTokens || '';
+  $('cfgThreshold').value = m.autoCompactThreshold ? +(m.autoCompactThreshold * 100).toFixed(6) : '';
+}
+
+function fillFallbackModel(m) {
+  $('cfgFallback').value = m.fallbackModel || '';
+  $('cfgFallbackProtocol').value = m.fallbackProtocol || '';
+  $('cfgFallbackBaseUrl').value = m.fallbackBaseUrl || '';
+  $('cfgFallbackApiKey').value = '';
+  $('cfgFallbackApiKey').placeholder = m.hasFallbackApiKey ? '已保存备用密钥，留空继续使用' : '留空跟随主模型密钥';
 }
 
 function renderWorkspaceSnapshot(snap) {

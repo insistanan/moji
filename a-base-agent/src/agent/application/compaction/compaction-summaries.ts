@@ -7,6 +7,7 @@ import {
 } from '#agent/runtime/context/compaction.ts';
 import {
   estimateModelRequestTokens,
+  estimateTextTokens,
   fitOutputTokens,
   modelInputBudget,
   validateContextPolicy,
@@ -27,6 +28,7 @@ import type {
   ContextPolicy,
   ModelCallRecord,
   ModelRequest,
+  ModelStreamEvent,
   TokenUsage,
   TranscriptLevel,
 } from '#agent/protocol/types.ts';
@@ -42,12 +44,94 @@ class SummaryLimitError extends Error {
   }
 }
 
-interface SummaryAttempt {
-  summary?: string;
-  failure?: Error;
+function summaryUsage(event: ModelStreamEvent, target: ResolvedModelTarget) {
+  if (
+    event.type === 'usage' ||
+    (event.type === 'done' && event.usageReported !== false) ||
+    (event.type === 'error' && event.usage)
+  ) {
+    return normalizeUsage(event.usage!, target.adapter.protocol);
+  }
+}
+
+function requireSummaryStop(event: Extract<ModelStreamEvent, { type: 'done' }>, request: ModelRequest) {
+  if (event.stopReason === 'max_tokens') {
+    throw new SummaryLimitError(request.maxTokens!);
+  }
+  if (event.stopReason !== 'end_turn') {
+    throw new Error(`摘要流未正常结束：${event.stopReason}`);
+  }
+}
+
+type SummaryAttempt = { budgetSpent: number } & (
+  | { summary: string }
+  | { failure: Error; upstream?: ModelFailure; producedOutput: boolean }
+);
+
+function summaryRetry(
+  outcome: Extract<SummaryAttempt, { failure: Error }>,
+  attempt: number,
+  truncatedAt: number,
+  overflowRetried: boolean
+) {
+  const { failure, upstream, producedOutput } = outcome;
+  if (attempt >= 2 || truncatedAt) {
+    throw failure;
+  }
+  if (failure instanceof SummaryLimitError) {
+    return 'expand';
+  }
+  if (producedOutput) {
+    throw failure;
+  }
+  if (!overflowRetried && isContextOverflowError(failure.message, upstream?.code)) {
+    return 'shrink';
+  }
+  const classification = classifyModelFailure(upstream ?? failure);
+  if (classification.retryable && (upstream || classification.reason !== 'unknown')) {
+    return 'backoff';
+  }
+  throw failure;
+}
+
+interface SummaryStream {
+  summary: string;
+  completed: boolean;
+  usage: TokenUsage | null;
+  usageComplete: boolean;
   upstream?: ModelFailure;
-  producedOutput: boolean;
-  budgetSpent: number;
+}
+
+function collectSummaryEvent(
+  state: SummaryStream,
+  event: ModelStreamEvent,
+  target: ResolvedModelTarget,
+  request: ModelRequest,
+  signal: AbortSignal
+) {
+  const reported = summaryUsage(event, target);
+  if (reported) {
+    state.usage = reported;
+    if (event.type === 'done') {
+      state.usageComplete = usageTokens(reported) > 0 && (!state.summary || reported.outputTokens > 0);
+    }
+  }
+  signal.throwIfAborted();
+  switch (event.type) {
+    case 'error':
+      state.upstream = event.error;
+      throw new Error(event.error.message);
+    case 'tool_call_done':
+      throw new Error('摘要模型试图执行工具');
+    case 'done':
+      requireSummaryStop(event, request);
+      state.completed = true;
+      break;
+    case 'text_delta':
+    case 'thinking_delta':
+      return event.delta.length > 0;
+  }
+  return false;
 }
 
 interface SummaryResult {
@@ -283,10 +367,11 @@ export class CompactionSummaries {
       let overflowRetried = false;
       let truncatedAt = 0;
       for (let attempt = 0; attempt <= 2; attempt++) {
-        const request = this.buildSummaryRequest(sessionId, plan, target, signal, options, {
+        const prepared = this.buildSummaryRequest(sessionId, plan, target, signal, options, {
           budgetSpent,
           truncatedAt,
         });
+        const { request } = prepared;
         if (truncatedAt && request.maxTokens! <= truncatedAt) {
           throw new SummaryLimitError(truncatedAt);
         }
@@ -296,7 +381,7 @@ export class CompactionSummaries {
         await options.onProgress?.({ phase: 'waiting_first_output', attempt: attempt + 1, summaryChars: 0 });
         const outcome = await this.attemptSummary(
           sessionId,
-          request,
+          prepared,
           target,
           operationSignal,
           signal,
@@ -308,7 +393,7 @@ export class CompactionSummaries {
           attempt + 1
         );
         budgetSpent = outcome.budgetSpent;
-        if (outcome.summary) {
+        if ('summary' in outcome) {
           return {
             summary: outcome.summary,
             usage: totalUsage,
@@ -316,32 +401,19 @@ export class CompactionSummaries {
             droppedTurnsCount: plan.droppedTurnsCount,
           };
         }
-        const failure = outcome.failure!;
         signal.throwIfAborted();
-        // 截断后丢弃整段草稿，只在能增大输出额度时重新生成一次。
-        if (failure instanceof SummaryLimitError && !truncatedAt && attempt < 2) {
+        const retry = summaryRetry(outcome, attempt, truncatedAt, overflowRetried);
+        if (retry === 'expand') {
           truncatedAt = request.maxTokens!;
           continue;
         }
-        if (truncatedAt || failure instanceof SummaryLimitError) {
-          throw failure;
-        }
-        if (outcome.producedOutput || attempt >= 2) {
-          throw failure;
-        }
-        if (!overflowRetried && isContextOverflowError(failure.message, outcome.upstream?.code)) {
-          await options.onProgress?.({ phase: 'retrying', attempt: attempt + 1, summaryChars: 0 });
+        await options.onProgress?.({ phase: 'retrying', attempt: attempt + 1, summaryChars: 0 });
+        if (retry === 'shrink') {
           overflowRetried = true;
           plan = shrinkCompactionPlan(plan, Math.max(1, Math.floor(plan.estimatedTranscriptTokens * 0.7)));
-          continue;
-        }
-        const classification = classifyModelFailure(outcome.upstream ?? failure);
-        if (classification.retryable && (outcome.upstream || classification.reason !== 'unknown')) {
-          await options.onProgress?.({ phase: 'retrying', attempt: attempt + 1, summaryChars: 0 });
+        } else {
           await sleepWithAbort(600 * 2 ** attempt, signal);
-          continue;
         }
-        throw failure;
       }
       throw new Error('摘要请求已耗尽重试');
     } finally {
@@ -352,7 +424,7 @@ export class CompactionSummaries {
   /** 一次摘要尝试：收流、记账。失败时返回错误而不抛出，由调用方决定是否重试。 */
   private async attemptSummary(
     sessionId: string,
-    request: ModelRequest,
+    { request, estimatedInputTokens }: { request: ModelRequest; estimatedInputTokens: number },
     target: ResolvedModelTarget,
     operationSignal: AbortSignal,
     signal: AbortSignal,
@@ -363,58 +435,26 @@ export class CompactionSummaries {
     budgetSpent: number,
     attempt: number
   ): Promise<SummaryAttempt> {
-    const estimatedInputTokens = estimateModelRequestTokens(request);
     const startedAt = Date.now();
-    let summary = '';
-    let completed = false;
-    let usage: TokenUsage | null = null;
-    let usageComplete = false;
+    const state: SummaryStream = { summary: '', completed: false, usage: null, usageComplete: false };
     let failure: Error | undefined;
-    let upstream: ModelFailure | undefined;
     try {
       watchdog.arm('first');
       for await (const event of target.adapter.stream(request)) {
-        if (
-          event.type === 'usage' ||
-          (event.type === 'done' && event.usageReported !== false) ||
-          (event.type === 'error' && event.usage)
-        ) {
-          usage = normalizeUsage(event.usage!, target.adapter.protocol);
-          if (event.type === 'done') {
-            usageComplete = usageTokens(usage) > 0 && (!summary || usage.outputTokens > 0);
-          }
-        }
-        signal.throwIfAborted();
-        if (event.type === 'error') {
-          upstream = event.error;
-          throw new Error(upstream.message);
-        }
-        if ((event.type === 'text_delta' || event.type === 'thinking_delta') && event.delta.length > 0) {
+        if (collectSummaryEvent(state, event, target, request, signal)) {
           watchdog.arm('idle');
           if (event.type === 'text_delta') {
-            summary += event.delta;
+            state.summary += event.delta;
           }
-          await options.onProgress?.({ phase: 'summarizing', attempt, summaryChars: summary.length });
-        }
-        if (event.type === 'tool_call_done') {
-          throw new Error('摘要模型试图执行工具');
-        }
-        if (event.type === 'done') {
-          if (event.stopReason === 'max_tokens') {
-            throw new SummaryLimitError(request.maxTokens!);
-          }
-          if (event.stopReason !== 'end_turn') {
-            throw new Error(`摘要流未正常结束：${event.stopReason}`);
-          }
-          completed = true;
+          await options.onProgress?.({ phase: 'summarizing', attempt, summaryChars: state.summary.length });
         }
       }
       signal.throwIfAborted();
-      if (!completed) {
+      if (!state.completed) {
         throw new Error('模型摘要流未完整结束');
       }
-      summary = summary.trim();
-      if (!summary) {
+      state.summary = state.summary.trim();
+      if (!state.summary) {
         throw new Error('模型未返回上下文摘要');
       }
     } catch (error) {
@@ -422,14 +462,12 @@ export class CompactionSummaries {
       failure = reason instanceof Error ? reason : new Error(String(reason));
     } finally {
       watchdog.clear();
+      const { usage, usageComplete, summary } = state;
       if (usage) {
         addUsage(totalUsage, usage);
       }
-      if (usage && usageTokens(usage) === 0) {
-        usage = null;
-      }
       budgetSpent += await this.recordCall(sessionId, target, options, shadow, operationSignal, {
-        usage,
+        usage: usage && usageTokens(usage) > 0 ? usage : null,
         usageComplete,
         estimatedInputTokens,
         summary,
@@ -439,8 +477,8 @@ export class CompactionSummaries {
       });
     }
     return failure
-      ? { failure, upstream, producedOutput: summary.length > 0, budgetSpent }
-      : { summary, producedOutput: false, budgetSpent };
+      ? { failure, upstream: state.upstream, producedOutput: state.summary.length > 0, budgetSpent }
+      : { summary: state.summary, budgetSpent };
   }
 
   /** 组装摘要请求并收紧输出上限。预算不足时直接抛出，不进入流式调用。 */
@@ -451,7 +489,7 @@ export class CompactionSummaries {
     signal: AbortSignal,
     options: SummaryRequestOptions,
     { budgetSpent, truncatedAt }: { budgetSpent: number; truncatedAt: number }
-  ): ModelRequest {
+  ) {
     const request: ModelRequest = {
       model: target.model,
       sessionId,
@@ -500,7 +538,7 @@ export class CompactionSummaries {
       }
       request.maxTokens = Math.min(request.maxTokens, room);
     }
-    return request;
+    return { request, estimatedInputTokens };
   }
 
   /** 记录一次摘要调用的账目。记账回调抛出时转成 AccountingError，调用方据此停止重试。 */
@@ -537,7 +575,7 @@ export class CompactionSummaries {
       usage: call.usage,
       usageComplete: call.usageComplete,
       estimatedInputTokens: call.estimatedInputTokens,
-      estimatedOutputTokens: Math.ceil(call.summary.length / 3),
+      estimatedOutputTokens: estimateTextTokens(call.summary),
       maxOutputTokens: call.maxOutputTokens,
       startedAt: call.startedAt,
       endedAt: Date.now(),

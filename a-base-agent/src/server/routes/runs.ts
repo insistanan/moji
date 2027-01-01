@@ -4,7 +4,8 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { APPROVAL_ACTIONS, type AgentService } from '#agent/index.ts';
+import type { AgentService } from '#agent/index.ts';
+import { approvalDecisionField } from './schemas.ts';
 import { asyncRoute } from './helpers.ts';
 
 export function createRunsRouter<TState>(service: AgentService<TState>): Router {
@@ -38,7 +39,7 @@ export function createRunsRouter<TState>(service: AgentService<TState>): Router 
         .object({
           toolCallId: z.string().min(1),
           approved: z.boolean().optional(),
-          decision: z.enum(APPROVAL_ACTIONS).optional(),
+          decision: approvalDecisionField,
           feedback: z.string().max(2000).optional(),
         })
         .refine((data) => data.approved !== undefined || data.decision !== undefined, {

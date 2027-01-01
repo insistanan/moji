@@ -30,32 +30,36 @@ function indexBranchImages(branch) {
     if (message.role === 'user' && message.reference === undefined) {
       uploads = Array.from(messagePictures(message).values(), (image, i) => [`upload-${i + 1}`, image]);
     } else if (message.role === 'tool' && message.runId) {
-      const pictures = messagePictures(message);
-      for (const result of message.content) {
-        if (
-          result.type !== 'tool_result' ||
-          !['workspace_image', 'workspace_image_ref'].includes(result.toolName) ||
-          result.isError !== false ||
-          result.content.length !== 2
-        ) {
-          continue;
-        }
-        const [caption, picture] = result.content;
-        if (caption.type !== 'text' || picture.type !== 'image') {
-          continue;
-        }
-        const ref = /^seed-image:(asset-[a-f0-9]{16})$/.exec(caption.text)?.[1];
-        if (ref) {
-          const assets = tools.get(message.runId) || new Map();
-          assets.set(ref, assets.has(ref) ? null : pictures.get(picture));
-          tools.set(message.runId, assets);
-        }
-      }
+      indexToolImages(message, tools);
     } else if (message.role === 'assistant') {
       aliases.set(message.id, new Map([...uploads, ...(tools.get(message.runId) || [])]));
     }
   }
   return aliases;
+}
+
+function indexToolImages(message, tools) {
+  const pictures = messagePictures(message);
+  for (const result of message.content) {
+    if (
+      result.type !== 'tool_result' ||
+      !['workspace_image', 'workspace_image_ref'].includes(result.toolName) ||
+      result.isError !== false ||
+      result.content.length !== 2
+    ) {
+      continue;
+    }
+    const [caption, picture] = result.content;
+    if (caption.type !== 'text' || picture.type !== 'image') {
+      continue;
+    }
+    const ref = /^seed-image:(asset-[a-f0-9]{16})$/.exec(caption.text)?.[1];
+    if (ref) {
+      const assets = tools.get(message.runId) || new Map();
+      assets.set(ref, assets.has(ref) ? null : pictures.get(picture));
+      tools.set(message.runId, assets);
+    }
+  }
 }
 
 function imageView(item, group, alt = item?.alt) {

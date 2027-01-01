@@ -5,19 +5,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { PROTOCOL_FAMILIES, THINKING_LEVEL_OPTIONS, type ProtocolFamily } from '#agent/protocol/types.ts';
+import { ModelConfigError } from '#agent/core/errors.ts';
 import { writeJsonConfig } from './write-config.ts';
 import { LEGACY_PROTOCOL_NAMES, upgradeStoredSelection } from '../protocol-upgrade.ts';
 
-export class ModelConfigError extends Error {
-  readonly code: string;
-  readonly status: number;
-  constructor(code: string, message: string, status = 400) {
-    super(message);
-    this.code = code;
-    this.status = status;
-    this.name = 'ModelConfigError';
-  }
-}
+export { ModelConfigError };
 
 const text = z.string().trim().min(1);
 const secret = z.string().refine((value) => value.trim().length > 0, '密钥不能为空');
@@ -132,6 +124,11 @@ export function loadModelsConfigFile(filePath: string): ModelsConfigFile {
   } catch {
     throw new ModelConfigError('INVALID_MODEL_CONFIG', '模型配置文件不是有效 JSON', 500);
   }
+  upgradeStoredConfig(input);
+  return validateConfig(ModelsConfigFileSchema, input, 500);
+}
+
+function upgradeStoredConfig(input: unknown): void {
   // 仅磁盘旧配置升级；请求 schema 不接受旧协议标识，读取不回写文件。
   if (input && typeof input === 'object') {
     const config = input as { protocols?: Record<string, unknown>; models?: Array<{ protocol?: string }> };
@@ -155,7 +152,6 @@ export function loadModelsConfigFile(filePath: string): ModelsConfigFile {
       }
     }
   }
-  return validateConfig(ModelsConfigFileSchema, input, 500);
 }
 
 export function saveModelsConfigFile(filePath: string, config: ModelsConfigFile): ModelsConfigFile {

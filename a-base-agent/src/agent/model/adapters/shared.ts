@@ -107,6 +107,10 @@ export function isUnsupportedFieldError(err: unknown, field: string | readonly s
   if (param && (UNSUPPORTED_CODE.test(code ?? '') || UNSUPPORTED_CODE.test(type ?? ''))) {
     return true;
   }
+  return namesUnsupportedField(message, fields);
+}
+
+function namesUnsupportedField(message: string, fields: readonly string[]): boolean {
   // 单独的值校验错误（如 unsupported value）不代表字段本身不受支持。
   const rejected = message.match(
     /\b(?:unknown|unrecognized|unexpected|unsupported|extra|no such)\s+(?:request |keyword )?(?:field|parameter|argument|key)(?: supplied)?[\s:='"`]+(\w+(?:\.\w+)*)/i

@@ -48,12 +48,56 @@ export interface ClassifiedImport {
   kind: ModuleImportKind;
 }
 
+function skipBindings(tokens: RegExpMatchArray[], j: number, keyword: 'import' | 'export') {
+  const text = (index: number) => tokens[index]?.[0];
+  if (keyword === 'import' && /^[\w$]+$/.test(text(j) ?? '')) {
+    j++;
+    if (text(j) === ',') {
+      j++;
+    }
+  }
+  if (text(j) === '*') {
+    j += text(j + 1) === 'as' ? 3 : 1;
+  } else if (text(j) === '{') {
+    while (j < tokens.length && text(j) !== '}') {
+      j++;
+    }
+    j++;
+  } else if (keyword === 'export') {
+    return;
+  }
+  return j;
+}
+
+function staticImportAt(
+  tokens: RegExpMatchArray[],
+  keyword: 'import' | 'export',
+  j: number
+): Omit<ClassifiedImport, 'line'> | undefined {
+  const text = (index: number) => tokens[index]?.[0];
+  const isString = (index: number) => /^["']/.test(text(index) ?? '');
+  // Node 24 擦除整条 import/export type；内联 { type T } 仍会加载模块。
+  const typeOnly = text(j) === 'type' && !['as', 'from', ','].includes(text(j + 1));
+  if (typeOnly) {
+    j++;
+  }
+  if (keyword === 'import' && isString(j)) {
+    return { specifier: text(j).slice(1, -1), kind: 'value' };
+  }
+  const from = skipBindings(tokens, j, keyword);
+  if (from !== undefined && text(from) === 'from' && isString(from + 1)) {
+    const kind = typeOnly ? 'type' : keyword === 'export' ? 'reexport' : 'value';
+    return { specifier: text(from + 1).slice(1, -1), kind };
+  }
+}
+
 /** 解析静态导入、导出边与动态导入；类型边不进入运行时依赖图。 */
 export function classifiedImportsOf(source: string): ClassifiedImport[] {
   const tokens = codeTokens(source);
   const text = (index: number) => tokens[index]?.[0];
   const isString = (index: number) => /^["']/.test(text(index) ?? '');
-  const lineOf = (index: number) => source.slice(0, tokens[index].index).split('\n').length;
+  let line = 1;
+  let newline = source.indexOf('\n');
   const imports: ClassifiedImport[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -62,44 +106,20 @@ export function classifiedImportsOf(source: string): ClassifiedImport[] {
       continue;
     }
 
+    while (newline >= 0 && newline < tokens[i].index!) {
+      line++;
+      newline = source.indexOf('\n', newline + 1);
+    }
     if (keyword === 'import' && text(i + 1) === '(') {
       if (isString(i + 2)) {
-        imports.push({ specifier: text(i + 2)!.slice(1, -1), line: lineOf(i), kind: 'dynamic' });
+        imports.push({ specifier: text(i + 2)!.slice(1, -1), line, kind: 'dynamic' });
       }
       continue;
     }
 
-    let j = i + 1;
-    let typeOnly = false;
-    if (text(j) === 'type' && text(j + 1) !== 'as' && text(j + 1) !== 'from' && text(j + 1) !== ',') {
-      typeOnly = true;
-      j++;
-    }
-
-    if (keyword === 'import' && isString(j)) {
-      imports.push({ specifier: text(j).slice(1, -1), line: lineOf(i), kind: 'value' });
-      continue;
-    }
-    // Node 24 擦除整条 import/export type；内联 { type T } 仍会加载模块。
-    if (keyword === 'import' && /^[\w$]+$/.test(text(j) ?? '')) {
-      j++;
-      if (text(j) === ',') {
-        j++;
-      }
-    }
-    if (text(j) === '*') {
-      j += text(j + 1) === 'as' ? 3 : 1;
-    } else if (text(j) === '{') {
-      while (j < tokens.length && text(j) !== '}') {
-        j++;
-      }
-      j++;
-    } else if (keyword === 'export') {
-      continue;
-    }
-    if (text(j) === 'from' && isString(j + 1)) {
-      const kind = typeOnly ? 'type' : keyword === 'export' ? 'reexport' : 'value';
-      imports.push({ specifier: text(j + 1).slice(1, -1), line: lineOf(i), kind });
+    const binding = staticImportAt(tokens, keyword, i + 1);
+    if (binding) {
+      imports.push({ ...binding, line });
     }
   }
   return imports;
@@ -112,6 +132,8 @@ export function readImports(root: string, file: string) {
 export const entryPaths = {
   total: 'src/agent/index.ts',
   client: 'src/agent/client/index.ts',
+  cli: 'src/cli/main.ts',
+  server: 'src/server/index.ts',
   generate: 'src/agent/application/kernel/generate.ts',
   loop: 'src/agent/runtime/loop/agent-loop.ts',
   kernel: 'src/agent/application/kernel/kernel.ts',

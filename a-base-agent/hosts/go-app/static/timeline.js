@@ -13,9 +13,7 @@ function waitingLabel() {
   return state.pendingQuestion ? '等待回答' : '';
 }
 
-function renderRunControls() {
-  renderQuestion();
-  const { running, compacting, managed, locked } = runControlState();
+function renderRunBadge({ running, compacting }) {
   const badge = $('runStateBadge');
   if (compacting) {
     const progress = state.compactionProgress;
@@ -41,6 +39,23 @@ function renderRunControls() {
     badge.textContent = '空闲';
     badge.className = 'state-ok';
   }
+}
+
+function renderCompactControls({ running, compacting, locked }) {
+  $('btnCancelCompact').hidden = !compacting || running;
+  $('btnCancelCompact').disabled = !state.compactionProgress?.operationId;
+  const btnCompact = $('btnCompact');
+  if (btnCompact) {
+    btnCompact.disabled = locked || running || !(state.snapshot?.activeBranch?.length ?? 0);
+    btnCompact.textContent = compacting ? '压缩中…' : '压缩上下文';
+  }
+}
+
+function renderRunControls() {
+  renderQuestion();
+  const controls = runControlState();
+  const { running, managed, locked } = controls;
+  renderRunBadge(controls);
   $('btnSend').hidden = running;
   $('btnSend').disabled = locked || Boolean(draft?.reading);
   syncAttachmentControls();
@@ -62,13 +77,7 @@ function renderRunControls() {
   $('btnSteer').disabled = locked || state.steeringSubmitting;
   $('btnAbort').hidden = !running;
   $('btnAbort').disabled = state.interrupting;
-  $('btnCancelCompact').hidden = !compacting || running;
-  $('btnCancelCompact').disabled = !state.compactionProgress?.operationId;
-  const btnCompact = $('btnCompact');
-  if (btnCompact) {
-    btnCompact.disabled = locked || running || !(state.snapshot?.activeBranch?.length ?? 0);
-    btnCompact.textContent = compacting ? '压缩中…' : '压缩上下文';
-  }
+  renderCompactControls(controls);
 }
 
 function buildCompactionSummaryCard(summaryText, untilId) {
@@ -155,218 +164,180 @@ function timelineAnchor() {
   };
 }
 
+function captureTimelineFocus() {
+  const focused = document.activeElement;
+  const block = focused?.closest('[data-key], [data-message]');
+  const controls = 'button, input, [tabindex], a, summary';
+  if (!block) {
+    return;
+  }
+  const focusIndex = Array.from(block.querySelectorAll(controls)).indexOf(focused);
+  if (focusIndex < 0) {
+    return;
+  }
+  const key = block.dataset.key ? 'key' : 'message';
+  const selector = `[data-${key}="${CSS.escape(block.dataset[key])}"]`;
+  return (el) => {
+    el.querySelector(selector)?.querySelectorAll(controls)[focusIndex]?.focus({ preventScroll: true });
+  };
+}
+
+function timelineHistory(snapshot) {
+  const branch = (snapshot?.activeBranch || []).filter((m) => !isModeSwitchMessage(m));
+  const visible = branch.filter((m) => m.role !== 'system');
+  const { contextSummary: text, contextSummaryUntilId: untilId } = snapshot?.session || {};
+  const summary = text && untilId && branch.some((m) => m.id === untilId) ? { text, untilId } : null;
+  const boundary = summary ? visible.findIndex((m) => m.id === untilId) : -1;
+  return { branch, visible, summary, boundary };
+}
+
+function appendHistoryToggle(el, count) {
+  const toggle = createTextEl(
+    'button',
+    `${state.showCompactedHistory ? '收起' : '展开'}已压缩原文（${count} 条）`,
+    'ghost sm compacted-toggle'
+  );
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(state.showCompactedHistory));
+  toggle.onclick = () => {
+    state.showCompactedHistory = !state.showCompactedHistory;
+    renderTimeline();
+    el.querySelector('.compacted-toggle')?.focus({ preventScroll: true });
+  };
+  el.appendChild(toggle);
+}
+
+function timelineAuthor(msg, compacted) {
+  if (msg.reference) {
+    const { source, key } = msg.reference;
+    return key ? `参考资料 · ${source} · ${key}` : `参考资料 · ${source}`;
+  }
+  if (msg.role === 'assistant') {
+    return msg.model ? `Seed · ${msg.model}` : 'Seed';
+  }
+  if (msg.role === 'tool') {
+    const answersOnly = msg.content.every((part) => part.toolName === 'question' && !part.isError);
+    return answersOnly ? '回答' : '工具返回';
+  }
+  return compacted ? '用户' : '';
+}
+
+function appendTimelineHeader(box, msg, compacted) {
+  const author = timelineAuthor(msg, compacted);
+  if (!author) {
+    return;
+  }
+
+  const head = createTextEl('div', '', 'msg-header');
+  head.appendChild(createTextEl('span', author, 'msg-author'));
+  const assistant = !msg.reference && msg.role === 'assistant';
+  const meta = assistant ? createTextEl('div', '', 'row') : head;
+  if (compacted) {
+    meta.appendChild(createTextEl('span', '已压缩', 'compacted-pill'));
+  }
+  if (assistant) {
+    if (msg.usage?.outputTokens) {
+      meta.appendChild(
+        createTextEl('span', `${msg.usage.inputTokens || 0} in / ${msg.usage.outputTokens} out`, 'mono num')
+      );
+    }
+    head.appendChild(meta);
+  }
+  box.appendChild(head);
+}
+
+function timelineActionContext(branch) {
+  const session = state.snapshot?.session;
+  return {
+    leafId: branch.at(-1)?.id,
+    regenerate: send,
+    resume: switchBranch,
+    canChangeBranch: !state.streamRunId && !state.compacting && !session?.subagent,
+    canOpenSide:
+      !session?.subagent &&
+      typeof openSideConversation === 'function' &&
+      (session?.side?.depth ?? 0) < (typeof SIDE_MAX_DEPTH === 'number' ? SIDE_MAX_DEPTH : 2),
+  };
+}
+
+function renderTimelineMessages(el, { branch, visible, summary, boundary }) {
+  if (boundary >= 0) {
+    appendHistoryToggle(el, boundary + 1);
+  }
+  const firstVisible = state.showCompactedHistory ? 0 : boundary + 1;
+  if (summary && (boundary < 0 || firstVisible > 0)) {
+    el.appendChild(buildCompactionSummaryCard(summary.text, summary.untilId));
+  }
+
+  const actions = timelineActionContext(branch);
+  const options = {
+    phase: 'assistant',
+    sessionId: state.activeSessionId,
+    completed: state.completedReplies,
+    imageAliases: indexBranchImages(branch),
+    signal: timelineLifetime.signal,
+  };
+  for (let i = firstVisible; i < visible.length; i++) {
+    const msg = visible[i];
+    const compacted = i <= boundary;
+    const drafts = failedReplyGroup(visible, i, boundary);
+    const box = document.createElement('div');
+    box.dataset.message = msg.id;
+    box.className = 'msg';
+    if (compacted) {
+      box.classList.add('compacted');
+    }
+    if (drafts) {
+      i += drafts.length - 1;
+      box.classList.add('assistant');
+      box.append(renderFailedReplies(drafts));
+    } else {
+      if (msg.branchSummary) {
+        box.classList.add('branch-summary');
+        box.append(buildBranchSummaryCard(msg, compacted));
+      } else {
+        box.classList.add(msg.reference ? 'reference' : msg.role);
+        appendTimelineHeader(box, msg, compacted);
+        renderMessageBlocks(box, msg, options);
+      }
+      appendTimelineActions(box, msg, actions);
+    }
+    el.appendChild(box);
+    if (i === boundary) {
+      el.appendChild(buildCompactionSummaryCard(summary.text, summary.untilId));
+    }
+  }
+}
+
 function renderTimeline() {
   const restore = timelineAnchor();
   const el = $('timeline');
   const viewer = document.querySelector('dialog.media-viewer[open]');
-  const focused = document.activeElement;
-  const block = focused?.closest('[data-key], [data-message]');
-  const controls = 'button, input, [tabindex], a, summary';
-  const focusIndex = block && Array.from(block.querySelectorAll(controls)).indexOf(focused);
+  const restoreFocus = captureTimelineFocus();
   timelineLifetime.abort();
   diagrams.reset(state.activeSessionId);
   timelineLifetime = new AbortController();
   el.replaceChildren();
 
-  const sessionObj = state.snapshot?.session;
-  const summaryText = sessionObj?.contextSummary || '';
-  const summaryUntilId = sessionObj?.contextSummaryUntilId || '';
-  const branch = (state.snapshot?.activeBranch || []).filter((m) => !isModeSwitchMessage(m));
-  const visible = branch.filter((m) => m.role !== 'system');
-  const untilVisibleIdx = summaryText && summaryUntilId ? visible.findIndex((m) => m.id === summaryUntilId) : -1;
-  const hasActiveSummaryOnBranch = Boolean(
-    summaryText && summaryUntilId && branch.some((m) => m.id === summaryUntilId)
-  );
-
+  const history = timelineHistory(state.snapshot);
   const empty =
-    !visible.length && !state.streamRunId && !state.lastRunError && !state.compactionError && !hasActiveSummaryOnBranch;
+    !history.visible.length && !state.streamRunId && !state.lastRunError && !state.compactionError && !history.summary;
   document.querySelector('main').classList.toggle('welcome', empty);
   if (empty) {
     viewer?.restoreTrigger?.(el);
     return;
   }
 
-  if (hasActiveSummaryOnBranch && untilVisibleIdx >= 0) {
-    const toggle = createTextEl(
-      'button',
-      `${state.showCompactedHistory ? '收起' : '展开'}已压缩原文（${untilVisibleIdx + 1} 条）`,
-      'ghost sm compacted-toggle'
-    );
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', String(state.showCompactedHistory));
-    toggle.onclick = () => {
-      state.showCompactedHistory = !state.showCompactedHistory;
-      renderTimeline();
-      el.querySelector('.compacted-toggle')?.focus({ preventScroll: true });
-    };
-    el.appendChild(toggle);
-  }
-  if (hasActiveSummaryOnBranch && (untilVisibleIdx < 0 || !state.showCompactedHistory)) {
-    el.appendChild(buildCompactionSummaryCard(summaryText, summaryUntilId));
-  }
-
-  const imageAliases = indexBranchImages(branch);
-  const firstVisible = state.showCompactedHistory ? 0 : untilVisibleIdx + 1;
-  for (let i = firstVisible; i < visible.length; i++) {
-    const msg = visible[i];
-    const isCompactedMsg = untilVisibleIdx >= 0 && i <= untilVisibleIdx;
-    const box = document.createElement('div');
-    box.dataset.message = msg.id;
-
-    const drafts = failedReplyGroup(visible, i, untilVisibleIdx);
-    if (drafts) {
-      i += drafts.length - 1;
-      box.className = 'msg assistant' + (isCompactedMsg ? ' compacted' : '');
-      box.append(renderFailedReplies(drafts));
-      el.appendChild(box);
-      if (hasActiveSummaryOnBranch && i === untilVisibleIdx) {
-        el.appendChild(buildCompactionSummaryCard(summaryText, summaryUntilId));
-      }
-      continue;
-    }
-
-    if (msg.branchSummary) {
-      box.className = 'msg branch-summary' + (isCompactedMsg ? ' compacted' : '');
-      box.append(buildBranchSummaryCard(msg, isCompactedMsg));
-      const summaryTextContent = extractTextContent(msg.content);
-      const actions = createTextEl('div', '', 'msg-actions');
-      if (summaryTextContent) {
-        actions.append(copyTextButton('复制', summaryTextContent));
-      }
-      if (!state.streamRunId && !state.compacting && !sessionObj?.subagent && msg.id !== branch.at(-1).id) {
-        actions.append(button('从这里继续', () => switchBranch(msg.id), 'git-branch'));
-      }
-      if (actions.childElementCount) {
-        box.append(actions);
-      }
-      el.appendChild(box);
-      if (hasActiveSummaryOnBranch && i === untilVisibleIdx) {
-        el.appendChild(buildCompactionSummaryCard(summaryText, summaryUntilId));
-      }
-      continue;
-    }
-
-    box.className = 'msg ' + (msg.reference ? 'reference' : msg.role) + (isCompactedMsg ? ' compacted' : '');
-
-    if (msg.reference) {
-      const head = document.createElement('div');
-      head.className = 'msg-header';
-      const source = msg.reference.key ? `${msg.reference.source} · ${msg.reference.key}` : msg.reference.source;
-      head.appendChild(createTextEl('span', `参考资料 · ${source}`, 'msg-author'));
-      if (isCompactedMsg) {
-        head.appendChild(createTextEl('span', '已压缩', 'compacted-pill'));
-      }
-      box.appendChild(head);
-    } else if (msg.role === 'assistant') {
-      const head = document.createElement('div');
-      head.className = 'msg-header';
-      const who = msg.model ? `Seed · ${msg.model}` : 'Seed';
-      head.appendChild(createTextEl('span', who, 'msg-author'));
-      const rightMeta = document.createElement('div');
-      rightMeta.className = 'row';
-      if (isCompactedMsg) {
-        rightMeta.appendChild(createTextEl('span', '已压缩', 'compacted-pill'));
-      }
-      if (msg.usage?.outputTokens) {
-        rightMeta.appendChild(
-          createTextEl('span', `${msg.usage.inputTokens || 0} in / ${msg.usage.outputTokens} out`, 'mono num')
-        );
-      }
-      head.appendChild(rightMeta);
-      box.appendChild(head);
-    } else if (msg.role === 'tool') {
-      const head = document.createElement('div');
-      head.className = 'msg-header';
-      const answersOnly = msg.content.every((part) => part.toolName === 'question' && !part.isError);
-      head.appendChild(createTextEl('span', answersOnly ? '回答' : '工具返回', 'msg-author'));
-      if (isCompactedMsg) {
-        head.appendChild(createTextEl('span', '已压缩', 'compacted-pill'));
-      }
-      box.appendChild(head);
-    } else if (isCompactedMsg) {
-      const head = document.createElement('div');
-      head.className = 'msg-header';
-      head.appendChild(createTextEl('span', '用户', 'msg-author'));
-      head.appendChild(createTextEl('span', '已压缩', 'compacted-pill'));
-      box.appendChild(head);
-    }
-
-    renderMessageBlocks(box, msg, {
-      phase: 'assistant',
-      sessionId: state.activeSessionId,
-      completed: state.completedReplies,
-      imageAliases,
-      signal: timelineLifetime.signal,
-    });
-    const text = extractTextContent(msg.content);
-    const actions = createTextEl('div', '', 'msg-actions');
-    if (text) {
-      actions.append(copyTextButton('复制', text));
-    }
-    if (!state.streamRunId && !state.compacting && !sessionObj?.subagent) {
-      if (msg.role === 'user' && !msg.reference) {
-        actions.append(button('重新生成', () => send(msg.id), 'rotate-ccw'));
-      }
-      if (
-        msg.role === 'assistant' &&
-        !msg.content.some((part) => part.type === 'tool_call') &&
-        msg.id !== branch.at(-1).id
-      ) {
-        actions.append(button('从这里继续', () => switchBranch(msg.id), 'git-branch'));
-      }
-    }
-    if (
-      !sessionObj?.subagent &&
-      typeof openSideConversation === 'function' &&
-      (sessionObj?.side?.depth ?? 0) < (typeof SIDE_MAX_DEPTH === 'number' ? SIDE_MAX_DEPTH : 2) &&
-      !msg.content.some((part) => part.type === 'tool_call')
-    ) {
-      actions.append(
-        button(
-          '开侧边',
-          () =>
-            openSideConversation({
-              sourceSessionId: state.activeSessionId,
-              leafMessageId: msg.id,
-              reuseExisting: false,
-            }),
-          'panel-right'
-        )
-      );
-    }
-    if (actions.childElementCount) {
-      box.append(actions);
-    }
-    el.appendChild(box);
-
-    if (hasActiveSummaryOnBranch && i === untilVisibleIdx) {
-      el.appendChild(buildCompactionSummaryCard(summaryText, summaryUntilId));
-    }
-  }
-
+  renderTimelineMessages(el, history);
   if (state.compactionError) {
-    const errBanner = document.createElement('div');
-    errBanner.className = 'run-error-banner';
-    errBanner.appendChild(createTextEl('div', '压缩失败', 'run-error-title'));
-    errBanner.appendChild(createTextEl('div', state.compactionError.message || '上下文压缩失败', 'run-error-msg'));
-    el.appendChild(errBanner);
+    appendTimelineError(el, '压缩失败', state.compactionError.message || '上下文压缩失败');
   }
-
   if (!state.streamRunId && state.lastRunError) {
-    const errBanner = document.createElement('div');
-    errBanner.className = 'run-error-banner';
-    errBanner.appendChild(createTextEl('div', '运行失败', 'run-error-title'));
-    errBanner.appendChild(createTextEl('div', state.lastRunError.message || '运行异常终止', 'run-error-msg'));
-    el.appendChild(errBanner);
+    appendTimelineError(el, '运行失败', state.lastRunError.message || '运行异常终止');
   }
-
   renderStreamingDraft(false);
   viewer?.restoreTrigger?.(el);
-  if (block && focusIndex >= 0) {
-    const key = block.dataset.key ? 'key' : 'message';
-    const replacement = el.querySelector(`[data-${key}="${CSS.escape(block.dataset[key])}"]`);
-    replacement?.querySelectorAll(controls)[focusIndex]?.focus({ preventScroll: true });
-  }
+  restoreFocus?.(el);
   restore();
 }
 
@@ -411,41 +382,45 @@ function renderTasks(tasks) {
     el.textContent = '暂无任务';
     return;
   }
-  for (const t of tasks) {
-    const taskId = t.id || t.taskId;
-    const card = document.createElement('div');
-    card.className = 'task-row';
-    const top = document.createElement('div');
-    top.className = 'row-between';
-    top.appendChild(createTextEl('span', t.title || taskId, 'truncate'));
-    const stCls = t.status === 'completed' ? 'state-ok' : t.status === 'failed' ? 'state-err' : 'state-warn';
-    top.appendChild(createTextEl('span', t.status, 'mono ' + stCls));
-    card.appendChild(top);
-    const path = sessionPath(t.sessionId) + '/tasks/' + encodeURIComponent(taskId);
-    card.append(button('查看输出', () => showOutput(path, t.title), 'terminal'));
-    const detail = t.error || t.resultText || t.progressMessage;
-    if (detail) {
-      card.appendChild(createTextEl('div', detail, 'muted mono'));
-    }
-    if (t.status === 'running' && state.activeSessionId && taskId) {
-      const btnCancel = createTextEl('button', '取消任务', 'danger sm');
-      btnCancel.style.alignSelf = 'flex-start';
-      btnCancel.onclick = action(async () => {
-        const version = state.selectionVersion;
-        try {
-          await post(path + '/cancel', { reason: '用户已取消任务' });
-        } catch (error) {
-          if (version === state.selectionVersion) {
-            throw error;
-          }
-          return;
-        }
-        if (version === state.selectionVersion) {
-          await refreshSessionTasks();
-        }
-      });
-      card.appendChild(btnCancel);
-    }
-    el.appendChild(card);
+  for (const task of tasks) {
+    el.appendChild(createTaskCard(task));
   }
+}
+
+function createTaskCard(t) {
+  const taskId = t.id || t.taskId;
+  const card = document.createElement('div');
+  card.className = 'task-row';
+  const top = document.createElement('div');
+  top.className = 'row-between';
+  top.appendChild(createTextEl('span', t.title || taskId, 'truncate'));
+  const stCls = t.status === 'completed' ? 'state-ok' : t.status === 'failed' ? 'state-err' : 'state-warn';
+  top.appendChild(createTextEl('span', t.status, 'mono ' + stCls));
+  card.appendChild(top);
+  const path = sessionPath(t.sessionId) + '/tasks/' + encodeURIComponent(taskId);
+  card.append(button('查看输出', () => showOutput(path, t.title), 'terminal'));
+  const detail = t.error || t.resultText || t.progressMessage;
+  if (detail) {
+    card.appendChild(createTextEl('div', detail, 'muted mono'));
+  }
+  if (t.status === 'running' && state.activeSessionId && taskId) {
+    const btnCancel = createTextEl('button', '取消任务', 'danger sm');
+    btnCancel.style.alignSelf = 'flex-start';
+    btnCancel.onclick = action(async () => {
+      const version = state.selectionVersion;
+      try {
+        await post(path + '/cancel', { reason: '用户已取消任务' });
+      } catch (error) {
+        if (version === state.selectionVersion) {
+          throw error;
+        }
+        return;
+      }
+      if (version === state.selectionVersion) {
+        await refreshSessionTasks();
+      }
+    });
+    card.appendChild(btnCancel);
+  }
+  return card;
 }

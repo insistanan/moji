@@ -99,6 +99,41 @@ function toCard(record: BackgroundTaskDetails): BackgroundTaskRecord {
   return card;
 }
 
+type TaskSpawnParams = SpawnBackgroundTaskOptions & {
+  sessionId: string;
+  groupId?: string;
+  originMessageId?: string | null;
+  runId?: string;
+  toolCallId?: string;
+  toolName?: string;
+};
+
+function createTaskRecord(params: TaskSpawnParams, taskId: string): BackgroundTaskDetails {
+  const now = Date.now();
+  return {
+    id: taskId,
+    sessionId: params.sessionId,
+    ...(params.originMessageId !== undefined ? { originMessageId: params.originMessageId } : {}),
+    ...(params.runId ? { runId: params.runId } : {}),
+    ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
+    ...(params.toolName ? { toolName: params.toolName } : {}),
+    kind: boundText(params.kind?.trim() || 'tool', 100),
+    title: boundText(params.title.trim() || taskId, 300),
+    status: 'running',
+    wakeOnComplete: params.wakeOnComplete ?? 'always',
+    createdAt: now,
+    updatedAt: now,
+    outputLength: 0,
+  };
+}
+
+function completionData(json: string | undefined): CompletionFields {
+  if (json === undefined) {
+    return {};
+  }
+  return json.length > MAX_TASK_DATA_CHARS ? { resultDataTruncated: true } : { resultData: JSON.parse(json) };
+}
+
 function normalizeCompletionPayload(
   raw: BackgroundTaskCompletion | string | Record<string, unknown> | void,
   bufferedOutput: string
@@ -117,11 +152,7 @@ function normalizeCompletionPayload(
     const summary = isCompletion ? completion.summary : json;
     return {
       ...(summary !== undefined ? { resultText: boundText(String(summary)) } : {}),
-      ...(json === undefined
-        ? {}
-        : json.length > MAX_TASK_DATA_CHARS
-          ? { resultDataTruncated: true }
-          : { resultData: JSON.parse(json) }),
+      ...completionData(json),
     };
   }
   const trimmed = bufferedOutput.trim();
@@ -265,14 +296,7 @@ export class BackgroundTaskManager {
   }
 
   spawn(
-    params: SpawnBackgroundTaskOptions & {
-      sessionId: string;
-      groupId?: string;
-      originMessageId?: string | null;
-      runId?: string;
-      toolCallId?: string;
-      toolName?: string;
-    },
+    params: TaskSpawnParams,
     runner: (
       taskCtx: BackgroundTaskExecutionContext
     ) => Promise<BackgroundTaskCompletion | string | Record<string, unknown> | void>
@@ -292,22 +316,7 @@ export class BackgroundTaskManager {
       throw new Error('Invalid background task timeout');
     }
     const taskId = `task-${randomUUID()}`;
-    const now = Date.now();
-    const record: BackgroundTaskDetails = {
-      id: taskId,
-      sessionId: params.sessionId,
-      ...(params.originMessageId !== undefined ? { originMessageId: params.originMessageId } : {}),
-      ...(params.runId ? { runId: params.runId } : {}),
-      ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
-      ...(params.toolName ? { toolName: params.toolName } : {}),
-      kind: boundText(params.kind?.trim() || 'tool', 100),
-      title: boundText(params.title.trim() || taskId, 300),
-      status: 'running',
-      wakeOnComplete: params.wakeOnComplete ?? 'always',
-      createdAt: now,
-      updatedAt: now,
-      outputLength: 0,
-    };
+    const record = createTaskRecord(params, taskId);
 
     const controller = new AbortController();
     const completion = deferred<BackgroundTaskDetails>();
@@ -354,9 +363,41 @@ export class BackgroundTaskManager {
     this.pruneSessionTasks(params.sessionId);
 
     this.notify(entry.record.id, 'onSpawned', (listener) => listener.onSpawned?.(toCard(entry.record)));
-    const taskCtx: BackgroundTaskExecutionContext = {
+    const taskCtx = this.createTaskContext(entry);
+
+    void (async () => {
+      try {
+        if (entry.finalized) {
+          return;
+        }
+        const result = await runner(taskCtx);
+        if (!entry.finalized) {
+          this.finish(entry, 'completed', normalizeCompletionPayload(result, entry.output));
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.finish(entry, 'failed', { error: boundText(message) });
+      } finally {
+        this.runners.delete(taskId);
+        runnerExit.resolve();
+      }
+    })();
+
+    return {
       taskId,
       sessionId: params.sessionId,
+      get status() {
+        return entry.record.status;
+      },
+      completion: completion.promise,
+    };
+  }
+
+  private createTaskContext(entry: InternalTaskEntry): BackgroundTaskExecutionContext {
+    const { controller, record } = entry;
+    return {
+      taskId: record.id,
+      sessionId: record.sessionId,
       signal: controller.signal,
       appendOutput: (chunk: string) => {
         if (!chunk || entry.finalized) {
@@ -388,33 +429,6 @@ export class BackgroundTaskManager {
         entry.record.updatedAt = Date.now();
         this.emitProgress(entry, preview, boundedData);
       },
-    };
-
-    void (async () => {
-      try {
-        if (entry.finalized) {
-          return;
-        }
-        const result = await runner(taskCtx);
-        if (!entry.finalized) {
-          this.finish(entry, 'completed', normalizeCompletionPayload(result, entry.output));
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.finish(entry, 'failed', { error: boundText(message) });
-      } finally {
-        this.runners.delete(taskId);
-        runnerExit.resolve();
-      }
-    })();
-
-    return {
-      taskId,
-      sessionId: params.sessionId,
-      get status() {
-        return entry.record.status;
-      },
-      completion: completion.promise,
     };
   }
 

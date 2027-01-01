@@ -42,6 +42,10 @@ function getFamilySessions(rootId) {
     return [];
   }
   const members = state.sessions.filter((s) => !s.subagent && (s.id === rootId || s.side?.rootSessionId === rootId));
+  return orderFamilySessions(rootId, members);
+}
+
+function orderFamilySessions(rootId, members) {
   const byParent = new Map();
   let root = null;
   for (const s of members) {
@@ -59,10 +63,12 @@ function getFamilySessions(rootId) {
     list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   }
   const ordered = [];
+  const visited = new Set();
   const visit = (node) => {
     if (!node) {
       return;
     }
+    visited.add(node.id);
     ordered.push(node);
     for (const child of byParent.get(node.id) || []) {
       visit(child);
@@ -70,7 +76,7 @@ function getFamilySessions(rootId) {
   };
   visit(root);
   for (const s of members) {
-    if (!ordered.some((o) => o.id === s.id)) {
+    if (!visited.has(s.id)) {
       ordered.push(s);
     }
   }
@@ -170,49 +176,24 @@ function syncSidePaneForMainSession(mainSession) {
   }
 }
 
-async function openSideConversation({
-  sourceSessionId = state.activeSessionId,
-  leafMessageId,
-  initialPrompt = '',
-  reuseExisting = false,
-} = {}) {
-  if (!sourceSessionId) {
-    return;
-  }
-  const sourceSession =
-    (sourceSessionId === state.activeSessionId ? state.snapshot?.session : null) ||
-    (sourceSessionId === sideState.sessionId ? sideState.snapshot?.session : null) ||
-    state.sessions.find((s) => s.id === sourceSessionId);
-  if (sourceSession?.subagent) {
-    setStatus('子代理会话不支持开启侧边对话');
-    return;
-  }
+function sideSourceSession(id) {
+  return (
+    (id === state.activeSessionId && state.snapshot?.session) ||
+    (id === sideState.sessionId && sideState.snapshot?.session) ||
+    state.sessions.find((session) => session.id === id)
+  );
+}
 
-  const rootId = familyRootIdOf(sourceSession);
-  if (reuseExisting && !initialPrompt && leafMessageId === undefined) {
-    if (sideState.sessionId && familyRootIdOf(state.sessions.find((s) => s.id === sideState.sessionId)) === rootId) {
-      setSidePaneOpen(true);
-      renderSideTabs();
-      $('sidePromptInput').focus();
-      return;
-    }
-    const existing = getFamilySessions(rootId)
-      .filter((s) => s.id !== state.activeSessionId && Boolean(s.side))
-      .at(-1);
-    if (existing) {
-      setSidePaneOpen(true);
-      await selectSideSession(existing.id);
-      $('sidePromptInput').focus();
-      return;
-    }
+function reusableSideSession(rootId) {
+  const current = state.sessions.find((s) => s.id === sideState.sessionId);
+  if (current && familyRootIdOf(current) === rootId) {
+    return current;
   }
+  return getFamilySessions(rootId).findLast((s) => s.id !== state.activeSessionId && s.side);
+}
 
-  const currentDepth = sourceSession?.side?.depth ?? 0;
-  if (currentDepth >= SIDE_MAX_DEPTH) {
-    setStatus(`侧边对话最多支持 ${SIDE_MAX_DEPTH + 1} 层（最多连续切 ${SIDE_MAX_DEPTH} 次）`);
-    return;
-  }
-
+async function forkSideSession(sourceSessionId, sourceSession, leafMessageId, initialPrompt) {
+  const wsId = spaceOf(sourceSession) || state.directory?.selected;
   const payload = { kind: 'side' };
   if (leafMessageId !== undefined) {
     payload.leafMessageId = leafMessageId;
@@ -222,23 +203,78 @@ async function openSideConversation({
   }
   const forked = await post(sessionPath(sourceSessionId) + '/fork', payload);
   const newSession = forked.session;
-  const wsId = spaceOf(sourceSession) || state.directory?.selected;
   if (wsId && state.directory?.bindings) {
     state.directory.bindings[newSession.id] = wsId;
   }
   state.sessions = [newSession, ...state.sessions.filter((s) => s.id !== newSession.id)];
   renderSessions();
-  setSidePaneOpen(true);
-  await selectSideSession(newSession.id);
-  updateMainSideControls();
+  return newSession;
+}
 
-  if (initialPrompt) {
-    $('sidePromptInput').value = initialPrompt;
-    sideDraftFor(newSession.id).text = initialPrompt;
-    await sendSideMessage();
+async function showSideSession(id, initialPrompt, mainVersion) {
+  setSidePaneOpen(true);
+  if (id === sideState.sessionId && sideState.snapshot) {
+    renderSideTabs();
   } else {
-    $('sidePromptInput').focus();
+    const selected = await selectSideSession(id);
+    if (!selected || selected !== sideState.selectionVersion) {
+      return;
+    }
   }
+  if (!sideState.open || state.selectionVersion !== mainVersion || sideState.sessionId !== id) {
+    return;
+  }
+  if (!initialPrompt) {
+    $('sidePromptInput').focus();
+    return;
+  }
+  const draft = sideDraftFor(id);
+  if ($('sidePromptInput').value === initialPrompt && !draft.attachments.length && !sideState.streamRunId) {
+    await sendSideMessage();
+  }
+}
+
+async function openSideConversation({
+  sourceSessionId = state.activeSessionId,
+  leafMessageId,
+  initialPrompt = '',
+  reuseExisting = false,
+} = {}) {
+  if (!sourceSessionId) {
+    return;
+  }
+  const sourceSession = sideSourceSession(sourceSessionId);
+  if (sourceSession?.subagent) {
+    setStatus('子代理会话不支持开启侧边对话');
+    return;
+  }
+  const mainVersion = state.selectionVersion;
+  if (reuseExisting && !initialPrompt && leafMessageId === undefined) {
+    const existing = reusableSideSession(familyRootIdOf(sourceSession));
+    if (existing) {
+      return showSideSession(existing.id, '', mainVersion);
+    }
+  }
+
+  const currentDepth = sourceSession?.side?.depth ?? 0;
+  if (currentDepth >= SIDE_MAX_DEPTH) {
+    setStatus(`侧边对话最多支持 ${SIDE_MAX_DEPTH + 1} 层（最多连续切 ${SIDE_MAX_DEPTH} 次）`);
+    return;
+  }
+  const sideVersion = sideState.selectionVersion;
+  const wasOpen = sideState.open;
+  const session = await forkSideSession(sourceSessionId, sourceSession, leafMessageId, initialPrompt);
+  if (initialPrompt) {
+    sideDraftFor(session.id).text = initialPrompt;
+  }
+  if (
+    mainVersion !== state.selectionVersion ||
+    sideVersion !== sideState.selectionVersion ||
+    (wasOpen && !sideState.open)
+  ) {
+    return;
+  }
+  await showSideSession(session.id, initialPrompt, mainVersion);
 }
 
 async function openSideFromMain(arg) {
@@ -294,6 +330,9 @@ async function selectSideSession(id) {
   let snap;
   try {
     snap = await api(sessionPath(id));
+    if (snap?.session?.id !== id) {
+      throw new Error('未能加载所选侧边对话，请重新打开。');
+    }
   } catch (error) {
     if (version === sideState.selectionVersion) {
       setStatus(error.message || '加载侧边对话失败');
@@ -306,6 +345,7 @@ async function selectSideSession(id) {
   applySideSnapshot(snap);
   $('sideTimelineScroll').scrollTop = $('sideTimelineScroll').scrollHeight;
   connectSideSSE(id);
+  return version;
 }
 
 function connectSideSSE(id) {
@@ -408,17 +448,7 @@ function handleSideAgentEvent(ev) {
     return;
   }
   if (ev.type === 'session_deleted') {
-    sideState.drafts.delete(ev.sessionId);
-    if (ev.sessionId === sideState.sessionId) {
-      const fallback = getFamilySessions(currentFamilyRootId()).find(
-        (s) => s.id !== state.activeSessionId && s.id !== ev.sessionId
-      );
-      if (fallback) {
-        void selectSideSession(fallback.id);
-      } else {
-        disconnectSidePane();
-      }
-    }
+    removeSideSession(ev.sessionId);
     return;
   }
   if (ev.sessionId && ev.sessionId !== sideState.sessionId) {
@@ -482,6 +512,20 @@ function handleSideAgentEvent(ev) {
     case 'mode_switched':
       void refreshSideCapabilities();
       break;
+  }
+}
+
+function removeSideSession(sessionId) {
+  sideState.drafts.delete(sessionId);
+  if (sessionId === sideState.sessionId) {
+    const fallback = getFamilySessions(currentFamilyRootId()).find(
+      (s) => s.id !== state.activeSessionId && s.id !== sessionId
+    );
+    if (fallback) {
+      void selectSideSession(fallback.id);
+    } else {
+      disconnectSidePane();
+    }
   }
 }
 
@@ -565,46 +609,57 @@ function renderSideHeader() {
   }
 }
 
-function renderSideTimeline() {
-  const el = $('sideTimeline');
-  el.replaceChildren();
-  const snap = sideState.snapshot;
-  if (!snap) {
-    el.append(createTextEl('div', '正在加载侧边对话…', 'muted side-empty'));
-    return;
+function appendInheritanceToggle(el, boundaryIdx) {
+  const banner = createTextEl('div', '', 'side-boundary-bar');
+  const toggle = createTextEl(
+    'button',
+    `${sideState.showInherited ? '收起' : '展开'}继承的父对话上下文（${boundaryIdx + 1} 条）`,
+    'ghost sm'
+  );
+  toggle.type = 'button';
+  toggle.onclick = () => {
+    sideState.showInherited = !sideState.showInherited;
+    renderSideTimeline();
+  };
+  banner.append(toggle);
+  el.append(banner);
+}
+
+function appendSideMessageHeader(box, msg, isInherited) {
+  const authorLabel = msg.reference
+    ? `参考资料 · ${msg.reference.source}`
+    : msg.role === 'assistant'
+      ? msg.model
+        ? `Seed · ${msg.model}`
+        : 'Seed'
+      : msg.role === 'tool'
+        ? '工具返回'
+        : isInherited
+          ? '我'
+          : '';
+  if (authorLabel) {
+    const head = createTextEl('div', '', 'msg-header');
+    head.append(createTextEl('span', authorLabel, 'msg-author'));
+    if (isInherited) {
+      head.append(createTextEl('span', '继承', 'compacted-pill'));
+    }
+    box.append(head);
   }
+}
 
-  const branch = (snap.activeBranch || []).filter((m) => !isModeSwitchMessage(m));
-  const boundaryId = snap.session?.side?.forkBoundaryMessageId || null;
-  const boundaryIdx = boundaryId ? branch.findIndex((m) => m.id === boundaryId) : -1;
+async function resumeSideBranch(messageId) {
+  await post(sessionPath(sideState.sessionId) + '/branch', { leafMessageId: messageId });
+  await refreshSideSnapshot();
+}
 
-  if (boundaryIdx >= 0) {
-    const banner = createTextEl('div', '', 'side-boundary-bar');
-    const toggle = createTextEl(
-      'button',
-      `${sideState.showInherited ? '收起' : '展开'}继承的父对话上下文（${boundaryIdx + 1} 条）`,
-      'ghost sm'
-    );
-    toggle.type = 'button';
-    toggle.onclick = () => {
-      sideState.showInherited = !sideState.showInherited;
-      renderSideTimeline();
-    };
-    banner.append(toggle);
-    el.append(banner);
-  }
-
-  const startIdx = boundaryIdx >= 0 && !sideState.showInherited ? boundaryIdx + 1 : 0;
-  if (startIdx >= branch.length && !sideState.streamRunId && !sideState.lastRunError) {
-    el.append(
-      createTextEl(
-        'div',
-        '已继承当前分支上下文与全部工具能力。直接提问，或输入 /tree 切换分支、/side 继续下钻。',
-        'muted side-empty'
-      )
-    );
-  }
-
+function appendSideMessages(el, branch, startIdx, boundaryIdx) {
+  const actions = {
+    leafId: branch.at(-1)?.id,
+    canChangeBranch: !sideState.streamRunId && !sideState.compacting,
+    canOpenSide: false,
+    regenerate: sendSideMessage,
+    resume: resumeSideBranch,
+  };
   const imageAliases = indexBranchImages(branch);
   for (let i = startIdx; i < branch.length; i++) {
     const msg = branch[i];
@@ -629,69 +684,44 @@ function renderSideTimeline() {
     }
 
     box.className = 'msg ' + (msg.reference ? 'reference' : msg.role) + (isInherited ? ' inherited' : '');
-    const authorLabel = msg.reference
-      ? `参考资料 · ${msg.reference.source}`
-      : msg.role === 'assistant'
-        ? msg.model
-          ? `Seed · ${msg.model}`
-          : 'Seed'
-        : msg.role === 'tool'
-          ? '工具返回'
-          : isInherited
-            ? '我'
-            : '';
-    if (authorLabel) {
-      const head = createTextEl('div', '', 'msg-header');
-      head.append(createTextEl('span', authorLabel, 'msg-author'));
-      if (isInherited) {
-        head.append(createTextEl('span', '继承', 'compacted-pill'));
-      }
-      box.append(head);
-    }
-
+    appendSideMessageHeader(box, msg, isInherited);
     renderMessageBlocks(box, msg, { phase: 'summary', imageAliases });
-
-    const text = extractTextContent(msg.content);
-    const actions = createTextEl('div', '', 'msg-actions');
-    if (text) {
-      actions.append(copyTextButton('复制', text));
-    }
-    if (!sideState.streamRunId && !sideState.compacting) {
-      if (msg.role === 'user' && !msg.reference) {
-        actions.append(button('重新生成', () => sendSideMessage(msg.id), 'rotate-ccw'));
-      }
-      if (
-        msg.role === 'assistant' &&
-        !(msg.content || []).some((b) => b.type === 'tool_call') &&
-        msg.id !== branch.at(-1)?.id
-      ) {
-        actions.append(
-          button(
-            '从这里继续',
-            async () => {
-              await post(sessionPath(sideState.sessionId) + '/branch', {
-                leafMessageId: msg.id,
-              });
-              await refreshSideSnapshot();
-            },
-            'git-branch'
-          )
-        );
-      }
-    }
-    if (actions.childElementCount) {
-      box.append(actions);
-    }
+    appendTimelineActions(box, msg, actions);
     el.append(box);
   }
+}
 
-  if (!sideState.streamRunId && sideState.lastRunError) {
-    const errBanner = createTextEl('div', '', 'run-error-banner');
-    errBanner.append(
-      createTextEl('div', '运行失败', 'run-error-title'),
-      createTextEl('div', sideState.lastRunError.message || '运行异常终止', 'run-error-msg')
+function renderSideTimeline() {
+  const el = $('sideTimeline');
+  el.replaceChildren();
+  const snap = sideState.snapshot;
+  if (!snap) {
+    el.append(createTextEl('div', '正在加载侧边对话…', 'muted side-empty'));
+    return;
+  }
+
+  const branch = (snap.activeBranch || []).filter((m) => !isModeSwitchMessage(m));
+  const boundaryId = snap.session?.side?.forkBoundaryMessageId || null;
+  const boundaryIdx = boundaryId ? branch.findIndex((m) => m.id === boundaryId) : -1;
+
+  if (boundaryIdx >= 0) {
+    appendInheritanceToggle(el, boundaryIdx);
+  }
+
+  const startIdx = boundaryIdx >= 0 && !sideState.showInherited ? boundaryIdx + 1 : 0;
+  if (startIdx >= branch.length && !sideState.streamRunId && !sideState.lastRunError) {
+    el.append(
+      createTextEl(
+        'div',
+        '已继承当前分支上下文与全部工具能力。直接提问，或输入 /tree 切换分支、/side 继续下钻。',
+        'muted side-empty'
+      )
     );
-    el.append(errBanner);
+  }
+
+  appendSideMessages(el, branch, startIdx, boundaryIdx);
+  if (!sideState.streamRunId && sideState.lastRunError) {
+    appendTimelineError(el, '运行失败', sideState.lastRunError.message || '运行异常终止');
   }
 
   renderSideStreamingDraft(false);
@@ -870,43 +900,39 @@ async function handleSideSlashCommand(input) {
   return false;
 }
 
-async function sendSideMessage(existingUserMessageId) {
-  const id = sideState.sessionId;
-  if (!id) {
-    return;
-  }
-  let input = $('sidePromptInput').value.trim();
-  if (!existingUserMessageId && input && (await handleSideSlashCommand(input))) {
-    return;
-  }
-  if (sideState.streamRunId) {
-    if (!input) {
-      return;
-    }
-    await post(sessionPath(id) + '/steer', { runId: sideState.streamRunId, input });
-    $('sidePromptInput').value = '';
-    sideDraftFor(id).text = '';
-    setStatus('已加入侧边对话插话队列');
-    return;
-  }
-  if (sideState.compacting || sideState.sending.has(id)) {
+function currentSidePrompt(version, text) {
+  return version === sideState.selectionVersion && $('sidePromptInput').value === text;
+}
+
+async function steerSideMessage(id, input, version, text) {
+  if (!input) {
     return;
   }
   const owner = sideDraftFor(id);
-  if (!existingUserMessageId && !input && !owner.attachments.length) {
+  await post(sessionPath(id) + '/steer', { runId: sideState.streamRunId, input });
+  if (owner.text === text) {
+    owner.text = '';
+  }
+  if (currentSidePrompt(version, text)) {
+    $('sidePromptInput').value = '';
+    setStatus('已加入侧边对话插话队列');
+  }
+}
+
+function clearSubmittedSideDraft(id, owner, submittedText, attachments) {
+  const currentText = sideState.sessionId === id ? $('sidePromptInput').value : owner.text;
+  if (currentText !== submittedText || sideState.drafts.get(id) !== owner) {
     return;
   }
-  const mode = !existingUserMessageId && input.match(MODE_SWITCH_PATTERN);
-  if (mode) {
-    await post(sessionPath(id) + '/mode', { mode: mode[1] || mode[2] });
-    await refreshSideCapabilities();
-    input = input.slice(mode[0].length).trim();
-    $('sidePromptInput').value = input;
-    owner.text = input;
-    if (!input) {
-      return;
-    }
+  owner.text = '';
+  owner.attachments = owner.attachments.filter((item) => !attachments.includes(item));
+  if (sideState.sessionId === id) {
+    $('sidePromptInput').value = '';
+    renderSideAttachments();
   }
+}
+
+async function submitSideRun(id, owner, input, existingUserMessageId) {
   if (!state.model?.hasApiKey) {
     return $('modelButton').click();
   }
@@ -917,7 +943,8 @@ async function sendSideMessage(existingUserMessageId) {
     ? { existingUserMessageId }
     : { input, attachments: owner.attachments.map(({ mimeType, data }) => ({ mimeType, data })) };
   request.reasoningEffort = $('reasoning').value;
-
+  const submittedText = $('sidePromptInput').value;
+  const attachments = owner.attachments.slice();
   sideState.sending.add(id);
   renderSideControls();
   try {
@@ -926,12 +953,7 @@ async function sendSideMessage(existingUserMessageId) {
       throw new Error('未能确认侧边对话是否已开始，草稿已保留');
     }
     if (!existingUserMessageId) {
-      owner.text = '';
-      owner.attachments = [];
-      if (sideState.sessionId === id) {
-        $('sidePromptInput').value = '';
-        renderSideAttachments();
-      }
+      clearSubmittedSideDraft(id, owner, submittedText, attachments);
     }
     if (sideState.sessionId === id && !sideState.streamRunId) {
       await refreshSideSnapshot();
@@ -942,6 +964,58 @@ async function sendSideMessage(existingUserMessageId) {
       renderSideControls();
     }
   }
+}
+
+function sideRunBusy(id) {
+  return sideState.compacting || sideState.sending.has(id);
+}
+
+async function switchSideModeAndSend({ id, owner, input, mode, version, text }) {
+  await post(sessionPath(id) + '/mode', { mode: mode[1] || mode[2] });
+  if (!currentSidePrompt(version, text)) {
+    return;
+  }
+  await refreshSideCapabilities();
+  if (!currentSidePrompt(version, text) || sideState.streamRunId || sideRunBusy(id)) {
+    return;
+  }
+  const rest = input.slice(mode[0].length).trim();
+  $('sidePromptInput').value = rest;
+  owner.text = rest;
+  if (rest) {
+    return submitSideRun(id, owner, rest);
+  }
+}
+
+async function sendSideMessage(existingUserMessageId) {
+  const id = sideState.sessionId;
+  if (!id || sideState.snapshot?.session?.id !== id) {
+    return;
+  }
+  const version = sideState.selectionVersion;
+  const text = $('sidePromptInput').value;
+  const input = text.trim();
+  if (!existingUserMessageId && input && (await handleSideSlashCommand(input))) {
+    return;
+  }
+  if (!currentSidePrompt(version, text)) {
+    return;
+  }
+  if (sideState.streamRunId) {
+    return steerSideMessage(id, input, version, text);
+  }
+  if (sideRunBusy(id)) {
+    return;
+  }
+  const owner = sideDraftFor(id);
+  if (!existingUserMessageId && !input && !owner.attachments.length) {
+    return;
+  }
+  const mode = !existingUserMessageId && input.match(MODE_SWITCH_PATTERN);
+  if (mode) {
+    return switchSideModeAndSend({ id, owner, input, mode, version, text });
+  }
+  return submitSideRun(id, owner, input, existingUserMessageId);
 }
 
 async function attachSideImages(files) {
@@ -957,7 +1031,12 @@ async function attachSideImages(files) {
 
 function initSidePane() {
   applySidePaneWidth(branchPrefs.sideWidth);
+  bindSidePaneDrag();
+  bindSidePaneActions();
+  bindSideInput();
+}
 
+function bindSidePaneDrag() {
   const resizer = $('sideResizer');
   resizer.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -1007,7 +1086,9 @@ function initSidePane() {
       }
     })
   );
+}
 
+function bindSidePaneActions() {
   $('btnToggleSide').onclick = action(async () => {
     if (sideState.open) {
       closeSidePane();
@@ -1023,33 +1104,7 @@ function initSidePane() {
   $('btnSidePromote').onclick = action(() => promoteSessionToMain(sideState.sessionId));
   $('btnSideSettings').onclick = action(() => openBranchSettings());
   $('btnSideClose').onclick = () => closeSidePane();
-  $('btnSideDelete').onclick = action(async () => {
-    if (!sideState.sessionId || !confirm('删除这个侧边对话及其子侧边记录？')) {
-      return;
-    }
-    const targetId = sideState.sessionId;
-    const res = await api(sessionPath(targetId), { method: 'DELETE' });
-    if (Array.isArray(res?.sessions)) {
-      state.sessions = res.sessions;
-      const alive = new Set(res.sessions.map((s) => s.id));
-      for (const draftId of sideState.drafts.keys()) {
-        if (!alive.has(draftId)) {
-          sideState.drafts.delete(draftId);
-        }
-      }
-    } else {
-      state.sessions = state.sessions.filter((s) => s.id !== targetId);
-      sideState.drafts.delete(targetId);
-    }
-    renderSessions();
-    const fallback = getFamilySessions(currentFamilyRootId()).find((s) => s.id !== state.activeSessionId);
-    if (fallback) {
-      await selectSideSession(fallback.id);
-    } else {
-      disconnectSidePane();
-    }
-    updateMainSideControls();
-  });
+  $('btnSideDelete').onclick = action(deleteSideConversation);
 
   $('btnSideSend').onclick = action(() => sendSideMessage());
   $('btnSideSteer').onclick = action(() => sendSideMessage());
@@ -1064,7 +1119,37 @@ function initSidePane() {
     e.target.value = '';
     await attachSideImages(files);
   });
+}
 
+async function deleteSideConversation() {
+  if (!sideState.sessionId || !confirm('删除这个侧边对话及其子侧边记录？')) {
+    return;
+  }
+  const targetId = sideState.sessionId;
+  const res = await api(sessionPath(targetId), { method: 'DELETE' });
+  if (Array.isArray(res?.sessions)) {
+    state.sessions = res.sessions;
+    const alive = new Set(res.sessions.map((s) => s.id));
+    for (const draftId of sideState.drafts.keys()) {
+      if (!alive.has(draftId)) {
+        sideState.drafts.delete(draftId);
+      }
+    }
+  } else {
+    state.sessions = state.sessions.filter((s) => s.id !== targetId);
+    sideState.drafts.delete(targetId);
+  }
+  renderSessions();
+  const fallback = getFamilySessions(currentFamilyRootId()).find((s) => s.id !== state.activeSessionId);
+  if (fallback) {
+    await selectSideSession(fallback.id);
+  } else {
+    disconnectSidePane();
+  }
+  updateMainSideControls();
+}
+
+function bindSideInput() {
   const sideInput = $('sidePromptInput');
   sideInput.oninput = () => {
     if (sideState.sessionId) {

@@ -519,6 +519,11 @@ export class SqliteSessionRepository<TState = Record<string, unknown>> implement
     this.statements
       .get('UPDATE sessions SET active_leaf_id = ?, updated_at = ? WHERE id = ?')
       .run(msg.id, Date.now(), msg.sessionId);
+    this.closeToolExecutions(msg, parentId);
+    return { ...msg, parentId };
+  }
+
+  private closeToolExecutions(msg: NewMessage, parentId: string | null): void {
     if (msg.role === 'tool' && parentId && msg.runId) {
       const close = this.statements.get(`
         UPDATE tool_executions SET status = ?, finished_at = ?
@@ -530,7 +535,6 @@ export class SqliteSessionRepository<TState = Record<string, unknown>> implement
         }
       }
     }
-    return { ...msg, parentId };
   }
 
   /** 切换激活分支到指定消息（必须属于同一会话），不修改任何消息本身。 */

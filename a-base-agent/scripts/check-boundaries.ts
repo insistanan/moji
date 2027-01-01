@@ -12,24 +12,27 @@ import {
 } from './import-graph.ts';
 
 const agent = 'src/agent/';
-const publicEntries = new Set([`${agent}index.ts`, `${agent}client/index.ts`]);
+const server = 'src/server/';
+const publicEntries = new Set<string>([entryPaths.total, entryPaths.client]);
+const transportEntry = 'src/agent/transport.ts';
+const evaluationEntry = 'src/agent/evaluation.ts';
+const evaluators = new Set([
+  'benchmarks/run.ts',
+  'scripts/evaluate-go-catalog.ts',
+  'scripts/evaluate-shadow-compaction.ts',
+]);
 /** 有 `package.json#imports` 别名的顶层目录：跨别名目录必须走别名，目录内可用相对路径。 */
 const aliasRoots = ['src/agent/', 'src/server/', 'tests/', 'examples/'];
-// HTTP-only bridges: attachment ID validation, and reads of the optional JSONL trace store.
-const bridges = new Map([
-  ['src/server/routes/misc.ts', `${agent}storage/media-codec.ts`],
-  ['src/server/routes/traces.ts', `${agent}storage/trace-store.ts`],
-]);
 const addons = /^src\/agent\/(?:extensions\/|application\/(?:subagents|remote-tools|tasks)\/|listeners\/)/;
 const app = /^(?:hosts|examples)\//;
 
-export function boundaryViolation(file: string, specifier: string): string | undefined {
-  const target = resolveImport(file, specifier);
-  const server = file.startsWith('src/server/');
+function restrictsNetwork(file: string) {
+  return file.startsWith(agent) && !file.startsWith(`${agent}client/`) && !file.startsWith(`${agent}model/`);
+}
+
+function entryViolation(file: string, specifier: string, target: string | undefined): string | undefined {
   if (
-    file.startsWith(agent) &&
-    !file.startsWith(`${agent}client/`) &&
-    !file.startsWith(`${agent}model/`) &&
+    restrictsNetwork(file) &&
     /^(?:node:)?(?:https?|https?2|net|tls)$|^(?:@anthropic-ai\/sdk|@google\/genai|openai|axios|undici)(?:\/|$)/.test(
       specifier
     )
@@ -39,18 +42,46 @@ export function boundaryViolation(file: string, specifier: string): string | und
   if (
     publicEntries.has(file) &&
     target?.startsWith(`${agent}governance/`) &&
-    !['modes/builtin-modes.ts', 'modes/mode-store.ts'].some((entry) => target === `${agent}governance/${entry}`)
+    target !== `${agent}governance/modes/builtin-modes.ts`
   ) {
     return '11：公共入口不导出治理实现';
   }
-  if (
-    (file === 'server.ts' || server || file.startsWith('src/cli/') || app.test(file)) &&
-    target?.startsWith(agent) &&
-    !publicEntries.has(target) &&
-    bridges.get(file) !== target
-  ) {
+  if (!target || file.startsWith('tests/')) {
+    return;
+  }
+  if (target.startsWith(server) && !file.startsWith(server)) {
+    return serverEntryViolation(file, target);
+  }
+  if (target.startsWith(agent)) {
+    return agentEntryViolation(file, target);
+  }
+}
+
+function serverEntryViolation(file: string, target: string): string | undefined {
+  if (file.startsWith(agent) || file.startsWith('src/cli/')) {
+    return '21：引擎和 CLI 不依赖 HTTP 服务端';
+  }
+  if (target !== entryPaths.server) {
+    return '17：宿主与评测通过 HTTP 装配入口使用路由';
+  }
+}
+
+function agentEntryViolation(file: string, target: string): string | undefined {
+  if (target === evaluationEntry) {
+    return evaluators.has(file) ? undefined : '18：评测入口只供离线评测使用';
+  }
+  if (file.startsWith(agent)) {
+    return;
+  }
+  if (file.startsWith('src/cli/') && target !== entryPaths.client) {
+    return '19：CLI 只依赖浏览器安全的客户端入口';
+  }
+  if (!publicEntries.has(target) && !(target === transportEntry && file.startsWith(server))) {
     return '1：宿主和传输层只使用公开入口';
   }
+}
+
+function aliasViolation(file: string, specifier: string, target: string | undefined): string | undefined {
   // 目录内允许相对路径，跨别名目录时由别名表确定边界。
   if (specifier.startsWith('.')) {
     const own = aliasRoots.find((directory) => file.startsWith(directory));
@@ -62,16 +93,20 @@ export function boundaryViolation(file: string, specifier: string): string | und
   if (/^#(?:agent|server|tests|examples)\//.test(specifier) && !specifier.endsWith('.ts')) {
     return '9：别名导入必须带 .ts 扩展名';
   }
-  if (
-    file.startsWith(`${agent}protocol/`) &&
-    !(
-      specifier === 'zod' ||
-      (specifier.startsWith('./') &&
-        target &&
-        posix.dirname(target) === posix.dirname(file) &&
-        !target.endsWith('/types.ts'))
-    )
-  ) {
+}
+
+function protocolDependency(file: string, specifier: string, target: string | undefined) {
+  return (
+    specifier === 'zod' ||
+    (specifier.startsWith('./') &&
+      target &&
+      posix.dirname(target) === posix.dirname(file) &&
+      !target.endsWith('/types.ts'))
+  );
+}
+
+function layerViolation(file: string, specifier: string, target: string | undefined): string | undefined {
+  if (file.startsWith(`${agent}protocol/`) && !protocolDependency(file, specifier, target)) {
     return '2：协议只引用同目录定义，不反向依赖汇总入口';
   }
   if (
@@ -87,19 +122,34 @@ export function boundaryViolation(file: string, specifier: string): string | und
   ) {
     return '4：浏览器 SDK 只引用浏览器安全模块';
   }
-  if ((file.startsWith(agent) || server || file === 'server.ts') && target && app.test(target)) {
+}
+
+function coreViolation(file: string, target: string): string | undefined {
+  if (file.startsWith(`${agent}storage/`) && target.startsWith(`${agent}governance/`)) {
+    return '16：存储层不依赖治理实现，共享配置校验放在 core';
+  }
+  if ((file.startsWith(agent) || file.startsWith('src/server/') || file === 'server.ts') && app.test(target)) {
     return '5：底座不依赖宿主、示例或业务代码';
   }
   const extensionConsumer =
     /^src\/agent\/(?:application\/(?:kernel|service|governance|subagents)\/|governance\/|runtime\/)/.test(file);
   const extensionImplementation = /^src\/agent\/extensions\//;
   if (
-    target &&
-    ((extensionConsumer && extensionImplementation.test(target)) ||
-      ((file.startsWith(`${agent}runtime/`) || file.startsWith(`${agent}governance/catalog/`)) && addons.test(target)))
+    (extensionConsumer && extensionImplementation.test(target)) ||
+    ((file.startsWith(`${agent}runtime/`) || file.startsWith(`${agent}governance/catalog/`)) && addons.test(target))
   ) {
     return '6：核心通过装配契约使用可选模块';
   }
+}
+
+export function boundaryViolation(file: string, specifier: string): string | undefined {
+  const target = resolveImport(file, specifier);
+  return (
+    entryViolation(file, specifier, target) ??
+    aliasViolation(file, specifier, target) ??
+    layerViolation(file, specifier, target) ??
+    (target ? coreViolation(file, target) : undefined)
+  );
 }
 
 export function sourceViolations(file: string, source: string): string[] {
@@ -108,16 +158,9 @@ export function sourceViolations(file: string, source: string): string[] {
   }
   const tokens = codeTokens(source).map((token) => token[0]);
   const violations = new Set<string>();
+  const checkNetwork = restrictsNetwork(file);
   for (let i = 0; i < tokens.length; i++) {
-    if (
-      !file.startsWith(`${agent}model/`) &&
-      !file.startsWith(`${agent}client/`) &&
-      ((tokens[i] === 'fetch' && ['(', '?'].includes(tokens[i + 1])) ||
-        (['globalThis', 'window'].includes(tokens[i]) &&
-          tokens[i + 1] === '[' &&
-          ["'fetch'", '"fetch"'].includes(tokens[i + 2]) &&
-          tokens[i + 3] === ']'))
-    ) {
+    if (checkNetwork && isNetworkCall(tokens, i)) {
       violations.add('10：核心出站网络只属于模型层，HTTP 客户端独立于引擎');
     }
     if (
@@ -131,10 +174,22 @@ export function sourceViolations(file: string, source: string): string[] {
   return [...violations];
 }
 
+function isNetworkCall(tokens: string[], i: number): boolean {
+  return (
+    (tokens[i] === 'fetch' && ['(', '?'].includes(tokens[i + 1])) ||
+    (['globalThis', 'window'].includes(tokens[i]) &&
+      tokens[i + 1] === '[' &&
+      ["'fetch'", '"fetch"'].includes(tokens[i + 2]) &&
+      tokens[i + 3] === ']')
+  );
+}
+
 export function checkBoundaries(root = process.cwd()): string[] {
   const files = [
     'server.ts',
-    ...['src', 'tests', 'hosts', 'examples'].flatMap((directory) => sourceFiles(root, directory)),
+    ...['src', 'tests', 'hosts', 'examples', 'scripts', 'benchmarks'].flatMap((directory) =>
+      sourceFiles(root, directory)
+    ),
   ];
   const graph = new Map<string, ClassifiedImport[]>();
   const violations = files.flatMap((file) => {
@@ -147,6 +202,11 @@ export function checkBoundaries(root = process.cwd()): string[] {
     });
     return [...found, ...sourceViolations(file, source).map((message) => `${file} -> ${message}`)];
   });
+  return [...violations, ...entryViolations(graph)];
+}
+
+function entryViolations(graph: Map<string, ClassifiedImport[]>) {
+  const violations: string[] = [];
   const budgets = { client: 12, generate: 30, loop: 45 };
   for (const [name, entry] of Object.entries(entryPaths)) {
     if (!graph.has(entry)) {
@@ -161,18 +221,28 @@ export function checkBoundaries(root = process.cwd()): string[] {
         violations.push(`${edge.path.join(' -> ')} -> 13：厂商 SDK 只能在首次实际调用时动态加载`);
       }
     }
-    if (name === 'generate' || name === 'loop') {
-      for (const [file, path] of Object.entries(report.paths)) {
-        if (/^src\/agent\/(?:storage\/(?:sqlite|postgres)\/|extensions\/|application\/service\/)/.test(file)) {
-          violations.push(`${path.join(' -> ')} -> 14：轻量路径禁止加载具体仓储、会话服务和扩展`);
-        }
-      }
-    }
+    violations.push(...lightweightViolations(name, report.paths));
     const limit = budgets[name as keyof typeof budgets];
     if (limit && report.staticFilesCount > limit) {
       violations.push(
         `${entry} -> 15：静态依赖 ${report.staticFilesCount} 超过预算 ${limit}`
       );
+    }
+  }
+  return violations;
+}
+
+function lightweightViolations(name: string, paths: Record<string, string[]>): string[] {
+  const violations: string[] = [];
+  if (name !== 'generate' && name !== 'loop' && name !== 'server' && name !== 'cli') {
+    return violations;
+  }
+  for (const [file, path] of Object.entries(paths)) {
+    if (/^src\/agent\/(?:storage\/(?:sqlite|postgres)\/|extensions\/|application\/service\/)/.test(file)) {
+      violations.push(`${path.join(' -> ')} -> 14：轻量路径禁止加载具体仓储、会话服务和扩展`);
+    }
+    if ((name === 'server' || name === 'cli') && file === entryPaths.total) {
+      violations.push(`${path.join(' -> ')} -> 20：HTTP 路由与 CLI 不加载进程内 SDK`);
     }
   }
   return violations;

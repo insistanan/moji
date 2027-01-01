@@ -48,6 +48,15 @@ interface CompactionDependencies<TState> {
   hooks: AgentServiceHooks<TState>[];
 }
 
+function estimateActiveTokens(
+  messages: ReturnType<typeof projectModelHistory>,
+  summary?: string | null,
+  summaryUntilId?: string | null
+) {
+  return applyContextWindow({ messages, summary, summaryUntilId, maxHistoryTokens: Number.MAX_SAFE_INTEGER })
+    .estimatedTokens;
+}
+
 /** 压缩阶段协调、进度和取消；消息树与会话调度仍由服务持有。 */
 export class CompactionCoordinator<TState> {
   private readonly active = new Map<
@@ -121,6 +130,29 @@ export class CompactionCoordinator<TState> {
     }
   }
 
+  private async loadPlan(
+    sessionId: string,
+    selection: ModelSelection,
+    prepared?: { plan: CompactionPlan; target: ResolvedModelTarget }
+  ) {
+    const session = (await this.config.repo.getSession(sessionId))!;
+    const target = prepared?.target ?? this.config.resolveModel(selection);
+    const branch = projectModelHistory(await this.config.repo.getActiveBranchMessages(sessionId));
+    const plan =
+      prepared?.plan ??
+      this.planFor(
+        branch,
+        session,
+        target.contextWindow,
+        'manual',
+        this.config.runtime.contextPolicy?.keepRecentTokens
+      );
+    if (!plan) {
+      throw new AgentServiceError('INSUFFICIENT_HISTORY', '当前对话轮次不足，暂无需压缩');
+    }
+    return { branch, session, target, plan };
+  }
+
   async perform(
     sessionId: string,
     selection: ModelSelection,
@@ -158,21 +190,7 @@ export class CompactionCoordinator<TState> {
     let started = false;
     try {
       await this.deps.guard(sessionId, owner?.runId);
-      const session = (await this.config.repo.getSession(sessionId))!;
-      const target = prepared?.target ?? this.config.resolveModel(selection);
-      const branch = projectModelHistory(await this.config.repo.getActiveBranchMessages(sessionId));
-      const plan =
-        prepared?.plan ??
-        this.planFor(
-          branch,
-          session,
-          target.contextWindow,
-          'manual',
-          this.config.runtime.contextPolicy?.keepRecentTokens
-        );
-      if (!plan) {
-        throw new AgentServiceError('INSUFFICIENT_HISTORY', '当前对话轮次不足，暂无需压缩');
-      }
+      const { branch, session, target, plan } = await this.loadPlan(sessionId, selection, prepared);
       signal.throwIfAborted();
       heartbeat = setInterval(() => {
         void report({}, true).catch((error) => controller.abort(error));
@@ -294,13 +312,6 @@ export class CompactionCoordinator<TState> {
     }
     // 后处理可能耗时，写入前再检查一次，避免中止后仍提交摘要。
     signal.throwIfAborted();
-    const estimated = (summaryText: string | null | undefined, untilId: string | null | undefined) =>
-      applyContextWindow({
-        messages: branch,
-        summary: summaryText,
-        summaryUntilId: untilId,
-        maxHistoryTokens: Number.MAX_SAFE_INTEGER,
-      }).estimatedTokens;
     return {
       session: await this.config.repo.setContextSummary(sessionId, summary, plan.untilMessageId),
       summary,
@@ -311,8 +322,8 @@ export class CompactionCoordinator<TState> {
       droppedTurnsCount: resolved.droppedTurnsCount,
       usedShadowCache: resolved.usedShadowCache,
       usage: resolved.usage,
-      estimatedTokensBefore: estimated(session.contextSummary, session.contextSummaryUntilId),
-      estimatedTokensAfter: estimated(summary, plan.untilMessageId),
+      estimatedTokensBefore: estimateActiveTokens(branch, session.contextSummary, session.contextSummaryUntilId),
+      estimatedTokensAfter: estimateActiveTokens(branch, summary, plan.untilMessageId),
       durationMs: Date.now() - startedAt,
     };
   }
@@ -416,6 +427,32 @@ export class CompactionCoordinator<TState> {
     return true;
   }
 
+  private autoThresholds(target: ResolvedModelTarget) {
+    const contextWindow =
+      target.contextWindow ??
+      (this.config.autoCompact?.enabled
+        ? (this.config.autoCompact.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW)
+        : undefined);
+    if (!contextWindow || contextWindow <= 0) {
+      return;
+    }
+    const formalRatio = this.formalRatio(target);
+    const formalTokens = Math.min(
+      Math.floor(contextWindow * formalRatio),
+      modelInputBudget(contextWindow, undefined, this.config.runtime.contextPolicy)
+    );
+    if (this.config.autoCompact?.precompute !== true) {
+      return { contextWindow, formalTokens, triggerTokens: formalTokens };
+    }
+    const precomputeRatio = Math.min(
+      this.config.autoCompact?.precomputeRatio ?? DEFAULT_PRECOMPUTE_RATIO,
+      Math.max(0.1, formalRatio - 0.05)
+    );
+    const precomputeMinTokens = this.config.autoCompact?.precomputeMinTokens ?? DEFAULT_PRECOMPUTE_MIN_TOKENS;
+    const precomputeTokens = Math.max(precomputeMinTokens, Math.floor(contextWindow * precomputeRatio));
+    return { contextWindow, formalTokens, triggerTokens: Math.min(formalTokens, precomputeTokens) };
+  }
+
   async checkAfterRun(
     sessionId: string,
     selection: ModelSelection,
@@ -428,39 +465,35 @@ export class CompactionCoordinator<TState> {
     if (this.config.autoCompact?.enabled === false) {
       return;
     }
-    const contextWindow =
-      target.contextWindow ??
-      (this.config.autoCompact?.enabled
-        ? (this.config.autoCompact.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW)
-        : undefined);
-    if (!contextWindow || contextWindow <= 0) {
+    const thresholds = this.autoThresholds(target);
+    if (!thresholds) {
       return;
     }
-    const formalRatio = this.formalRatio(target);
+    const { contextWindow, formalTokens, triggerTokens } = thresholds;
+    if (estimate && estimate.tokens < triggerTokens) {
+      return;
+    }
     const session = await this.config.repo.getSession(sessionId);
     if (!session) {
       return;
     }
     const branch = projectModelHistory(await this.config.repo.getActiveBranchMessages(sessionId));
-    const activeWindow = applyContextWindow({
-      messages: branch,
-      summary: session.contextSummary ?? null,
-      summaryUntilId: session.contextSummaryUntilId ?? null,
-      maxHistoryTokens: Number.MAX_SAFE_INTEGER,
-    });
-
-    const formalTokens = Math.min(
-      Math.floor(contextWindow * formalRatio),
-      modelInputBudget(contextWindow, undefined, this.config.runtime.contextPolicy)
+    const contextTokens =
+      estimate?.tokens ?? estimateActiveTokens(branch, session.contextSummary, session.contextSummaryUntilId);
+    if (contextTokens < triggerTokens) {
+      return;
+    }
+    const plan = this.planFor(
+      branch,
+      session,
+      contextWindow,
+      'auto',
+      this.config.runtime.contextPolicy?.keepRecentTokens
     );
-    // 计划只在真正需要压缩时才生成，避免每次运行后都走一遍准备逻辑。
-    const keepTail = this.config.runtime.contextPolicy?.keepRecentTokens;
-    const contextTokens = estimate?.tokens ?? activeWindow.estimatedTokens;
+    if (!plan) {
+      return;
+    }
     if (contextTokens >= formalTokens) {
-      const plan = this.planFor(branch, session, contextWindow, 'auto', keepTail);
-      if (!plan) {
-        return;
-      }
       try {
         await this.perform(sessionId, selection, { plan, target });
       } catch (error) {
@@ -468,42 +501,25 @@ export class CompactionCoordinator<TState> {
       }
       return;
     }
-
-    if (this.config.autoCompact?.precompute !== true) {
-      return;
-    }
-
-    const precomputeRatio = Math.min(
-      this.config.autoCompact?.precomputeRatio ?? DEFAULT_PRECOMPUTE_RATIO,
-      Math.max(0.1, formalRatio - 0.05)
-    );
-    const precomputeMinTokens = this.config.autoCompact?.precomputeMinTokens ?? DEFAULT_PRECOMPUTE_MIN_TOKENS;
-    const precomputeTokens = Math.max(precomputeMinTokens, Math.floor(contextWindow * precomputeRatio));
-    if (contextTokens >= precomputeTokens) {
-      const plan = this.planFor(branch, session, contextWindow, 'auto', keepTail);
-      if (plan) {
-        this.summaries.schedule(
+    this.summaries.schedule(
+      sessionId,
+      session.activeLeafId ?? null,
+      plan,
+      target,
+      async () => {
+        await this.deps.publish(sessionId, {
+          type: 'compaction_precomputed',
           sessionId,
-          session.activeLeafId ?? null,
-          plan,
-          target,
-          async () => {
-            await this.deps.publish(sessionId, {
-              type: 'compaction_precomputed',
-              sessionId,
-              untilMessageId: plan.untilMessageId,
-              transcriptLevel: plan.transcriptLevel,
-              compactedCount: plan.messages.length,
-              keptTailCount: plan.keptTailMessages.length,
-            });
-          },
-          {
-            policy: this.config.runtime.contextPolicy,
-            onCall: async (call) =>
-              await this.deps.publish(sessionId, { type: 'model_call_finished', sessionId, call }),
-          }
-        );
+          untilMessageId: plan.untilMessageId,
+          transcriptLevel: plan.transcriptLevel,
+          compactedCount: plan.messages.length,
+          keptTailCount: plan.keptTailMessages.length,
+        });
+      },
+      {
+        policy: this.config.runtime.contextPolicy,
+        onCall: async (call) => await this.deps.publish(sessionId, { type: 'model_call_finished', sessionId, call }),
       }
-    }
+    );
   }
 }

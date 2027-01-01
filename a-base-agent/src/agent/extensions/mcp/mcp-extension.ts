@@ -76,34 +76,41 @@ export function createMcpToolSourceExtension<TState = unknown>(
       }
       seenNames.add(exposedName);
 
-      const inputSchema = compileMcpToolInputSchema(remote.name, remote.inputSchema);
-      const readOnly = policy.readOnly ?? false;
-      const requiresApproval = policy.requiresApproval ?? true;
-
-      definitions.push({
-        name: exposedName,
-        description: remote.description?.trim() || `MCP tool ${remote.name} (${serverId})`,
-        inputSchema,
-        readOnly,
-        concurrencySafe: policy.concurrencySafe ?? false,
-        requiresApproval,
-        allowSessionAutoApprove: policy.allowSessionAutoApprove ?? true,
-        ...(policy.timeoutMs !== undefined ? { timeoutMs: policy.timeoutMs } : {}),
-        ...(policy.maxTimeoutMs !== undefined ? { maxTimeoutMs: policy.maxTimeoutMs } : {}),
-        ...(policy.maxOutputChars !== undefined ? { maxOutputChars: policy.maxOutputChars } : {}),
-        catalog: {
-          ...policy.catalog,
-          visibility: policy.visibility ?? 'deferred',
-        },
-        execute: async (input, ctx) => {
-          const result = await client.callTool(remote.name, input as Record<string, unknown>, ctx.signal);
-          return convertMcpCallResult(result);
-        },
-      });
+      definitions.push(createDefinition(remote, exposedName, policy));
     }
-
     return definitions;
   };
+
+  function createDefinition(
+    remote: McpToolDescriptor,
+    exposedName: string,
+    policy: McpToolPolicy
+  ): ToolDefinition<any, TState> {
+    const inputSchema = compileMcpToolInputSchema(remote.name, remote.inputSchema);
+    const readOnly = policy.readOnly ?? false;
+    const requiresApproval = policy.requiresApproval ?? true;
+
+    return {
+      name: exposedName,
+      description: remote.description?.trim() || `MCP tool ${remote.name} (${serverId})`,
+      inputSchema,
+      readOnly,
+      concurrencySafe: policy.concurrencySafe ?? false,
+      requiresApproval,
+      allowSessionAutoApprove: policy.allowSessionAutoApprove ?? true,
+      ...(policy.timeoutMs !== undefined ? { timeoutMs: policy.timeoutMs } : {}),
+      ...(policy.maxTimeoutMs !== undefined ? { maxTimeoutMs: policy.maxTimeoutMs } : {}),
+      ...(policy.maxOutputChars !== undefined ? { maxOutputChars: policy.maxOutputChars } : {}),
+      catalog: {
+        ...policy.catalog,
+        visibility: policy.visibility ?? 'deferred',
+      },
+      execute: async (input, ctx) => {
+        const result = await client.callTool(remote.name, input as Record<string, unknown>, ctx.signal);
+        return convertMcpCallResult(result);
+      },
+    };
+  }
 
   const runRefresh = async (signal?: AbortSignal): Promise<ToolSourceDelta> => {
     if (!extCtx) {

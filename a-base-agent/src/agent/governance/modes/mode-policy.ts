@@ -24,14 +24,22 @@ export function evaluateModeToolAccess<TState = unknown>(
   const category = meta.category ?? 'general';
   const tags = meta.tags ?? [];
 
-  if (policy.denyTools?.includes(tool.name)) {
-    return { allowed: false, reason: `工具 "${tool.name}" 被当前模式 "${mode.id}" 明确禁止。` };
+  const modeId = mode.id;
+  const denial = explicitDenial();
+  if (denial) {
+    return denial;
   }
-  if (policy.denyCategories?.includes(category)) {
-    return { allowed: false, reason: `分类 "${category}" 被当前模式 "${mode.id}" 禁止。` };
-  }
-  if (policy.denyTags?.some((t) => tags.includes(t))) {
-    return { allowed: false, reason: `工具 "${tool.name}" 命中当前模式 "${mode.id}" 禁止的标签策略。` };
+
+  function explicitDenial(): ModeToolAccessCheck | undefined {
+    if (policy.denyTools?.includes(tool.name)) {
+      return { allowed: false, reason: `工具 "${tool.name}" 被当前模式 "${modeId}" 明确禁止。` };
+    }
+    if (policy.denyCategories?.includes(category)) {
+      return { allowed: false, reason: `分类 "${category}" 被当前模式 "${modeId}" 禁止。` };
+    }
+    if (policy.denyTags?.some((t) => tags.includes(t))) {
+      return { allowed: false, reason: `工具 "${tool.name}" 命中当前模式 "${modeId}" 禁止的标签策略。` };
+    }
   }
   // 保留控制面工具的可达性，但显式禁止策略对元工具仍然生效。
   if (options.isMetaTool) {
@@ -43,16 +51,20 @@ export function evaluateModeToolAccess<TState = unknown>(
       reason: `当前模式 "${mode.id}" 为只读模式，禁止执行非只读工具 "${tool.name}"。`,
     };
   }
-  if (policy.allowTools && !policy.allowTools.includes(tool.name)) {
-    return { allowed: false, reason: `工具 "${tool.name}" 不在当前模式 "${mode.id}" 的允许名单内。` };
+  return checkAllowList();
+
+  function checkAllowList(): ModeToolAccessCheck {
+    if (policy.allowTools && !policy.allowTools.includes(tool.name)) {
+      return { allowed: false, reason: `工具 "${tool.name}" 不在当前模式 "${modeId}" 的允许名单内。` };
+    }
+    if (policy.allowCategories && !policy.allowCategories.includes(category)) {
+      return { allowed: false, reason: `分类 "${category}" 不在当前模式 "${modeId}" 允许范围内。` };
+    }
+    if (policy.allowTags && !policy.allowTags.some((t) => tags.includes(t))) {
+      return { allowed: false, reason: `工具 "${tool.name}" 缺少当前模式 "${modeId}" 要求的功能标签。` };
+    }
+    return { allowed: true };
   }
-  if (policy.allowCategories && !policy.allowCategories.includes(category)) {
-    return { allowed: false, reason: `分类 "${category}" 不在当前模式 "${mode.id}" 允许范围内。` };
-  }
-  if (policy.allowTags && !policy.allowTags.some((t) => tags.includes(t))) {
-    return { allowed: false, reason: `工具 "${tool.name}" 缺少当前模式 "${mode.id}" 要求的功能标签。` };
-  }
-  return { allowed: true };
 }
 
 /** 审批裁决严格优先级（假设已通过 Hard Deny 校验）：模式审批覆写 > 工具自身 requiresApproval(input, ctx)。 */

@@ -3,7 +3,8 @@
  */
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { BACKGROUND_TASK_STATUSES, type AgentService } from '#agent/index.ts';
+import type { AgentService } from '#agent/index.ts';
+import { taskStatusField } from './schemas.ts';
 import { asyncRoute } from './helpers.ts';
 
 /** 后台任务不存在时的统一响应：列出、读取输出与取消三处共用同一文案。 */
@@ -19,7 +20,7 @@ export function createTasksRouter<TState>(service: AgentService<TState>): Router
     asyncRoute(async (req, res) => {
       const query = z
         .object({
-          status: z.enum(BACKGROUND_TASK_STATUSES).optional(),
+          status: taskStatusField,
         })
         .parse(req.query);
       res.json({ tasks: await service.listBackgroundTasks(req.params.id, query) });

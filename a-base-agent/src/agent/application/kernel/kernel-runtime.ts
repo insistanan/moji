@@ -148,72 +148,79 @@ async function buildDynamicContext<TState>(
   state: TState,
   meta: { sessionId: string; runId: string; turnIndex: number; summary?: string | null } | undefined
 ): Promise<string | null> {
-  const { registry, modeRegistry, loader, catalogEnabled, getBranchState, sessionContext, notify } = deps;
-  const sessionId = meta?.sessionId;
   const chunks: string[] = [];
-
-  if (sessionId) {
-    const lockedSnapshot = sessionContext.getInitialSnapshot(sessionId);
-    const currentSnapshot = registry.summaryCache.getCurrent();
-    const governanceInert =
-      !catalogEnabled &&
-      modeRegistry.list().length === 0 &&
-      registry.listSkills().length === 0 &&
-      currentSnapshot.version === lockedSnapshot.version;
-    if (!governanceInert) {
-      const branchState = await getBranchState(sessionId, meta?.runId);
-      // 分支记录的版本不能超前于当前目录，否则按会话锁定的版本算。
-      const knownVersion =
-        branchState.seenCatalogVersion !== null && branchState.seenCatalogVersion <= currentSnapshot.version
-          ? Math.max(lockedSnapshot.version, branchState.seenCatalogVersion)
-          : lockedSnapshot.version;
-
-      let catalogDeltaNotice: string | undefined;
-      if (currentSnapshot.version > knownVersion) {
-        if (catalogEnabled) {
-          catalogDeltaNotice = buildCatalogDeltaNotice(
-            knownVersion,
-            currentSnapshot.version,
-            currentSnapshot.summaryText
-          );
-        }
-        const prevEmitted = sessionContext.getNotifiedVersion(sessionId, lockedSnapshot.version);
-        if (prevEmitted < currentSnapshot.version) {
-          sessionContext.setNotifiedVersion(sessionId, currentSnapshot.version);
-          await notify(sessionId, {
-            type: 'catalog_delta',
-            sessionId,
-            fromVersion: knownVersion,
-            toVersion: currentSnapshot.version,
-            summary: currentSnapshot.summaryText,
-          });
-        }
-      }
-      if (currentSnapshot.version > lockedSnapshot.version) {
-        const latestRoster = modeRegistry.buildStaticRosterPrompt(
-          catalogEnabled ? (config.governance?.maxInlineModes ?? 8) : Infinity
-        );
-        if (latestRoster !== sessionContext.getModesRoster(sessionId)) {
-          catalogDeltaNotice = [catalogDeltaNotice, latestRoster].filter(Boolean).join('\n\n');
-        }
-      }
-
-      const tailGov = loader.formatTailGovernanceContext(branchState, {
-        includeSkillInstructions: config.governance?.includeLoadedSkillInstructionsInTail ?? Boolean(meta?.summary),
-        catalogDeltaNotice,
-        includeCatalog: catalogEnabled,
-      });
-      if (tailGov) {
-        chunks.push(tailGov);
-      }
+  if (meta?.sessionId) {
+    const governance = await buildGovernanceContext(config, deps, meta);
+    if (governance) {
+      chunks.push(governance);
     }
   }
-
   const hostDynamic = await config.buildDynamicContext?.(state, meta);
   if (hostDynamic?.trim()) {
     chunks.push(hostDynamic.trim());
   }
   return chunks.length > 0 ? chunks.join('\n\n') : null;
+}
+
+async function buildGovernanceContext<TState>(
+  config: CreateAgentKernelConfig<TState>,
+  deps: KernelRuntimeDependencies<TState>,
+  meta: { sessionId: string; runId: string; summary?: string | null }
+) {
+  const { registry, modeRegistry, loader, catalogEnabled, getBranchState, sessionContext, notify } = deps;
+  const { sessionId } = meta;
+  const lockedSnapshot = sessionContext.getInitialSnapshot(sessionId);
+  const currentSnapshot = registry.summaryCache.getCurrent();
+  const governanceInert =
+    !catalogEnabled &&
+    modeRegistry.list().length === 0 &&
+    registry.listSkills().length === 0 &&
+    currentSnapshot.version === lockedSnapshot.version;
+  if (governanceInert) {
+    return;
+  }
+  const branchState = await getBranchState(sessionId, meta.runId);
+  // 分支记录的版本不能超前于当前目录，否则按会话锁定的版本算。
+  const knownVersion =
+    branchState.seenCatalogVersion !== null && branchState.seenCatalogVersion <= currentSnapshot.version
+      ? Math.max(lockedSnapshot.version, branchState.seenCatalogVersion)
+      : lockedSnapshot.version;
+
+  let catalogDeltaNotice = await notifyCatalogChange();
+  async function notifyCatalogChange() {
+    if (currentSnapshot.version <= knownVersion) {
+      return;
+    }
+    const notice = catalogEnabled
+      ? buildCatalogDeltaNotice(knownVersion, currentSnapshot.version, currentSnapshot.summaryText)
+      : undefined;
+    const prevEmitted = sessionContext.getNotifiedVersion(sessionId, lockedSnapshot.version);
+    if (prevEmitted < currentSnapshot.version) {
+      sessionContext.setNotifiedVersion(sessionId, currentSnapshot.version);
+      await notify(sessionId, {
+        type: 'catalog_delta',
+        sessionId,
+        fromVersion: knownVersion,
+        toVersion: currentSnapshot.version,
+        summary: currentSnapshot.summaryText,
+      });
+    }
+    return notice;
+  }
+  if (currentSnapshot.version > lockedSnapshot.version) {
+    const latestRoster = modeRegistry.buildStaticRosterPrompt(
+      catalogEnabled ? (config.governance?.maxInlineModes ?? 8) : Infinity
+    );
+    if (latestRoster !== sessionContext.getModesRoster(sessionId)) {
+      catalogDeltaNotice = [catalogDeltaNotice, latestRoster].filter(Boolean).join('\n\n');
+    }
+  }
+
+  return loader.formatTailGovernanceContext(branchState, {
+    includeSkillInstructions: config.governance?.includeLoadedSkillInstructionsInTail ?? Boolean(meta?.summary),
+    catalogDeltaNotice,
+    includeCatalog: catalogEnabled,
+  });
 }
 
 type ToolExecutionRequest<TState> = Parameters<NonNullable<AgentRuntimeConfig<TState>['authorizeTool']>>[0];

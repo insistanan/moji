@@ -8,12 +8,16 @@ import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { setImmediate as yieldIo, setTimeout as delay } from 'node:timers/promises';
 import express, { type Express } from 'express';
 import { z } from 'zod';
-import { createAgentKernel, SqliteSessionRepository, type ModelAdapter, type ToolDefinition } from '#agent/index.ts';
-import { HttpAgentClient } from '#agent/client/index.ts';
-import { BranchStateReducer, CatalogRegistry, CatalogSearch, ModeRegistry } from '#agent/governance/index.ts';
-import { prepareCompaction } from '#agent/runtime/context/compaction.ts';
-import { createEventsRouter } from '#server/routes/events.ts';
-import { listenOnAvailablePort } from '#server/http-listener.ts';
+import {
+  createAgentKernel,
+  HttpAgentClient,
+  prepareCompaction,
+  SqliteSessionRepository,
+  type ModelAdapter,
+  type ToolDefinition,
+} from '#agent/index.ts';
+import { BranchStateReducer, CatalogRegistry, CatalogSearch, ModeRegistry } from '#agent/evaluation.ts';
+import { createEventsRouter, listenOnAvailablePort } from '#server/index.ts';
 
 const baseline = new URL('./baseline.json', import.meta.url);
 const options = new Set(process.argv.slice(2));

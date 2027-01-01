@@ -22,37 +22,55 @@ import {
   type JsonlTraceHandle,
 } from '#agent/index.ts';
 
-import { agentErrorHandler, createAgentRouter } from '#server/agent-routes.ts';
-import { createApiTokenAuthMiddleware } from '#server/auth-middleware.ts';
 import {
+  agentErrorHandler,
+  createAgentRouter,
+  createApiTokenAuthMiddleware,
+  createModeRouter,
+  createSkillRouter,
+  createToolHostRouter,
   isLoopbackHost,
   listenOnAvailablePort,
   readJsonBodyLimit,
   readServerHost,
   readServerPort,
-} from '#server/http-listener.ts';
-import { createModeRouter } from '#server/mode-routes.ts';
-import { registerModelRoutes } from '#server/model-routes.ts';
-import { createSkillRouter } from '#server/routes/skills.ts';
-import { readServerStorage } from '#server/storage-config.ts';
-import { createToolHostRouter } from '#server/tool-host-routes.ts';
+  readServerStorage,
+  registerModelRoutes,
+} from '#server/index.ts';
+
+function readStartupOptions() {
+  return {
+    host: readServerHost(),
+    port: readServerPort(),
+    jsonBodyLimit: readJsonBodyLimit(),
+    apiToken: process.env.AGENT_API_TOKEN?.trim() || undefined,
+    storageConfig: readServerStorage(),
+    modelsPath: process.env.AGENT_MODELS_PATH ?? './config/models.json',
+    modesPath: process.env.AGENT_MODES_PATH ?? './config/modes.json',
+    blobsDir: process.env.AGENT_BLOBS_DIR ?? './data/blobs',
+    traceDir: process.env.DEBUG_TRACE_DIR ?? './traces',
+    traceEnabled: process.env.AGENT_TRACE_ENABLED === 'true',
+    subagentModelKey: process.env.AGENT_SUBAGENT_MODEL_KEY?.trim(),
+    subagentFallbackModelKey: process.env.AGENT_SUBAGENT_FALLBACK_MODEL_KEY?.trim(),
+  };
+}
 
 /** 组装依赖并启动 HTTP 服务；异常由文件末尾的 catch 记录并设置退出码。 */
 async function startServer(): Promise<void> {
-  // 默认监听 127.0.0.1，避免未鉴权时对外暴露
-  const host = readServerHost();
-  let port = readServerPort();
-  const jsonBodyLimit = readJsonBodyLimit();
-  const apiToken = process.env.AGENT_API_TOKEN?.trim() || undefined;
-  const storageConfig = readServerStorage();
-  const modelsPath = process.env.AGENT_MODELS_PATH ?? './config/models.json';
-  const modesPath = process.env.AGENT_MODES_PATH ?? './config/modes.json';
-  const blobsDir = process.env.AGENT_BLOBS_DIR ?? './data/blobs';
-  const traceDir = process.env.DEBUG_TRACE_DIR ?? './traces';
-  const traceEnabled = process.env.AGENT_TRACE_ENABLED === 'true';
-  const subagentModelKey = process.env.AGENT_SUBAGENT_MODEL_KEY?.trim();
-  const subagentFallbackModelKey = process.env.AGENT_SUBAGENT_FALLBACK_MODEL_KEY?.trim();
-
+  const {
+    host,
+    port,
+    jsonBodyLimit,
+    apiToken,
+    storageConfig,
+    modelsPath,
+    modesPath,
+    blobsDir,
+    traceDir,
+    traceEnabled,
+    subagentModelKey,
+    subagentFallbackModelKey,
+  } = readStartupOptions();
   const modelsStore = new ModelsStore(modelsPath);
   modelsStore.ensureExists();
   const legacyBlobs = process.env.AGENT_LEGACY_BLOBS_DIR;
@@ -87,6 +105,7 @@ async function startServer(): Promise<void> {
   const { service } = kernel;
   let traces: JsonlTraceHandle | undefined;
   let httpServer: Server | undefined;
+  let boundPort: number;
 
   // 启动失败与信号退出共用清理流程；各步骤失败仍继续清理，并保留所有错误。
   const closeResources = async (): Promise<void> => {
@@ -148,7 +167,7 @@ async function startServer(): Promise<void> {
 
     const listening = await listenOnAvailablePort(app, port, host);
     httpServer = listening.server;
-    port = listening.port;
+    boundPort = listening.port;
   } catch (error) {
     try {
       await closeResources();
@@ -182,7 +201,7 @@ async function startServer(): Promise<void> {
     );
   }
   const displayHost = host.includes(':') ? `[${host}]` : host;
-  console.log(`Agent 服务已启动：http://${displayHost}:${port}`);
+  console.log(`Agent 服务已启动：http://${displayHost}:${boundPort}`);
 }
 
 // 启动失败时记录错误并以非零退出码结束

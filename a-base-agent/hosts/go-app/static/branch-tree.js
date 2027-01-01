@@ -77,30 +77,47 @@ function buildMessagePath(allMessages, leafId) {
   return path;
 }
 
-function hasUnclosedToolCalls(path) {
-  const omitted = new Set();
-  const pending = new Set();
-  for (const msg of path) {
-    if (msg.role !== 'tool') {
-      omitted.clear();
-    }
-    if (msg.modelOutcome === 'failed' || msg.modelOutcome === 'cancelled') {
-      for (const block of msg.content || []) {
-        if (block.type === 'tool_call') {
-          omitted.add(block.id);
-        }
-      }
-      continue;
-    }
+function nextToolState(parent, msg) {
+  const pending = new Set(parent?.pending);
+  const omitted = new Set(msg.role === 'tool' ? parent?.omitted : undefined);
+  if (msg.modelOutcome === 'failed' || msg.modelOutcome === 'cancelled') {
     for (const block of msg.content || []) {
       if (block.type === 'tool_call') {
-        pending.add(block.id);
-      } else if (block.type === 'tool_result' && !omitted.has(block.toolCallId)) {
-        pending.delete(block.toolCallId);
+        omitted.add(block.id);
       }
     }
+    return { pending, omitted };
   }
-  return pending.size > 0;
+  for (const block of msg.content || []) {
+    if (block.type === 'tool_call') {
+      pending.add(block.id);
+    } else if (block.type === 'tool_result' && !omitted.has(block.toolCallId)) {
+      pending.delete(block.toolCallId);
+    }
+  }
+  return { pending, omitted };
+}
+
+// 用完整历史计算工具状态，折叠或过滤节点不会改变调用与结果的配对。
+function branchToolStatus(messages) {
+  const byId = new Map(messages.map((msg) => [msg.id, msg]));
+  const states = new Map();
+  return (id) => {
+    let node = byId.get(id);
+    const path = [];
+    const seen = new Set();
+    while (node && !states.has(node.id) && !seen.has(node.id)) {
+      seen.add(node.id);
+      path.push(node);
+      node = byId.get(node.parentId);
+    }
+    let current = node && states.get(node.id);
+    for (const msg of path.reverse()) {
+      current = nextToolState(current, msg);
+      states.set(msg.id, current);
+    }
+    return Boolean(current?.pending.size);
+  };
 }
 
 function countAbandonedMessages(allMessages, oldLeafId, targetLeafId) {
@@ -298,17 +315,7 @@ async function waitUntilSessionIdle(sessionId, timeoutMs = 8000) {
   throw new Error('等待当前运行结束超时，请手动停止后再切换分支');
 }
 
-function renderBranchTree() {
-  const ctx = activeTreeCtx;
-  if (!ctx) {
-    return;
-  }
-  const allMessages = (ctx.snapshot.allMessages || []).filter((m) => !isModeSwitchMessage(m));
-  const activeLeafId = ctx.snapshot.session?.activeLeafId || null;
-  const activePath = buildMessagePath(ctx.snapshot.allMessages || [], activeLeafId);
-  const activePathIds = new Set(activePath.map((m) => m.id));
-  const boundaryId = ctx.snapshot.session?.side?.forkBoundaryMessageId || null;
-
+function indexTreeNodes(allMessages, activePathIds) {
   const byId = new Map(allMessages.map((m) => [m.id, m]));
   const childrenMap = new Map();
   const roots = [];
@@ -322,28 +329,10 @@ function renderBranchTree() {
       roots.push(msg);
     }
   }
-
-  // 包含当前活动路径的子树排在前面，便于快速定位
-  const containsActive = new Map();
-  const checkActive = (id) => {
-    if (containsActive.has(id)) {
-      return containsActive.get(id);
-    }
-    let hit = activePathIds.has(id);
-    for (const child of childrenMap.get(id) || []) {
-      if (checkActive(child.id)) {
-        hit = true;
-      }
-    }
-    containsActive.set(id, hit);
-    return hit;
-  };
-  for (const root of roots) {
-    checkActive(root.id);
-  }
+  // 活动路径已包含活动叶子的所有祖先。
   const sortNodes = (list) =>
     list.sort((a, b) => {
-      const activeDiff = Number(containsActive.get(b.id) || false) - Number(containsActive.get(a.id) || false);
+      const activeDiff = Number(activePathIds.has(b.id)) - Number(activePathIds.has(a.id));
       if (activeDiff !== 0) {
         return activeDiff;
       }
@@ -353,38 +342,49 @@ function renderBranchTree() {
   for (const list of childrenMap.values()) {
     sortNodes(list);
   }
+  return { byId, childrenMap, roots };
+}
 
-  const query = treeSearch.trim().toLowerCase();
-  const matchesFilter = (msg) => {
-    const isUser = msg.role === 'user' && !msg.reference;
-    const isBranchSummary = Boolean(msg.branchSummary);
-    const isPureToolCall =
-      msg.role === 'assistant' &&
-      (msg.content || []).some((b) => b.type === 'tool_call') &&
-      !(msg.content || []).some((b) => b.type === 'text' && b.text?.trim());
+function isToolOnlyMessage(msg) {
+  return (
+    msg.role === 'assistant' &&
+    (msg.content || []).some((b) => b.type === 'tool_call') &&
+    !(msg.content || []).some((b) => b.type === 'text' && b.text?.trim())
+  );
+}
 
-    if (treeFilter === 'user-only' && !isUser && !isBranchSummary && msg.id !== activeLeafId) {
-      return false;
-    }
-    if (treeFilter === 'default' && msg.id !== activeLeafId) {
-      if (isPureToolCall && msg.modelOutcome !== 'failed' && msg.modelOutcome !== 'cancelled') {
-        return false;
-      }
-      if (msg.reference && !isBranchSummary) {
-        return false;
-      }
-    }
-    if (query) {
-      const preview = messagePlainText(msg).toLowerCase();
-      return preview.includes(query) || msg.id.toLowerCase().includes(query);
-    }
+function showTreeMessage(msg) {
+  if (treeFilter === 'user-only') {
+    return msg.branchSummary || (msg.role === 'user' && !msg.reference);
+  }
+  if (treeFilter !== 'default') {
     return true;
-  };
+  }
+  if (msg.reference && !msg.branchSummary) {
+    return false;
+  }
+  return !isToolOnlyMessage(msg) || msg.modelOutcome === 'failed' || msg.modelOutcome === 'cancelled';
+}
 
+function matchesTreeFilter(msg, activeLeafId, query) {
+  if (msg.id !== activeLeafId && !showTreeMessage(msg)) {
+    return false;
+  }
+  if (query) {
+    const preview = messagePlainText(msg).toLowerCase();
+    return preview.includes(query) || msg.id.toLowerCase().includes(query);
+  }
+  return true;
+}
+
+function visibleTreeRows(roots, childrenMap, activeLeafId) {
+  const query = treeSearch.trim().toLowerCase();
   const rows = [];
-  const walk = (node, depth, isBranchRoot) => {
+  const stack = roots.map((node) => ({ node, depth: 0, isBranchRoot: roots.length > 1 })).reverse();
+  while (stack.length) {
+    const { node, depth, isBranchRoot } = stack.pop();
     const kids = childrenMap.get(node.id) || [];
-    const visible = matchesFilter(node);
+    const visible = matchesTreeFilter(node, activeLeafId, query);
     const folded = treeFolded.has(node.id);
     if (visible) {
       rows.push({
@@ -397,17 +397,107 @@ function renderBranchTree() {
       });
     }
     if (folded && visible) {
-      return;
+      continue;
     }
     const nextDepth = visible ? depth + (kids.length > 1 || isBranchRoot ? 1 : 0) : depth;
-    for (let i = 0; i < kids.length; i++) {
-      walk(kids[i], kids.length > 1 ? depth + 1 : nextDepth, kids.length > 1);
+    for (let i = kids.length - 1; i >= 0; i--) {
+      stack.push({ node: kids[i], depth: kids.length > 1 ? depth + 1 : nextDepth, isBranchRoot: kids.length > 1 });
     }
-  };
-  for (const root of roots) {
-    walk(root, 0, roots.length > 1);
+  }
+  return rows;
+}
+
+function appendTreeFold(item, row, msg, onActive) {
+  if (row.hasChildren) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'ghost tree-fold';
+    toggle.textContent = row.folded ? '▸' : '▾';
+    toggle.title = row.folded ? '展开分支' : '折叠分支';
+    toggle.onclick = (e) => {
+      e.stopPropagation();
+      if (treeFolded.has(msg.id)) {
+        treeFolded.delete(msg.id);
+      } else {
+        treeFolded.add(msg.id);
+      }
+      renderBranchTree();
+    };
+    item.append(toggle);
+  } else {
+    item.append(createTextEl('span', onActive ? '•' : '·', 'tree-dot'));
+  }
+}
+
+function appendTreeLabel(item, msg) {
+  const roleTag = msg.branchSummary
+    ? '摘要'
+    : msg.reference
+      ? '参考'
+      : msg.role === 'user'
+        ? '我'
+        : msg.role === 'assistant'
+          ? 'Seed'
+          : '工具';
+  item.append(createTextEl('span', roleTag, `tree-role role-${msg.branchSummary ? 'summary' : msg.role}`));
+
+  const preview = messagePlainText(msg) || '(空内容)';
+  item.append(createTextEl('span', preview, 'tree-preview truncate'));
+}
+
+function buildTreeRow(row, { activeLeafId, activePathIds, boundaryId, isUnclosed }) {
+  const msg = row.node;
+  const unclosed = isUnclosed(msg.id);
+  const isCurrent = msg.id === activeLeafId;
+  const onActive = activePathIds.has(msg.id);
+  const isSelected = msg.id === treeSelectedId;
+
+  const item = document.createElement('div');
+  item.className =
+    'tree-row' + (isSelected ? ' selected' : '') + (onActive ? ' on-active' : '') + (unclosed ? ' is-unclosed' : '');
+  item.style.paddingLeft = `${10 + Math.min(row.depth, 8) * 18}px`;
+  item.tabIndex = 0;
+
+  appendTreeFold(item, row, msg, onActive);
+  appendTreeLabel(item, msg);
+  if (isCurrent) {
+    item.append(createTextEl('span', '当前位置', 'tree-badge current'));
+  } else if (msg.id === boundaryId) {
+    item.append(createTextEl('span', '侧边起点', 'tree-badge'));
+  } else if (row.childCount > 1) {
+    item.append(createTextEl('span', `${row.childCount} 分支`, 'tree-badge'));
+  }
+  if (unclosed) {
+    item.append(createTextEl('span', '待工具结果', 'tree-badge warn'));
   }
 
+  item.onclick = () => {
+    treeSelectedId = msg.id;
+    renderBranchTree();
+  };
+  item.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      treeSelectedId = msg.id;
+      renderBranchTree();
+    }
+  };
+  return item;
+}
+
+function renderBranchTree() {
+  const ctx = activeTreeCtx;
+  if (!ctx) {
+    return;
+  }
+  const allMessages = (ctx.snapshot.allMessages || []).filter((m) => !isModeSwitchMessage(m));
+  const activeLeafId = ctx.snapshot.session?.activeLeafId || null;
+  const activePath = buildMessagePath(ctx.snapshot.allMessages || [], activeLeafId);
+  const activePathIds = new Set(activePath.map((m) => m.id));
+  const boundaryId = ctx.snapshot.session?.side?.forkBoundaryMessageId || null;
+
+  const { byId, childrenMap, roots } = indexTreeNodes(allMessages, activePathIds);
+  const rows = visibleTreeRows(roots, childrenMap, activeLeafId);
   // 更新过滤按钮高亮
   for (const btn of $('treeFilters').querySelectorAll('button')) {
     btn.classList.toggle('active', btn.dataset.filter === treeFilter);
@@ -422,86 +512,11 @@ function renderBranchTree() {
     listEl.append(createTextEl('div', '没有匹配的历史节点', 'muted tree-empty'));
   }
 
-  const unclosedCache = new Map();
-  const isUnclosed = (msgId) => {
-    if (!unclosedCache.has(msgId)) {
-      unclosedCache.set(msgId, hasUnclosedToolCalls(buildMessagePath(ctx.snapshot.allMessages || [], msgId)));
-    }
-    return unclosedCache.get(msgId);
-  };
-
+  const isUnclosed = branchToolStatus(ctx.snapshot.allMessages || []);
+  const view = { activeLeafId, activePathIds, boundaryId, isUnclosed };
   for (const row of rows) {
-    const msg = row.node;
-    const unclosed = isUnclosed(msg.id);
-    const isCurrent = msg.id === activeLeafId;
-    const onActive = activePathIds.has(msg.id);
-    const isSelected = msg.id === treeSelectedId;
-
-    const item = document.createElement('div');
-    item.className =
-      'tree-row' + (isSelected ? ' selected' : '') + (onActive ? ' on-active' : '') + (unclosed ? ' is-unclosed' : '');
-    item.style.paddingLeft = `${10 + Math.min(row.depth, 8) * 18}px`;
-    item.tabIndex = 0;
-
-    if (row.hasChildren) {
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'ghost tree-fold';
-      toggle.textContent = row.folded ? '▸' : '▾';
-      toggle.title = row.folded ? '展开分支' : '折叠分支';
-      toggle.onclick = (e) => {
-        e.stopPropagation();
-        if (treeFolded.has(msg.id)) {
-          treeFolded.delete(msg.id);
-        } else {
-          treeFolded.add(msg.id);
-        }
-        renderBranchTree();
-      };
-      item.append(toggle);
-    } else {
-      item.append(createTextEl('span', onActive ? '•' : '·', 'tree-dot'));
-    }
-
-    const roleTag = msg.branchSummary
-      ? '摘要'
-      : msg.reference
-        ? '参考'
-        : msg.role === 'user'
-          ? '我'
-          : msg.role === 'assistant'
-            ? 'Seed'
-            : '工具';
-    item.append(createTextEl('span', roleTag, `tree-role role-${msg.branchSummary ? 'summary' : msg.role}`));
-
-    const preview = messagePlainText(msg) || '(空内容)';
-    item.append(createTextEl('span', preview, 'tree-preview truncate'));
-
-    if (isCurrent) {
-      item.append(createTextEl('span', '当前位置', 'tree-badge current'));
-    } else if (msg.id === boundaryId) {
-      item.append(createTextEl('span', '侧边起点', 'tree-badge'));
-    } else if (row.childCount > 1) {
-      item.append(createTextEl('span', `${row.childCount} 分支`, 'tree-badge'));
-    }
-    if (unclosed) {
-      item.append(createTextEl('span', '待工具结果', 'tree-badge warn'));
-    }
-
-    item.onclick = () => {
-      treeSelectedId = msg.id;
-      renderBranchTree();
-    };
-    item.onkeydown = (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        treeSelectedId = msg.id;
-        renderBranchTree();
-      }
-    };
-    listEl.append(item);
+    listEl.append(buildTreeRow(row, view));
   }
-
   renderTreeSelectionFooter(ctx, byId.get(treeSelectedId) || null, isUnclosed);
 }
 
@@ -541,6 +556,42 @@ async function executeTreeSwitch(ctx, targetLeafId, { prefillText = '', onUpdate
   }
 }
 
+function appendForkSideButton(actionsBox, ctx, selected) {
+  const sideBtn = button(
+    '在此开侧边对话',
+    async () => {
+      if (treeBusy) {
+        return;
+      }
+      treeBusy = true;
+      $('treeStatus').textContent = '正在创建侧边对话…';
+      try {
+        await ctx.onForkSide(selected.id);
+        $('branchTreeModal').close();
+      } catch (error) {
+        $('treeStatus').textContent = error.message || '创建侧边对话失败';
+      } finally {
+        treeBusy = false;
+      }
+    },
+    'panel-right'
+  );
+  sideBtn.disabled = treeBusy;
+  actionsBox.append(sideBtn);
+}
+
+function renderTreeAbandonHint(allMessages, activeLeafId, editBranchTargetId, jumpTargetId) {
+  const abandonForEdit = countAbandonedMessages(allMessages, activeLeafId, editBranchTargetId);
+  const abandonForJump = countAbandonedMessages(allMessages, activeLeafId, jumpTargetId);
+  const maxAbandon = Math.max(abandonForEdit, abandonForJump);
+
+  if (maxAbandon > 0) {
+    $('treeAbandonHint').textContent = `离开当前分支将跳过 ${maxAbandon} 条消息，勾选摘要可把结论带入新分支`;
+  } else {
+    $('treeAbandonHint').textContent = '目标位于当前路径上，无需总结旧分支';
+  }
+}
+
 function renderTreeSelectionFooter(ctx, selected, isUnclosed) {
   const previewBox = $('treeSelectedPreview');
   const actionsBox = $('treeActions');
@@ -562,15 +613,7 @@ function renderTreeSelectionFooter(ctx, selected, isUnclosed) {
 
   const jumpTargetId = selected.id;
   const editBranchTargetId = selected.parentId ?? null;
-  const abandonForEdit = countAbandonedMessages(allMessages, activeLeafId, editBranchTargetId);
-  const abandonForJump = countAbandonedMessages(allMessages, activeLeafId, jumpTargetId);
-  const maxAbandon = Math.max(abandonForEdit, abandonForJump);
-
-  if (maxAbandon > 0) {
-    $('treeAbandonHint').textContent = `离开当前分支将跳过 ${maxAbandon} 条消息，勾选摘要可把结论带入新分支`;
-  } else {
-    $('treeAbandonHint').textContent = '目标位于当前路径上，无需总结旧分支';
-  }
+  renderTreeAbandonHint(allMessages, activeLeafId, editBranchTargetId, jumpTargetId);
 
   const executeSwitch = (targetLeafId, prefillText) =>
     executeTreeSwitch(ctx, targetLeafId, {
@@ -581,53 +624,36 @@ function renderTreeSelectionFooter(ctx, selected, isUnclosed) {
       errorFallback: '切换分支失败',
     });
 
-  if (isUser) {
-    const editBtn = button(
-      ctx.running ? '停止并编辑新建分支' : '编辑并新建分支',
-      () => executeSwitch(editBranchTargetId, fullText),
-      'square-pen'
-    );
-    editBtn.classList.add('primary');
-    editBtn.disabled = treeBusy;
-    actionsBox.append(editBtn);
-  }
+  appendSelectionActions();
+  function appendSelectionActions() {
+    if (isUser) {
+      const editBtn = button(
+        ctx.running ? '停止并编辑新建分支' : '编辑并新建分支',
+        () => executeSwitch(editBranchTargetId, fullText),
+        'square-pen'
+      );
+      editBtn.classList.add('primary');
+      editBtn.disabled = treeBusy;
+      actionsBox.append(editBtn);
+    }
 
-  const jumpBtn = button(
-    ctx.running ? '停止并跳转到此节点' : '跳转到此节点',
-    () => executeSwitch(jumpTargetId, ''),
-    'git-branch'
-  );
-  if (!isUser) {
-    jumpBtn.classList.add('primary');
-  }
-  jumpBtn.disabled = treeBusy || unclosed || (selected.id === activeLeafId && !isUser);
-  if (unclosed) {
-    jumpBtn.title = '不能停在未返回结果的工具调用节点上';
-  }
-  actionsBox.append(jumpBtn);
-
-  if (ctx.canForkSide && ctx.onForkSide && !unclosed) {
-    const sideBtn = button(
-      '在此开侧边对话',
-      async () => {
-        if (treeBusy) {
-          return;
-        }
-        treeBusy = true;
-        $('treeStatus').textContent = '正在创建侧边对话…';
-        try {
-          await ctx.onForkSide(selected.id);
-          $('branchTreeModal').close();
-        } catch (error) {
-          $('treeStatus').textContent = error.message || '创建侧边对话失败';
-        } finally {
-          treeBusy = false;
-        }
-      },
-      'panel-right'
+    const jumpBtn = button(
+      ctx.running ? '停止并跳转到此节点' : '跳转到此节点',
+      () => executeSwitch(jumpTargetId, ''),
+      'git-branch'
     );
-    sideBtn.disabled = treeBusy;
-    actionsBox.append(sideBtn);
+    if (!isUser) {
+      jumpBtn.classList.add('primary');
+    }
+    jumpBtn.disabled = treeBusy || unclosed || (selected.id === activeLeafId && !isUser);
+    if (unclosed) {
+      jumpBtn.title = '不能停在未返回结果的工具调用节点上';
+    }
+    actionsBox.append(jumpBtn);
+
+    if (ctx.canForkSide && ctx.onForkSide && !unclosed) {
+      appendForkSideButton(actionsBox, ctx, selected);
+    }
   }
 }
 

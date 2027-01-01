@@ -1,8 +1,7 @@
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import { z } from 'zod';
 import { isUserInputMessage, type AgentKernel, type InternalMessage, type SessionRepository } from '#agent/index.ts';
-import { asyncRoute } from '#server/routes/helpers.ts';
-import { selectionSchema } from '#server/routes/schemas.ts';
+import { asyncRoute, selectionSchema } from '#server/index.ts';
 
 const leafId = z.string().min(1);
 const hintKindSchema = z.enum(['suggestion', 'summary']);
@@ -194,6 +193,35 @@ function mergeCachedHints(
   return next;
 }
 
+async function completedConversation(
+  repo: Pick<SessionRepository, 'getActiveBranchMessages' | 'getRun'>,
+  id: string,
+  leaf: string
+) {
+  const branch = await repo.getActiveBranchMessages(id);
+  const last = branch.at(-1);
+  const run = last?.runId && (await repo.getRun(last.runId));
+  if (
+    !run ||
+    last?.role !== 'assistant' ||
+    last.id !== leaf ||
+    run.status !== 'completed' ||
+    run.leafMessageId !== leaf
+  ) {
+    return;
+  }
+  return { branch, lastActiveAt: run.endedAt ?? last.createdAt };
+}
+
+function previousSummary(branch: InternalMessage[], cache: Map<string, Hints>, key: (id: string) => string) {
+  for (let i = branch.length - 2; i >= 0; i--) {
+    const previous = cache.get(key(branch[i]!.id))?.summary;
+    if (previous) {
+      return previous;
+    }
+  }
+}
+
 export function registerConversationHints(
   app: Express,
   repo: Pick<SessionRepository, 'getActiveBranchMessages' | 'getRun' | 'getSession'>,
@@ -205,6 +233,13 @@ export function registerConversationHints(
   // 仅保留最近的分支结果，不存储模型选择、凭证或会话转录。
   const cache = new Map<string, Hints>();
   const pending = new Map<string, Promise<Hints>>();
+  function shouldReuseHint(kind: HintKind, cached: Hints | undefined, lastActiveAt: number) {
+    if (kind === 'suggestion') {
+      return cached?.suggestion !== undefined;
+    }
+    return Boolean(cached?.summary) || now() - lastActiveAt < summaryIdleMs;
+  }
+
   app.post(
     '/api/sessions/:id/hints',
     asyncRoute(async (req, res) => {
@@ -220,19 +255,12 @@ export function registerConversationHints(
         res.status(404).json({ error: '对话不可用。' });
         return;
       }
-      const branch = await repo.getActiveBranchMessages(id);
-      const last = branch.at(-1);
-      const run = last?.runId && (await repo.getRun(last.runId));
-      if (
-        !run ||
-        last?.role !== 'assistant' ||
-        last.id !== leaf ||
-        run.status !== 'completed' ||
-        run.leafMessageId !== leaf
-      ) {
+      const conversation = await completedConversation(repo, id, leaf);
+      if (!conversation) {
         res.status(409).json({ error: '对话已更新。' });
         return;
       }
+      const { branch, lastActiveAt } = conversation;
       const key = (messageId: string) => JSON.stringify([id, messageId]);
       const current = key(leaf);
       const cached = cache.get(current);
@@ -241,46 +269,34 @@ export function registerConversationHints(
         return;
       }
       const { kind, model } = parsed.data;
-      if (kind === 'suggestion' && cached?.suggestion !== undefined) {
-        res.json(cached);
+      if (shouldReuseHint(kind, cached, lastActiveAt)) {
+        res.json(cached ?? { leaf });
         return;
-      }
-      if (kind === 'summary') {
-        if (cached?.summary) {
-          res.json(cached);
-          return;
-        }
-        const lastActiveAt = run.endedAt ?? last.createdAt;
-        if (now() - lastActiveAt < summaryIdleMs) {
-          res.json(cached ?? { leaf });
-          return;
-        }
       }
       // 同一分支的同类推理在多个标签页中打开时共享一次调用。单个页面离开不取消其他页面的请求。
       const pendingKey = JSON.stringify([id, leaf, kind]);
       let task = pending.get(pendingKey);
       if (!task) {
-        let previous: string | undefined;
-        if (kind === 'summary') {
-          for (let i = branch.length - 2; i >= 0 && !previous; i--) {
-            previous = cache.get(key(branch[i]!.id))?.summary;
-          }
-        }
+        const previous = kind === 'summary' ? previousSummary(branch, cache, key) : undefined;
         task = generateHint(kernel, model, branch, kind, previous)
           .then((patch) => mergeCachedHints(cache, current, leaf, patch))
           .finally(() => pending.delete(pendingKey));
         pending.set(pendingKey, task);
       }
-      try {
-        const hints = await task;
-        if (!res.destroyed) {
-          res.json(hints);
-        }
-      } catch {
-        if (!res.destroyed) {
-          res.status(502).json({ error: '暂时无法生成对话建议。' });
-        }
-      }
+      await sendHintResponse(res, task);
     })
   );
+}
+
+async function sendHintResponse(res: Response, task: Promise<Hints>): Promise<void> {
+  try {
+    const hints = await task;
+    if (!res.destroyed) {
+      res.json(hints);
+    }
+  } catch {
+    if (!res.destroyed) {
+      res.status(502).json({ error: '暂时无法生成对话建议。' });
+    }
+  }
 }

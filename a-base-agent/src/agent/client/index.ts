@@ -3,7 +3,7 @@ export { HttpAgentClient, AgentClientError } from './http-client.ts';
 export type { AgentTransportFrame, SessionDirectoryFrame } from './http-client.ts';
 
 // 浏览器客户端只显式导出可序列化的公共传输类型，不导出带函数/Zod schema 的进程内执行契约。
-export { MAX_SIDE_SESSION_DEPTH } from '#agent/protocol/types.ts';
+export { APPROVAL_ACTIONS, MAX_SIDE_SESSION_DEPTH, SESSION_APPROVAL_MODES } from '#agent/protocol/types.ts';
 export type {
   AgentEventEnvelope,
   AgentEventQuery,

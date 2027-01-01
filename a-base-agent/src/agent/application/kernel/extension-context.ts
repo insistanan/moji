@@ -1,5 +1,5 @@
 import type { AgentServiceHooks, InternalMessage, ModelRequest } from '#agent/protocol/types.ts';
-import type { ContextContributor } from './extension-contracts.ts';
+import type { ContextContribution, ContextContributor } from './extension-contracts.ts';
 import { estimateTextTokens } from '#agent/runtime/context/context-window.ts';
 import { createEphemeralMessage } from '#agent/runtime/context/ephemeral-messages.ts';
 
@@ -20,16 +20,8 @@ export function createContextContributionHook<TState>(
           }
           seen.add(item.id);
           const text = item.kind === 'reference_data' ? wrapReferenceData(item.text) : item.text;
-          if (item.maxTokens !== undefined) {
-            if (!Number.isFinite(item.maxTokens) || item.maxTokens < 0) {
-              throw new Error('Invalid contribution maxTokens');
-            }
-            if (estimateTextTokens(text) > item.maxTokens) {
-              if (item.onBudgetExceeded === 'error') {
-                throw new Error(`Context contribution exceeds budget: ${item.id}`);
-              }
-              continue;
-            }
+          if (!fitsContributionBudget(item, text)) {
+            continue;
           }
           if (item.placement === 'system_prefix') {
             const [first, ...rest] = request.systemPrompts;
@@ -47,6 +39,22 @@ export function createContextContributionHook<TState>(
       return request;
     },
   };
+}
+
+function fitsContributionBudget(item: ContextContribution, text: string): boolean {
+  if (item.maxTokens === undefined) {
+    return true;
+  }
+  if (!Number.isFinite(item.maxTokens) || item.maxTokens < 0) {
+    throw new Error('Invalid contribution maxTokens');
+  }
+  if (estimateTextTokens(text) <= item.maxTokens) {
+    return true;
+  }
+  if (item.onBudgetExceeded === 'error') {
+    throw new Error(`Context contribution exceeds budget: ${item.id}`);
+  }
+  return false;
 }
 
 function appendTail(request: ModelRequest, message: InternalMessage): ModelRequest {

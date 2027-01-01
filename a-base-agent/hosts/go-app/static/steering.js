@@ -32,6 +32,24 @@ async function syncSteeringQueue() {
   }
 }
 
+async function reconcileSteering(sessionId, runId, steeringId, input) {
+  const drafts = state.unsentSteering.get(sessionId);
+  if (drafts?.has(steeringId)) {
+    // 运行先于提交响应结束时，队列事件可能只留下预览。
+    if (drafts.get(steeringId) === input.slice(0, 120)) {
+      drafts.set(steeringId, input);
+      renderSteeringQueue();
+    }
+  } else if (runId === state.streamRunId) {
+    const item = state.steeringQueue.find((entry) => entry.id === steeringId);
+    if (item && item.text === undefined) {
+      item.text = input;
+      renderSteeringQueue();
+    }
+    await syncSteeringQueue();
+  }
+}
+
 async function submitSteering(interrupt) {
   const field = $('promptInput');
   const input = field.value.trim();
@@ -62,40 +80,10 @@ async function submitSteering(interrupt) {
     if (interrupt) {
       await refreshSessionSnapshot();
     } else {
-      const drafts = state.unsentSteering.get(sessionId);
-      if (drafts?.has(result.steeringId)) {
-        // 运行先于提交响应结束时，队列事件可能只留下预览。
-        if (drafts.get(result.steeringId) === input.slice(0, 120)) {
-          drafts.set(result.steeringId, input);
-          renderSteeringQueue();
-        }
-      } else if (runId === state.streamRunId) {
-        const item = state.steeringQueue.find((entry) => entry.id === result.steeringId);
-        if (item && item.text === undefined) {
-          item.text = input;
-          renderSteeringQueue();
-        }
-        await syncSteeringQueue();
-      }
+      await reconcileSteering(sessionId, runId, result.steeringId, input);
     }
   } catch (error) {
-    if (selection !== state.selectionVersion) {
-      if (!state.sessions.some((session) => session.id === sessionId)) {
-        return;
-      }
-      recoverSteering(crypto.randomUUID(), input, sessionId);
-      if (sessionId === state.activeSessionId) {
-        renderSteeringQueue();
-      }
-      return;
-    }
-    if (!field.value) {
-      field.value = input;
-    } else {
-      recoverSteering(crypto.randomUUID(), input);
-      renderSteeringQueue();
-    }
-    setStatus((interrupt ? '中断并发送失败：' : '插话失败：') + error.message);
+    restoreSteeringInput({ selection, sessionId, input, field, interrupt, error });
   } finally {
     if (selection === state.selectionVersion) {
       state.interrupting = false;
@@ -103,6 +91,26 @@ async function submitSteering(interrupt) {
       renderRunControls();
     }
   }
+}
+
+function restoreSteeringInput({ selection, sessionId, input, field, interrupt, error }) {
+  if (selection !== state.selectionVersion) {
+    if (!state.sessions.some((session) => session.id === sessionId)) {
+      return;
+    }
+    recoverSteering(crypto.randomUUID(), input, sessionId);
+    if (sessionId === state.activeSessionId) {
+      renderSteeringQueue();
+    }
+    return;
+  }
+  if (!field.value) {
+    field.value = input;
+  } else {
+    recoverSteering(crypto.randomUUID(), input);
+    renderSteeringQueue();
+  }
+  setStatus((interrupt ? '中断并发送失败：' : '插话失败：') + error.message);
 }
 
 async function changeSteering(id, input) {

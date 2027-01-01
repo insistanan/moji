@@ -173,18 +173,22 @@ async function manageSkills() {
     );
   }
   panel.append(list);
+  function matchesSkillFilter(r, label, progress) {
+    if (status.value && ![label, progress, r.conflicts?.length ? '有冲突' : ''].includes(status.value)) {
+      return false;
+    }
+    if ((category.value && category.value !== r.category) || (source.value && !r.sources.includes(source.value))) {
+      return false;
+    }
+    return [r.name, r.description, ...(r.tags || [])].join(' ').toLowerCase().includes(search.value.toLowerCase());
+  }
+
   function render() {
     list.replaceChildren();
     for (const r of rows) {
       const label = r.enabled ? '已启用' : '已禁用';
       const progress = analysisLabels[r.status] || '';
-      if (status.value && ![label, progress, r.conflicts?.length ? '有冲突' : ''].includes(status.value)) {
-        continue;
-      }
-      if ((category.value && category.value !== r.category) || (source.value && !r.sources.includes(source.value))) {
-        continue;
-      }
-      if (![r.name, r.description, ...(r.tags || [])].join(' ').toLowerCase().includes(search.value.toLowerCase())) {
+      if (!matchesSkillFilter(r, label, progress)) {
         continue;
       }
       const row = createTextEl('div', '', 'skill-row');

@@ -52,15 +52,7 @@ export function createTextGenerator(
   };
 }
 
-/** 复用单轮推理，不创建会话、触发工具循环或向运行事件流发布内容。 */
-export async function generateText(
-  resolve: (selection: ModelSelection) => ResolvedModelTarget,
-  shutdown: AbortSignal,
-  input: GenerateRequest
-): Promise<GenerateResult> {
-  const { systemPrompt, messages, maxTokens, timeoutMs = 60_000, signal, onFinish, ...selection } = input;
-  shutdown.throwIfAborted();
-  signal?.throwIfAborted();
+function validateGeneration(messages: GenerateRequest['messages'], timeoutMs: number, maxTokens?: number) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
     throw new RangeError('Invalid generation timeoutMs');
   }
@@ -70,8 +62,13 @@ export async function generateText(
   if (!messages.length || messages.some((m) => !['user', 'assistant'].includes(m.role) || !m.text.trim())) {
     throw new TypeError('Generation requires non-empty user or assistant messages');
   }
-  const target = resolve(selection);
-  const id = randomUUID();
+}
+
+function buildGenerationRequest(
+  target: ResolvedModelTarget,
+  id: string,
+  { systemPrompt, messages, maxTokens }: Pick<GenerateRequest, 'systemPrompt' | 'messages' | 'maxTokens'>
+): ModelRequest {
   const request: ModelRequest = {
     model: target.model,
     reasoningEffort: target.reasoningEffort,
@@ -91,6 +88,22 @@ export async function generateText(
       maxTokens === undefined ? target.maxOutputTokens : Math.min(maxTokens, target.maxOutputTokens ?? maxTokens),
   };
   request.maxTokens ??= target.adapter.defaultMaxTokens?.(request);
+  return request;
+}
+
+/** 复用单轮推理，不创建会话、触发工具循环或向运行事件流发布内容。 */
+export async function generateText(
+  resolve: (selection: ModelSelection) => ResolvedModelTarget,
+  shutdown: AbortSignal,
+  input: GenerateRequest
+): Promise<GenerateResult> {
+  const { systemPrompt, messages, maxTokens, timeoutMs = 60_000, signal, onFinish, ...selection } = input;
+  shutdown.throwIfAborted();
+  signal?.throwIfAborted();
+  validateGeneration(messages, timeoutMs, maxTokens);
+  const target = resolve(selection);
+  const id = randomUUID();
+  const request = buildGenerationRequest(target, id, { systemPrompt, messages, maxTokens });
   let stopReason: StopReason = 'incomplete';
   let textLength = 0;
   const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
@@ -126,9 +139,17 @@ export async function generateText(
     if (result.error) {
       throw result.error;
     }
-    const text = result.assistantBlocks.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    let text = '';
+    let hasToolCalls = false;
+    for (const block of result.assistantBlocks) {
+      if (block.type === 'text') {
+        text += block.text;
+      } else if (block.type === 'tool_call') {
+        hasToolCalls = true;
+      }
+    }
     textLength = text.length;
-    if (stopReason !== 'end_turn' || result.assistantBlocks.some((block) => block.type === 'tool_call')) {
+    if (stopReason !== 'end_turn' || hasToolCalls) {
       throw new RuntimeFailure('GENERATION_INCOMPLETE', `Generation did not finish normally: ${stopReason}`);
     }
     return { text, usage, usageComplete };

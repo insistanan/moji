@@ -24,14 +24,9 @@ const supportedKeys = new Set([
   'multipleOf',
 ]);
 
-function checkSchema(value: unknown): void {
-  if (typeof value === 'boolean') {
-    return;
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Schema 必须是对象或布尔值');
-  }
-  const schema = value as Record<string, unknown>;
+const schemaTypes = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
+
+function checkSchemaKeywords(schema: Record<string, unknown>) {
   for (const key of Object.keys(schema)) {
     if (!supportedKeys.has(key)) {
       throw new Error(`暂不支持 JSON Schema 关键词 ${key}`);
@@ -42,10 +37,12 @@ function checkSchema(value: unknown): void {
       throw new Error(`${key} 必须是字符串`);
     }
   }
-  const types = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
-  if (schema.type !== undefined && (typeof schema.type !== 'string' || !types.has(schema.type))) {
+  if (schema.type !== undefined && (typeof schema.type !== 'string' || !schemaTypes.has(schema.type))) {
     throw new Error('type 必须是受支持的单一类型');
   }
+}
+
+function checkSchemaBounds(schema: Record<string, unknown>) {
   for (const key of ['minItems', 'maxItems', 'minLength', 'maxLength']) {
     if (
       schema[key] !== undefined &&
@@ -62,6 +59,9 @@ function checkSchema(value: unknown): void {
   if (schema.multipleOf !== undefined && (schema.multipleOf as number) <= 0) {
     throw new Error('multipleOf 必须大于零');
   }
+}
+
+function checkSchemaProperties(schema: Record<string, unknown>) {
   if (schema.properties !== undefined) {
     if (!schema.properties || typeof schema.properties !== 'object' || Array.isArray(schema.properties)) {
       throw new Error('properties 必须是对象');
@@ -78,6 +78,9 @@ function checkSchema(value: unknown): void {
       throw new Error('required 字段必须在 properties 中声明');
     }
   }
+}
+
+function checkConstraintTypes(schema: Record<string, unknown>) {
   if ((schema.minItems !== undefined || schema.maxItems !== undefined) && schema.items === undefined) {
     throw new Error('含数组长度约束时必须声明 items（可用 true 接受任意元素）');
   }
@@ -96,6 +99,20 @@ function checkSchema(value: unknown): void {
       throw new Error(`${type} 约束必须声明对应的 type`);
     }
   }
+}
+
+function checkSchema(value: unknown): void {
+  if (typeof value === 'boolean') {
+    return;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Schema 必须是对象或布尔值');
+  }
+  const schema = value as Record<string, unknown>;
+  checkSchemaKeywords(schema);
+  checkSchemaBounds(schema);
+  checkSchemaProperties(schema);
+  checkConstraintTypes(schema);
   if (schema.$schema !== undefined && schema.$schema !== 'https://json-schema.org/draft/2020-12/schema') {
     throw new Error('仅支持 JSON Schema draft-2020-12');
   }

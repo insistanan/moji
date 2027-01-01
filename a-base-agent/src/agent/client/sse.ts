@@ -1,3 +1,19 @@
+function parseFrame(frame: string): { event: string; data: unknown } | undefined {
+  let event = '';
+  const data: string[] = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event:')) {
+      event = line.slice(6).trimStart();
+    }
+    if (line.startsWith('data:')) {
+      data.push(line.slice(5).trimStart());
+    }
+  }
+  if (event && data.length) {
+    return { event, data: JSON.parse(data.join('\n')) };
+  }
+}
+
 /** 浏览器安全的 SSE 解码器；只解析完整帧，异常结束交由调用方重连。 */
 export async function* readSseFrames(
   response: Response,
@@ -19,23 +35,15 @@ export async function* readSseFrames(
     while (true) {
       const { done, value } = await reader.read();
       buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n');
-      for (let boundary = buffer.indexOf('\n\n'); boundary >= 0; boundary = buffer.indexOf('\n\n')) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        let event = '';
-        const data: string[] = [];
-        for (const line of frame.split('\n')) {
-          if (line.startsWith('event:')) {
-            event = line.slice(6).trimStart();
-          }
-          if (line.startsWith('data:')) {
-            data.push(line.slice(5).trimStart());
-          }
-        }
-        if (event && data.length) {
-          yield { event, data: JSON.parse(data.join('\n')) };
+      let start = 0;
+      for (let boundary = buffer.indexOf('\n\n'); boundary >= 0; boundary = buffer.indexOf('\n\n', start)) {
+        const frame = parseFrame(buffer.slice(start, boundary));
+        start = boundary + 2;
+        if (frame) {
+          yield frame;
         }
       }
+      buffer = buffer.slice(start);
       if (done) {
         break;
       }

@@ -42,16 +42,16 @@ const DEFAULT_MAX_HISTORY_TOKENS = 100_000;
 function estimateBlockTokens(block: ContentBlock): number {
   switch (block.type) {
     case 'text':
-      return Math.ceil(block.text.length / 3) + 4;
+      return Math.ceil(block.text.length / TEXT_CHARS_PER_TOKEN) + 4;
     case 'thinking':
       // Opaque signatures are mostly stripped across providers; still count text lightly
-      return Math.ceil(block.thinking.length / 3) + 4;
+      return Math.ceil(block.thinking.length / TEXT_CHARS_PER_TOKEN) + 4;
     case 'tool_call':
-      return Math.ceil((block.name.length + JSON.stringify(block.input ?? {}).length) / 3) + 12;
+      return Math.ceil((block.name.length + JSON.stringify(block.input ?? {}).length) / TEXT_CHARS_PER_TOKEN) + 12;
     case 'tool_result': {
       let total = 12;
       for (const part of block.content) {
-        total += part.type === 'text' ? Math.ceil(part.text.length / 3) : estimateImageTokens(part);
+        total += part.type === 'text' ? Math.ceil(part.text.length / TEXT_CHARS_PER_TOKEN) : estimateImageTokens(part);
       }
       return total;
     }
@@ -87,9 +87,11 @@ export function estimateMessageTokens(msg: InternalMessage): number {
   return sum;
 }
 
+export const TEXT_CHARS_PER_TOKEN = 3;
+
 /** 按字符数粗略估算纯文本 token 数（3 字符 ≈ 1 token）。 */
 export function estimateTextTokens(text: string): number {
-  return text ? Math.ceil(text.length / 3) : 0;
+  return text ? Math.ceil(text.length / TEXT_CHARS_PER_TOKEN) : 0;
 }
 
 /** 估算一组消息的 token 总数。 */
@@ -403,11 +405,7 @@ export function projectModelHistory(messages: InternalMessage[]): InternalMessag
   const omittedCalls = new Set<string>();
   const history: InternalMessage[] = [];
   for (const message of messages) {
-    if (
-      !message.runId &&
-      message.role === 'tool' &&
-      message.content.some((part) => part.type === 'tool_result' && part.governanceDelta?.modeSwitch)
-    ) {
+    if (isStandaloneModeSwitch(message)) {
       continue;
     }
     if (message.role !== 'tool') {
@@ -440,6 +438,14 @@ export function projectModelHistory(messages: InternalMessage[]): InternalMessag
     }
   }
   return history;
+}
+
+function isStandaloneModeSwitch(message: InternalMessage): boolean {
+  return (
+    !message.runId &&
+    message.role === 'tool' &&
+    message.content.some((part) => part.type === 'tool_result' && part.governanceDelta?.modeSwitch)
+  );
 }
 
 /** 只有真实输入开启新回合。工具续轮中的资料与原任务同组，启动和插话资料随紧接着的输入保留。 */

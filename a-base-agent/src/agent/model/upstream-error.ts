@@ -53,16 +53,7 @@ export function readUpstreamError(error: unknown, defaultCode: string): Upstream
   const data = fields(error);
   const signal = readErrorSignal(error);
   const message = firstText(data?.message) ?? signal.message;
-  const retryAfter = readHeader(data?.headers, 'retry-after');
-  let { retryAfterMs } = signal;
-  if (retryAfter) {
-    retryAfterMs = /^\d+(?:\.\d+)?$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
-  } else if (retryAfterMs === undefined) {
-    const match = /\bretry (?:again )?(?:after|in) (\d+(?:\.\d+)?)\s*(seconds?|secs?|s)\b/i.exec(message);
-    if (match) {
-      retryAfterMs = Number(match[1]) * 1000;
-    }
-  }
+  const retryAfterMs = resolveRetryDelay(readHeader(data?.headers, 'retry-after'), signal.retryAfterMs, message);
   return {
     message,
     ...(signal.status !== undefined && { status: signal.status }),
@@ -72,4 +63,16 @@ export function readUpstreamError(error: unknown, defaultCode: string): Upstream
     ...(signal.retryRequested && signal.retryable && { retryRequested: true }),
     ...(retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && { retryAfterMs: Math.max(0, retryAfterMs) }),
   };
+}
+
+function resolveRetryDelay(retryAfter: string | undefined, retryAfterMs: number | undefined, message: string) {
+  if (retryAfter) {
+    retryAfterMs = /^\d+(?:\.\d+)?$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+  } else if (retryAfterMs === undefined) {
+    const match = /\bretry (?:again )?(?:after|in) (\d+(?:\.\d+)?)\s*(seconds?|secs?|s)\b/i.exec(message);
+    if (match) {
+      retryAfterMs = Number(match[1]) * 1000;
+    }
+  }
+  return retryAfterMs;
 }

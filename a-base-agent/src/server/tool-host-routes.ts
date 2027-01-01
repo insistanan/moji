@@ -1,5 +1,6 @@
 import { Router, type Request } from 'express';
-import { AgentServiceError, type RemoteToolChannel } from '#agent/index.ts';
+import type { RemoteToolChannel } from '#agent/index.ts';
+import { AgentServiceError } from '#agent/transport.ts';
 import { writeSseHead } from './routes/sse.ts';
 
 function bearer(req: Request): string {

@@ -29,6 +29,13 @@ import {
   withPromptCacheFallback,
 } from '#agent/model/adapters/shared.ts';
 
+interface PendingChatCall {
+  id: string;
+  name: string;
+  rawArgs: string;
+  started: boolean;
+}
+
 /** Chat Completions 协议适配器。SDK 客户端在首次调用时惰性创建（见 getClient）。 */
 export class ChatAdapter implements ModelAdapter {
   readonly protocol = 'chat' as const;
@@ -59,6 +66,47 @@ export class ChatAdapter implements ModelAdapter {
     return this.client;
   }
 
+  private applyUsage(usage: TokenUsage, reported: NonNullable<ChatCompletionChunk['usage']>) {
+    usage.inputTokens = reported.prompt_tokens ?? usage.inputTokens;
+    usage.outputTokens = reported.completion_tokens ?? usage.outputTokens;
+    if (reported.prompt_tokens_details?.cached_tokens !== undefined) {
+      usage.cacheReadTokens = reported.prompt_tokens_details.cached_tokens;
+    }
+    if (reported.completion_tokens_details?.reasoning_tokens !== undefined) {
+      usage.reasoningTokens = reported.completion_tokens_details.reasoning_tokens;
+    }
+  }
+
+  private *consumeDelta(
+    raw: ChatCompletionChunk.Choice.Delta,
+    thinkingBuf: string,
+    activeToolCalls: Map<number, PendingChatCall>
+  ): Generator<ModelStreamEvent, string> {
+    const delta = raw as ChatCompletionChunk.Choice.Delta & {
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+    };
+
+    // 推理字段名不统一：reasoning_content（DeepSeek 等）与 reasoning（部分兼容接口）都做兼容。
+    const reasoningPiece = delta.reasoning_content ?? delta.reasoning;
+    if (typeof reasoningPiece === 'string' && reasoningPiece.length > 0) {
+      thinkingBuf += reasoningPiece;
+      yield { type: 'thinking_delta', delta: reasoningPiece };
+    }
+
+    // 正文开始前先结束推理段，保证 thinking_done 先于 text_delta 输出。
+    if (typeof delta.content === 'string' && delta.content.length > 0) {
+      thinkingBuf = yield* this.flushThinking(thinkingBuf);
+      yield { type: 'text_delta', delta: delta.content };
+    }
+
+    if (delta.tool_calls && delta.tool_calls.length > 0) {
+      thinkingBuf = yield* this.flushThinking(thinkingBuf);
+      yield* this.collectToolCallDeltas(delta.tool_calls, activeToolCalls);
+    }
+    return thinkingBuf;
+  }
+
   /**
    * 发起流式 chat.completions 请求，把 delta 折叠为统一事件。
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
@@ -84,7 +132,7 @@ export class ChatAdapter implements ModelAdapter {
     let receivedFinish = false;
 
     // 未完成的工具调用按 delta 的 index 聚合；started 记录是否已发出 tool_call_start。
-    const activeToolCalls = new Map<number, { id: string; name: string; rawArgs: string; started: boolean }>();
+    const activeToolCalls = new Map<number, PendingChatCall>();
     // 推理文本先累积在这里，遇到正文或工具调用时才输出 thinking_done，保证每段思考只结束一次。
     let thinkingBuf = '';
 
@@ -109,14 +157,7 @@ export class ChatAdapter implements ModelAdapter {
 
         // 缓存命中与推理 token 字段为可选，存在时才覆盖。
         if (chunk.usage) {
-          usage.inputTokens = chunk.usage.prompt_tokens ?? usage.inputTokens;
-          usage.outputTokens = chunk.usage.completion_tokens ?? usage.outputTokens;
-          if (chunk.usage.prompt_tokens_details?.cached_tokens !== undefined) {
-            usage.cacheReadTokens = chunk.usage.prompt_tokens_details.cached_tokens;
-          }
-          if (chunk.usage.completion_tokens_details?.reasoning_tokens !== undefined) {
-            usage.reasoningTokens = chunk.usage.completion_tokens_details.reasoning_tokens;
-          }
+          this.applyUsage(usage, chunk.usage);
           usageReported = true;
           yield { type: 'usage', usage: normalizeUsage(usage, this.protocol) };
         }
@@ -130,64 +171,57 @@ export class ChatAdapter implements ModelAdapter {
           yield contentFilterError(usageReported ? usage : undefined, this.protocol);
           return;
         }
-        const delta = choice.delta as ChatCompletionChunk.Choice.Delta & {
-          reasoning_content?: string | null;
-          reasoning?: string | null;
-        };
-
-        // 推理字段名不统一：reasoning_content（DeepSeek 等）与 reasoning（部分兼容接口）都做兼容。
-        const reasoningPiece = delta.reasoning_content ?? delta.reasoning;
-        if (typeof reasoningPiece === 'string' && reasoningPiece.length > 0) {
-          thinkingBuf += reasoningPiece;
-          yield { type: 'thinking_delta', delta: reasoningPiece };
-        }
-
-        // 正文开始前先结束推理段，保证 thinking_done 先于 text_delta 输出。
-        if (typeof delta.content === 'string' && delta.content.length > 0) {
-          thinkingBuf = yield* this.flushThinking(thinkingBuf);
-          yield { type: 'text_delta', delta: delta.content };
-        }
-
-        if (delta.tool_calls && delta.tool_calls.length > 0) {
-          thinkingBuf = yield* this.flushThinking(thinkingBuf);
-          yield* this.collectToolCallDeltas(delta.tool_calls, activeToolCalls);
-        }
-
-        // 将 Chat 的 finish_reason 映射为统一的 stopReason。
+        thinkingBuf = yield* this.consumeDelta(choice.delta, thinkingBuf, activeToolCalls);
         if (choice.finish_reason) {
           receivedFinish = true;
-        }
-        if (choice.finish_reason === 'tool_calls') {
-          stopReason = 'tool_use';
-        } else if (choice.finish_reason === 'length') {
-          stopReason = 'max_tokens';
-        } else if (choice.finish_reason === 'stop') {
-          stopReason = 'end_turn';
+          stopReason = this.chatStopReason(choice.finish_reason) ?? stopReason;
         }
       }
 
       // 流结束时仍有未输出的推理文本（例如只有推理没有正文），在此补发 thinking_done。
       yield* this.flushThinking(thinkingBuf);
-      if (activeToolCalls.size > 0) {
+      const hasTools = activeToolCalls.size > 0;
+      if (hasTools) {
         yield* this.finishToolCalls(activeToolCalls);
-        // 部分兼容接口不返回 finish_reason=tool_calls，有工具调用时兜底为 tool_use。
-        if (stopReason === 'end_turn') {
-          stopReason = 'tool_use';
-        }
       }
-      if (request.signal?.aborted) {
-        stopReason = 'aborted';
-      }
-
       yield {
         type: 'done',
-        stopReason: receivedFinish || stopReason === 'aborted' ? stopReason : 'incomplete',
+        stopReason: this.finalStopReason(stopReason, {
+          hasTools,
+          receivedFinish,
+          aborted: request.signal?.aborted === true,
+        }),
         usage: normalizeUsage(usage, this.protocol),
         usageReported,
       };
     } catch (err) {
       // 中止导致的异常视为正常结束；其他异常转为可重试的 error 事件。
       yield* finishStreamOnError(err, request.signal, usage, usageReported, this.protocol, 'CHAT_STREAM_ERROR');
+    }
+  }
+
+  private finalStopReason(
+    reason: 'end_turn' | 'tool_use' | 'max_tokens' | 'aborted',
+    { hasTools, receivedFinish, aborted }: { hasTools: boolean; receivedFinish: boolean; aborted: boolean }
+  ): 'end_turn' | 'tool_use' | 'max_tokens' | 'aborted' | 'incomplete' {
+    if (aborted || reason === 'aborted') {
+      return 'aborted';
+    }
+    if (!receivedFinish) {
+      return 'incomplete';
+    }
+    // 部分兼容接口不返回 finish_reason=tool_calls，有工具调用时兜底为 tool_use。
+    return hasTools && reason === 'end_turn' ? 'tool_use' : reason;
+  }
+
+  private chatStopReason(reason: string): 'tool_use' | 'max_tokens' | 'end_turn' | undefined {
+    switch (reason) {
+      case 'tool_calls':
+        return 'tool_use';
+      case 'length':
+        return 'max_tokens';
+      case 'stop':
+        return 'end_turn';
     }
   }
 
@@ -245,29 +279,34 @@ export class ChatAdapter implements ModelAdapter {
     return '';
   }
 
+  private collectCall(active: Map<number, PendingChatCall>, tc: ChatCompletionChunk.Choice.Delta.ToolCall) {
+    const idx = tc.index ?? 0;
+    let entry = active.get(idx);
+    if (!entry) {
+      // id 可能缺失，留空等待后续分片补全；只有流结束时仍缺失才生成本地兜底 id。
+      entry = { id: tc.id || '', name: tc.function?.name || '', rawArgs: '', started: false };
+      active.set(idx, entry);
+    } else {
+      if (tc.id && !entry.id) {
+        entry.id = tc.id;
+      }
+      if (tc.function?.name && !entry.name) {
+        entry.name = tc.function.name;
+      }
+    }
+    return entry;
+  }
+
   /**
    * 按 index 聚合工具调用分片。id 和名称可能晚于参数到达，
    * 所以 start 推迟到两者都齐备时才发，此前的参数先暂存，start 发出后立即补发。
    */
   private *collectToolCallDeltas(
     deltas: ChatCompletionChunk.Choice.Delta.ToolCall[],
-    active: Map<number, { id: string; name: string; rawArgs: string; started: boolean }>
+    active: Map<number, PendingChatCall>
   ): Generator<ModelStreamEvent> {
     for (const tc of deltas) {
-      const idx = tc.index ?? 0;
-      let entry = active.get(idx);
-      if (!entry) {
-        // id 可能缺失，留空等待后续分片补全；只有流结束时仍缺失才生成本地兜底 id。
-        entry = { id: tc.id || '', name: tc.function?.name || '', rawArgs: '', started: false };
-        active.set(idx, entry);
-      } else {
-        if (tc.id && !entry.id) {
-          entry.id = tc.id;
-        }
-        if (tc.function?.name && !entry.name) {
-          entry.name = tc.function.name;
-        }
-      }
+      const entry = this.collectCall(active, tc);
 
       // 名称与真实 id 都到达才发 tool_call_start，保证 start / delta / done 使用同一个 id。
       if (!entry.started && entry.name && entry.id) {
@@ -290,9 +329,7 @@ export class ChatAdapter implements ModelAdapter {
   }
 
   /** 流结束时补齐未完成的工具调用：缺 id 的生成兜底 id，未发过 start 的补发，最后输出 tool_call_done。 */
-  private *finishToolCalls(
-    active: Map<number, { id: string; name: string; rawArgs: string; started: boolean }>
-  ): Generator<ModelStreamEvent> {
+  private *finishToolCalls(active: Map<number, PendingChatCall>): Generator<ModelStreamEvent> {
     // 按 index 排序，保证顺序与模型产出一致。
     const ordered = Array.from(active.entries())
       .sort((a, b) => a[0] - b[0])

@@ -1,5 +1,5 @@
 import type { ModelSelection, PublicSubagentDefinition, ToolContext, ToolDefinition } from '#agent/protocol/types.ts';
-import { toPublicModelSelection } from '#agent/governance/modes/mode-config-schema.ts';
+import { toPublicModelSelection } from '#agent/core/mode-config-schema.ts';
 import type { BranchGovernanceState } from '#agent/governance/branch-state.ts';
 import type { CatalogRegistry } from '#agent/governance/catalog/registry.ts';
 import {

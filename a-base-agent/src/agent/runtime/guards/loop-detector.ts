@@ -39,12 +39,7 @@ export class LoopDetector {
     if (this.config.enabled === false) {
       return;
     }
-    const {
-      repeatWarnThreshold = 3,
-      repeatStopThreshold = 5,
-      errorStreakWarnThreshold = 4,
-      errorStreakStopThreshold = 6,
-    } = this.config;
+    const { repeatWarnThreshold = 3, repeatStopThreshold = 5 } = this.config;
     const observations = tools.map(({ name, input, result }) => ({
       name,
       result,
@@ -68,6 +63,11 @@ export class LoopDetector {
       }
     }
     this.previous = next;
+    return this.observeErrorStreak(tools) ?? warning;
+  }
+
+  private observeErrorStreak(tools: ReadonlyArray<ToolObservation>): Decision | undefined {
+    const { errorStreakWarnThreshold = 4, errorStreakStopThreshold = 6 } = this.config;
     this.allErrors = tools.length && tools.every(({ result }) => result.isError) ? this.allErrors + 1 : 0;
     const stop = this.allErrors >= errorStreakStopThreshold;
     if (stop || this.allErrors === errorStreakWarnThreshold) {
@@ -77,6 +77,5 @@ export class LoopDetector {
         stop,
       };
     }
-    return warning;
   }
 }

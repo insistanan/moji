@@ -11,23 +11,70 @@ function extractCandidateTags(skill: SkillDefinition): string[] {
   return tokenizeHybrid(`${skill.name} ${skill.description}`).slice(0, 6);
 }
 
-function inferBestCategory(candidate: SkillDefinition, existing: CatalogEntry[], existingCategories: string[]): string {
-  if (existingCategories.length === 0) {
-    return 'general';
+function inferBestCategory(candidate: SkillDefinition, existing: CatalogEntry[]): string {
+  const byCategory = new Map<string, string[]>();
+  for (const entry of existing) {
+    let corpus = byCategory.get(entry.category);
+    if (!corpus) {
+      corpus = [entry.category];
+      byCategory.set(entry.category, corpus);
+    }
+    corpus.push(entry.name, ...entry.tags, entry.description);
   }
   const candText = `${candidate.name} ${candidate.description} ${(candidate.tags ?? []).join(' ')}`;
   let bestCat = 'general';
   let bestScore = 0;
-  for (const cat of existingCategories) {
-    const catEntries = existing.filter((e) => e.category === cat);
-    const catCorpus = [cat, ...catEntries.flatMap((e) => [e.name, ...e.tags, e.description])].join(' ');
-    const sim = computeTextSimilarity(candText, catCorpus);
+  for (const [cat, corpus] of byCategory) {
+    const sim = computeTextSimilarity(candText, corpus.join(' '));
     if (sim > bestScore) {
       bestScore = sim;
       bestCat = cat;
     }
   }
   return bestScore >= 0.18 ? bestCat : 'general';
+}
+
+function assessConflict(
+  candidate: SkillDefinition,
+  other: CatalogEntry,
+  normalizedCat: string,
+  tagSim: number,
+  combinedSim: number
+): SkillImportAnalysis['conflicts'][number] | undefined {
+  const explicitConflict =
+    candidate.conflictsWith?.includes(other.name) ||
+    other.conflictsWith.includes(candidate.name) ||
+    (Boolean(candidate.mutexGroup) && candidate.mutexGroup === other.mutexGroup);
+  const common = {
+    kind: other.kind === 'tool' ? ('tool' as const) : ('skill' as const),
+    name: other.name,
+    category: other.category,
+    similarity: combinedSim,
+  };
+  if (explicitConflict) {
+    return { ...common, relation: 'explicit_conflict', reason: `显式声明了互斥组或 conflictsWith 冲突。` };
+  }
+  if (combinedSim >= 0.72) {
+    return {
+      ...common,
+      relation: 'duplicate_candidate',
+      reason: `名称/描述/标签高度重叠（相似度 ${(combinedSim * 100).toFixed(0)}%），疑似重复或升级替代版本。`,
+    };
+  }
+  if (combinedSim >= 0.42 || (other.category === normalizedCat && tagSim >= 0.4)) {
+    return {
+      ...common,
+      relation: 'mutex_candidate',
+      reason: `同领域功能相近（相似度 ${(combinedSim * 100).toFixed(0)}%），建议归入同一 mutexGroup 避免检索时随机摇摆。`,
+    };
+  }
+  if (combinedSim >= 0.25) {
+    return {
+      ...common,
+      relation: 'similar',
+      reason: `存在一定语义/标签交叠（相似度 ${(combinedSim * 100).toFixed(0)}%）。`,
+    };
+  }
 }
 
 /**
@@ -39,16 +86,14 @@ export function analyzeSkillImport(candidate: SkillDefinition, entries: CatalogE
   const security: SkillSecurityReport = auditSkillSecurity(candidate);
   const existingEntries = entries.filter((e) => (e.kind === 'skill' || e.kind === 'tool') && e.name !== candidate.name);
 
-  const existingCategories = Array.from(new Set(existingEntries.map((e) => e.category)));
-  const normalizedCat = candidate.category?.trim() || inferBestCategory(candidate, existingEntries, existingCategories);
+  const normalizedCat = candidate.category?.trim() || inferBestCategory(candidate, existingEntries);
   const candidateTags = normalizeTags(candidate.tags ?? extractCandidateTags(candidate));
 
   // 局部切片：优先只对比同分类或至少有 1 个重合标签的既有项（无交集时兜底对比前 20 条）
-  const candidateTagSet = new Set(candidateTags.map((t) => t.toLowerCase()));
+  const candidateTagSet = new Set(candidateTags);
+  const categoryLower = normalizedCat.toLowerCase();
   const localSlice = existingEntries.filter(
-    (e) =>
-      e.category.toLowerCase() === normalizedCat.toLowerCase() ||
-      e.tags.some((t) => candidateTagSet.has(t.toLowerCase()))
+    (e) => e.category.toLowerCase() === categoryLower || e.tags.some((t) => candidateTagSet.has(t.toLowerCase()))
   );
   const comparePool = localSlice.length > 0 ? localSlice : existingEntries.slice(0, 20);
 
@@ -57,58 +102,17 @@ export function analyzeSkillImport(candidate: SkillDefinition, entries: CatalogE
   let suggestedMutexGroup = candidate.mutexGroup;
 
   for (const other of comparePool) {
-    const explicitConflict =
-      candidate.conflictsWith?.includes(other.name) ||
-      other.conflictsWith.includes(candidate.name) ||
-      (Boolean(candidate.mutexGroup) && candidate.mutexGroup === other.mutexGroup);
-
     const textSim = computeTextSimilarity(candText, `${other.name} ${other.description}`);
     const tagSim = computeJaccard(candidateTags, other.tags);
     const toolSim = computeJaccard(candidate.recommendedTools ?? [], other.recommendedTools);
     const combinedSim = Number((0.55 * textSim + 0.3 * tagSim + 0.15 * toolSim).toFixed(3));
-
-    if (explicitConflict) {
-      conflicts.push({
-        kind: other.kind === 'tool' ? 'tool' : 'skill',
-        name: other.name,
-        category: other.category,
-        similarity: combinedSim,
-        relation: 'explicit_conflict',
-        reason: `显式声明了互斥组或 conflictsWith 冲突。`,
-      });
-      if (!suggestedMutexGroup && other.mutexGroup) {
-        suggestedMutexGroup = other.mutexGroup;
-      }
-    } else if (combinedSim >= 0.72) {
-      conflicts.push({
-        kind: other.kind === 'tool' ? 'tool' : 'skill',
-        name: other.name,
-        category: other.category,
-        similarity: combinedSim,
-        relation: 'duplicate_candidate',
-        reason: `名称/描述/标签高度重叠（相似度 ${(combinedSim * 100).toFixed(0)}%），疑似重复或升级替代版本。`,
-      });
-    } else if (combinedSim >= 0.42 || (other.category === normalizedCat && tagSim >= 0.4)) {
-      conflicts.push({
-        kind: other.kind === 'tool' ? 'tool' : 'skill',
-        name: other.name,
-        category: other.category,
-        similarity: combinedSim,
-        relation: 'mutex_candidate',
-        reason: `同领域功能相近（相似度 ${(combinedSim * 100).toFixed(0)}%），建议归入同一 mutexGroup 避免检索时随机摇摆。`,
-      });
-      if (!suggestedMutexGroup) {
-        suggestedMutexGroup = other.mutexGroup ?? `slot:${normalizedCat}`;
-      }
-    } else if (combinedSim >= 0.25) {
-      conflicts.push({
-        kind: other.kind === 'tool' ? 'tool' : 'skill',
-        name: other.name,
-        category: other.category,
-        similarity: combinedSim,
-        relation: 'similar',
-        reason: `存在一定语义/标签交叠（相似度 ${(combinedSim * 100).toFixed(0)}%）。`,
-      });
+    const conflict = assessConflict(candidate, other, normalizedCat, tagSim, combinedSim);
+    if (!conflict) {
+      continue;
+    }
+    conflicts.push(conflict);
+    if (!suggestedMutexGroup) {
+      suggestedMutexGroup = suggestMutexGroup(conflict, other, normalizedCat);
     }
   }
 
@@ -120,4 +124,13 @@ export function analyzeSkillImport(candidate: SkillDefinition, entries: CatalogE
     conflicts: conflicts.slice(0, 8),
     security,
   };
+}
+
+function suggestMutexGroup(conflict: SkillImportAnalysis['conflicts'][number], other: CatalogEntry, category: string) {
+  if (conflict.relation === 'explicit_conflict' && other.mutexGroup) {
+    return other.mutexGroup;
+  }
+  if (conflict.relation === 'mutex_candidate') {
+    return other.mutexGroup ?? `slot:${category}`;
+  }
 }

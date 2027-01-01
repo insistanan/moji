@@ -148,39 +148,25 @@ function styleFlowchart(root, palette) {
   }
 }
 
-function cleanDiagram(svg, palette) {
-  const invalid = new Error('图表包含不支持的内容或尺寸过大。');
-  if (typeof svg !== 'string' || svg.length > 800000 || /<!DOCTYPE|<\?/i.test(svg)) {
-    throw invalid;
-  }
-  const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
-  const namespace = 'http://www.w3.org/2000/svg';
-  if (root.localName !== 'svg' || root.namespaceURI !== namespace) {
-    throw invalid;
-  }
-  const tags = new Set(
-    'svg g defs path marker polygon polyline rect circle ellipse line text tspan title desc clipPath linearGradient radialGradient stop pattern'.split(
-      ' '
-    )
-  );
-  const attributes = new Set(
-    (
-      'id viewBox x y x1 x2 y1 y2 width height d points transform rx ry r cx cy dx dy rotate ' +
-      'markerWidth markerHeight markerUnits refX refY orient preserveAspectRatio stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity ' +
-      'fill-opacity fill-rule opacity text-anchor dominant-baseline alignment-baseline font-family font-size font-style font-weight letter-spacing text-decoration textLength lengthAdjust ' +
-      'offset stop-color stop-opacity gradientUnits gradientTransform patternUnits patternTransform color paint-order vector-effect'
-    ).split(' ')
-  );
-  const paint = new Set(['fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end', 'clip-path']);
-  const nodes = [root, ...root.querySelectorAll('*')];
-  if (nodes.length > 6000) {
-    throw invalid;
-  }
-  if (root.classList.contains('mermaid-flowchart')) {
-    styleFlowchart(root, palette);
-  }
+const diagramNamespace = 'http://www.w3.org/2000/svg';
+const diagramTags = new Set(
+  'svg g defs path marker polygon polyline rect circle ellipse line text tspan title desc clipPath linearGradient radialGradient stop pattern'.split(
+    ' '
+  )
+);
+const diagramAttributes = new Set(
+  (
+    'id viewBox x y x1 x2 y1 y2 width height d points transform rx ry r cx cy dx dy rotate ' +
+    'markerWidth markerHeight markerUnits refX refY orient preserveAspectRatio stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity ' +
+    'fill-opacity fill-rule opacity text-anchor dominant-baseline alignment-baseline font-family font-size font-style font-weight letter-spacing text-decoration textLength lengthAdjust ' +
+    'offset stop-color stop-opacity gradientUnits gradientTransform patternUnits patternTransform color paint-order vector-effect'
+  ).split(' ')
+);
+const diagramPaint = new Set(['fill', 'stroke', 'marker-start', 'marker-mid', 'marker-end', 'clip-path']);
+
+function sanitizeDiagramNodes(root, nodes) {
   for (const node of nodes) {
-    if (node.namespaceURI !== namespace || !tags.has(node.localName)) {
+    if (node.namespaceURI !== diagramNamespace || !diagramTags.has(node.localName)) {
       node.remove();
       continue;
     }
@@ -188,12 +174,16 @@ function cleanDiagram(svg, palette) {
       const { name, value } = attr;
       const local = /^url\(#([\w.-]+)\)$/.exec(value);
       const reference = local && root.ownerDocument.getElementById(local[1]);
-      const safePaint = paint.has(name) && (reference || /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% ]+\))$/i.test(value));
-      if (!safePaint && (!attributes.has(name) || /url\s*\(|[\\<>]|\/\*/i.test(value))) {
+      const safePaint =
+        diagramPaint.has(name) && (reference || /^(?:#[\da-f]{3,8}|[a-z]+|rgba?\([\d.,% ]+\))$/i.test(value));
+      if (!safePaint && (!diagramAttributes.has(name) || /url\s*\(|[\\<>]|\/\*/i.test(value))) {
         node.removeAttributeNode(attr);
       }
     }
   }
+}
+
+function diagramBounds(root, invalid) {
   const [x, y, width, height] = (root.getAttribute('viewBox') || '').trim().split(/[ ,]+/).map(Number);
   if (
     ![x, y, width, height].every(Number.isFinite) ||
@@ -204,9 +194,30 @@ function cleanDiagram(svg, palette) {
   ) {
     throw invalid;
   }
+  return { x, y, width, height };
+}
+
+function cleanDiagram(svg, palette) {
+  const invalid = new Error('图表包含不支持的内容或尺寸过大。');
+  if (typeof svg !== 'string' || svg.length > 800000 || /<!DOCTYPE|<\?/i.test(svg)) {
+    throw invalid;
+  }
+  const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== diagramNamespace) {
+    throw invalid;
+  }
+  const nodes = [root, ...root.querySelectorAll('*')];
+  if (nodes.length > 6000) {
+    throw invalid;
+  }
+  if (root.classList.contains('mermaid-flowchart')) {
+    styleFlowchart(root, palette);
+  }
+  sanitizeDiagramNodes(root, nodes);
+  const { x, y, width, height } = diagramBounds(root, invalid);
   root.setAttribute('width', String(width));
   root.setAttribute('height', String(height));
-  const rect = root.ownerDocument.createElementNS(namespace, 'rect');
+  const rect = root.ownerDocument.createElementNS(diagramNamespace, 'rect');
   for (const [name, value] of Object.entries({ x, y, width, height, fill: palette.surface })) {
     rect.setAttribute(name, String(value));
   }

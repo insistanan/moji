@@ -15,30 +15,17 @@ import {
   type ModelSelection,
   SqliteSessionRepository,
 } from '#agent/index.ts';
-import { agentErrorHandler, createAgentRouter } from '#server/agent-routes.ts';
-import { asyncRoute } from '#server/routes/helpers.ts';
-import { createSkillRouter } from '#server/routes/skills.ts';
+import { agentErrorHandler, asyncRoute, createAgentRouter, createSkillRouter } from '#server/index.ts';
 import { HOST_CALLBACK_TOKEN, HOST_CALLBACK_URL, SIDECAR_HOST, SIDECAR_PORT, envInt } from './config.ts';
 import { registerConversationHints } from './conversation-hints.ts';
 import { createWorkspaceTools } from './workspace-tools.ts';
 import { registerMessageImages, uploadAliases } from './message-images.ts';
 import { buildHostEnvironmentPrompt, HOST_BASE_SYSTEM_PROMPT, SIDE_SESSION_CONTEXT_PROMPT } from './prompts.ts';
 import { hostEnvironment } from './host-environment.ts';
-async function startSidecar(): Promise<void> {
-  if (!HOST_CALLBACK_TOKEN) {
-    throw new Error(
-      '缺少宿主回调令牌，请创建 hosts/go-app/.callback-token，或设置与 Go 宿主相同的 HOST_CALLBACK_TOKEN'
-    );
-  }
-  const repo = new SqliteSessionRepository(process.env.AGENT_DB_PATH ?? './data/go-sidecar.db');
-  const blobStore = new BlobStore(process.env.AGENT_BLOBS_DIR ?? './data/blobs');
 
-  // 配置缺失显式报错，不创建或读取底座测试模型目录。
-  const resolveModel = createPassthroughModelResolver();
-  const runRequest = new AsyncLocalStorage<{ sessionId: string; structured: boolean; uploadCount?: number }>();
-  const approvalModel = new AsyncLocalStorage<{ primary?: ModelSelection; fallback?: ModelSelection }>();
+function createWorkspaceMcp() {
   const url = process.env.GO_MCP_URL;
-  const mcp = url
+  return url
     ? createMcpToolSourceExtension<Record<string, unknown>>({
         serverId: 'workspace',
         transport: createMcpHttpTransport({
@@ -48,21 +35,32 @@ async function startSidecar(): Promise<void> {
         onRefreshError: (error) => console.error('MCP 工具刷新失败', error),
       })
     : undefined;
-  const resolveWorkspaceSessionId = async (id: string): Promise<string> => {
-    let current = id;
-    const seen = new Set<string>();
-    while (!seen.has(current)) {
-      seen.add(current);
-      const record = await repo.getSession(current);
-      const next = record?.subagent?.rootSessionId ?? record?.side?.rootSessionId;
-      if (!next || next === current) {
-        return current;
-      }
-      current = next;
+}
+
+async function workspaceContext(repo: SqliteSessionRepository, id: string) {
+  const session = await repo.getSession(id);
+  let current = id;
+  let record = session;
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const next = record?.subagent?.rootSessionId ?? record?.side?.rootSessionId;
+    if (!next || next === current) {
+      return { session, workspaceSessionId: current };
     }
-    return current;
-  };
-  const workspaceTools = createWorkspaceTools(resolveWorkspaceSessionId);
+    current = next;
+    record = await repo.getSession(current);
+  }
+  throw new Error('会话的工作区归属存在循环引用');
+}
+
+async function createSidecarRuntime(repo: SqliteSessionRepository, blobStore: BlobStore) {
+  // 配置缺失显式报错，不创建或读取底座测试模型目录。
+  const resolveModel = createPassthroughModelResolver();
+  const runRequest = new AsyncLocalStorage<{ sessionId: string; structured: boolean; uploadCount?: number }>();
+  const approvalModel = new AsyncLocalStorage<{ primary?: ModelSelection; fallback?: ModelSelection }>();
+  const mcp = createWorkspaceMcp();
+  const workspaceTools = createWorkspaceTools(async (id) => (await workspaceContext(repo, id)).workspaceSessionId);
 
   const kernel = await createAgentKernel({
     repo,
@@ -115,9 +113,8 @@ async function startSidecar(): Promise<void> {
       if (!meta) {
         return;
       }
-      const workspaceSessionId = await resolveWorkspaceSessionId(meta.sessionId);
+      const { session, workspaceSessionId } = await workspaceContext(repo, meta.sessionId);
       const info = await hostEnvironment(workspaceSessionId, meta.runId);
-      const session = await repo.getSession(meta.sessionId);
       const sideNote = session?.side ? `\n${SIDE_SESSION_CONTEXT_PROMPT}` : '';
       const request = runRequest.getStore();
       if (!info.webOnly || !request || request.sessionId !== meta.sessionId || request.structured) {
@@ -150,11 +147,12 @@ async function startSidecar(): Promise<void> {
       maxTotalTokens: envInt('AGENT_MAX_TOTAL_TOKENS', 0),
     },
   });
+  return { repo, blobStore, kernel, mcp, runRequest, approvalModel };
+}
 
-  const app = express();
-  app.use(express.json({ limit: Infinity }));
-  registerConversationHints(app, repo, kernel);
-  registerMessageImages(app, repo, blobStore);
+type SidecarRuntime = Awaited<ReturnType<typeof createSidecarRuntime>>;
+
+function registerRequestContext(app: express.Express, { runRequest, approvalModel }: SidecarRuntime) {
   app.post(['/api/sessions/:id/runs', '/api/sessions/:id/interrupt'], (req, _res, next) => {
     const body = req.body;
     const uploadCount = body?.existingUserMessageId
@@ -169,6 +167,9 @@ async function startSidecar(): Promise<void> {
   app.post('/api/runs/:runId/approve', (req, _res, next) => {
     approvalModel.run({ primary: req.body?.approvalModel, fallback: req.body?.fallbackModel }, () => next());
   });
+}
+
+function registerModeRoutes(app: express.Express, { kernel, repo, mcp }: SidecarRuntime) {
   app.post(
     '/api/sessions/:id/mode',
     asyncRoute(async (req, res) => {
@@ -235,6 +236,16 @@ async function startSidecar(): Promise<void> {
       });
     })
   );
+}
+
+function createSidecarApp(runtime: SidecarRuntime) {
+  const { kernel, repo, mcp, blobStore } = runtime;
+  const app = express();
+  app.use(express.json({ limit: Infinity }));
+  registerConversationHints(app, repo, kernel);
+  registerMessageImages(app, repo, blobStore);
+  registerRequestContext(app, runtime);
+  registerModeRoutes(app, runtime);
   app.get('/api/artifacts/:id', (req, res) => {
     const offset = Number(req.query.offset ?? 0);
     if (!Number.isSafeInteger(offset) || offset < 0) {
@@ -258,7 +269,10 @@ async function startSidecar(): Promise<void> {
   app.use(createSkillRouter(kernel.skills));
   app.use(createAgentRouter(kernel.service));
   app.use(agentErrorHandler);
+  return app;
+}
 
+function listen(app: express.Express, { kernel, repo }: SidecarRuntime) {
   const managed = process.env.GO_HOST_MANAGED === '1';
   const server = app.listen(SIDECAR_PORT, SIDECAR_HOST, () => {
     const address = server.address();
@@ -311,6 +325,18 @@ async function startSidecar(): Promise<void> {
     process.stdin.once('end', stop);
     process.stdin.resume();
   }
+}
+
+async function startSidecar(): Promise<void> {
+  if (!HOST_CALLBACK_TOKEN) {
+    throw new Error(
+      '缺少宿主回调令牌，请创建 hosts/go-app/.callback-token，或设置与 Go 宿主相同的 HOST_CALLBACK_TOKEN'
+    );
+  }
+  const repo = new SqliteSessionRepository(process.env.AGENT_DB_PATH ?? './data/go-sidecar.db');
+  const blobStore = new BlobStore(process.env.AGENT_BLOBS_DIR ?? './data/blobs');
+  const runtime = await createSidecarRuntime(repo, blobStore);
+  listen(createSidecarApp(runtime), runtime);
 }
 
 startSidecar().catch((err) => {

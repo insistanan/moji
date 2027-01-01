@@ -103,6 +103,25 @@ function createAttemptOutput(adapter: ModelAdapter) {
   const openCalls = new Map<string, ToolCallBlock>();
   let thinking: Extract<ContentBlock, { type: 'thinking' }> | undefined;
 
+  function appendThinking(event: Extract<ModelStreamEvent, { type: 'thinking_delta' | 'thinking_done' }>): boolean {
+    if (event.type === 'thinking_delta' ? !event.delta : !event.thinking && !event.opaque && !event.signature) {
+      return false;
+    }
+    if (!thinking) {
+      thinking = { type: 'thinking', thinking: '' };
+      blocks.push(thinking);
+    }
+    if (event.type === 'thinking_delta') {
+      thinking.thinking += event.delta;
+      return true;
+    }
+    thinking.thinking = event.thinking;
+    thinking.opaque =
+      event.opaque ?? (event.signature ? { protocol: adapter.protocol, signature: event.signature } : undefined);
+    thinking = undefined;
+    return true;
+  }
+
   function append(event: ModelStreamEvent): boolean {
     switch (event.type) {
       case 'text_delta': {
@@ -118,24 +137,8 @@ function createAttemptOutput(adapter: ModelAdapter) {
         return true;
       }
       case 'thinking_delta':
-      case 'thinking_done': {
-        if (event.type === 'thinking_delta' ? !event.delta : !event.thinking && !event.opaque && !event.signature) {
-          return false;
-        }
-        if (!thinking) {
-          thinking = { type: 'thinking', thinking: '' };
-          blocks.push(thinking);
-        }
-        if (event.type === 'thinking_delta') {
-          thinking.thinking += event.delta;
-          return true;
-        }
-        thinking.thinking = event.thinking;
-        thinking.opaque =
-          event.opaque ?? (event.signature ? { protocol: adapter.protocol, signature: event.signature } : undefined);
-        thinking = undefined;
-        return true;
-      }
+      case 'thinking_done':
+        return appendThinking(event);
       case 'tool_call_start':
         openCalls.set(event.id, { type: 'tool_call', id: event.id, name: event.name, input: {} });
         return true;
@@ -164,13 +167,20 @@ function createAttemptOutput(adapter: ModelAdapter) {
   return { blocks, append };
 }
 
-async function streamAttempt<TState>(
+interface AttemptState {
+  output: ReturnType<typeof createAttemptOutput>;
+  emittedOutput: boolean;
+  failure?: ModelFailure;
+  stopReason: StreamResult['stopReason'];
+  usage?: TokenUsage;
+  usageComplete: boolean;
+}
+
+function createAttemptTimers<TState>(
   config: StreamConfig<TState>,
   params: StreamParams<TState>,
   request: ModelRequest
 ) {
-  const { adapter, runSignal, sessionId, runId, turnIndex } = params;
-  const startedAt = Date.now();
   const modelTimeoutMs = config.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
   const timeout = createTimeoutSignal(
     modelTimeoutMs,
@@ -186,41 +196,134 @@ async function streamAttempt<TState>(
         true
       )
   );
-  const attempt = combineAbortSignals([runSignal, timeout.signal, watchdog.signal]);
-  const output = createAttemptOutput(adapter);
-  let emittedOutput = false;
-  let failure: ModelFailure | undefined;
-  let stopReason: StreamResult['stopReason'] = 'incomplete';
-  let usage: TokenUsage | undefined;
-  let usageComplete = false;
+  const attempt = combineAbortSignals([params.runSignal, timeout.signal, watchdog.signal]);
+  return {
+    watchdog,
+    signal: attempt.signal,
+    cleanup() {
+      attempt.cleanup();
+      timeout.cleanup();
+      watchdog.clear();
+    },
+  };
+}
+
+function collectAttemptEvent(
+  state: AttemptState,
+  event: ModelStreamEvent,
+  adapter: ModelAdapter,
+  watchdog: ReturnType<typeof createStreamWatchdog>
+) {
+  if (event.type === 'error') {
+    state.failure = event.error;
+    if (event.usage) {
+      state.usage = normalizeUsage(event.usage, adapter.protocol);
+    }
+    return 'stop';
+  }
+  if (state.output.append(event)) {
+    state.emittedOutput = true;
+    watchdog.arm('idle');
+  } else if (event.type !== 'usage' && event.type !== 'done') {
+    // 空增量不推进输出，也不能清除客户端的重试状态。
+    return 'skip';
+  }
+  if (event.type === 'usage' || (event.type === 'done' && event.usageReported !== false)) {
+    const usage = normalizeUsage(event.usage, adapter.protocol);
+    state.usage = usage;
+    state.usageComplete =
+      event.type === 'done' && usageTokens(usage) > 0 && (!state.emittedOutput || usage.outputTokens > 0);
+  }
+  if (event.type === 'done') {
+    state.stopReason = event.stopReason;
+    watchdog.clear();
+  }
+  return 'emit';
+}
+
+function resolveAttemptOutcome(state: AttemptState, runSignal: AbortSignal, signal: AbortSignal) {
+  const { stopReason } = state;
+  if (runSignal.aborted) {
+    state.stopReason = 'aborted';
+    state.failure = undefined;
+  } else if (signal.reason instanceof RuntimeFailure) {
+    state.failure = signal.reason;
+  } else if (!state.failure && (stopReason === 'incomplete' || stopReason === 'aborted')) {
+    state.failure = {
+      code: 'MODEL_STREAM_INCOMPLETE',
+      message:
+        stopReason === 'aborted' ? 'Model stream aborted upstream' : 'Model stream ended without a complete response',
+    };
+  }
+}
+
+function recordAttempt<TState>(
+  config: StreamConfig<TState>,
+  params: StreamParams<TState>,
+  request: ModelRequest,
+  state: AttemptState,
+  startedAt: number
+) {
+  const { adapter, runSignal, sessionId, runId } = params;
+  const { output, stopReason, failure, usage, usageComplete } = state;
+  const estimatedOutputTokens = output.blocks.length
+    ? estimateMessageTokens({
+        id: '',
+        parentId: null,
+        sessionId,
+        role: 'assistant',
+        content: output.blocks,
+        createdAt: 0,
+      })
+    : 0;
+  const limitReached = stopReason === 'max_tokens';
+  return params.recordCall({
+    id: randomUUID(),
+    sessionId,
+    runId,
+    rootRunId: config.rootRunId ?? runId,
+    kind: 'primary',
+    model: request.model,
+    protocol: adapter.protocol,
+    status: runSignal.aborted ? 'cancelled' : failure || limitReached ? 'failed' : 'completed',
+    usage: usage && usageTokens(usage) > 0 ? usage : null,
+    usageComplete,
+    estimatedInputTokens: params.estimatedInputTokens,
+    estimatedOutputTokens,
+    maxOutputTokens: request.maxTokens ?? DEFAULT_OUTPUT_TOKENS,
+    startedAt,
+    endedAt: Date.now(),
+    error: failure?.message.slice(0, 500) ?? (limitReached ? 'Model response reached its output limit' : undefined),
+  });
+}
+
+async function streamAttempt<TState>(
+  config: StreamConfig<TState>,
+  params: StreamParams<TState>,
+  request: ModelRequest
+) {
+  const { adapter, runSignal, runId, turnIndex } = params;
+  const startedAt = Date.now();
+  const attempt = createAttemptTimers(config, params, request);
+  const state: AttemptState = {
+    output: createAttemptOutput(adapter),
+    emittedOutput: false,
+    stopReason: 'incomplete',
+    usageComplete: false,
+  };
   try {
-    watchdog.arm('first');
+    attempt.watchdog.arm('first');
     for await (const event of readModelEvents(adapter, request, attempt.signal)) {
       await yieldToIo(config.ioCheckpoint, attempt.signal);
       if (attempt.signal.aborted) {
         break;
       }
-      if (event.type === 'error') {
-        failure = event.error;
-        if (event.usage) {
-          usage = normalizeUsage(event.usage, adapter.protocol);
-        }
+      const action = collectAttemptEvent(state, event, adapter, attempt.watchdog);
+      if (action === 'stop') {
         break;
       }
-      if (output.append(event)) {
-        emittedOutput = true;
-        watchdog.arm('idle');
-      } else if (event.type !== 'usage' && event.type !== 'done') {
-        // 空增量没有推进输出，也不能清除客户端的重试状态。
+      if (action === 'skip') {
         continue;
-      }
-      if (event.type === 'usage' || (event.type === 'done' && event.usageReported !== false)) {
-        usage = normalizeUsage(event.usage, adapter.protocol);
-        usageComplete = event.type === 'done' && usageTokens(usage) > 0 && (!emittedOutput || usage.outputTokens > 0);
-      }
-      if (event.type === 'done') {
-        stopReason = event.stopReason;
-        watchdog.clear();
       }
       await params.emit({ type: 'model_stream', runId, turnIndex, event });
       if (event.type === 'done') {
@@ -228,54 +331,14 @@ async function streamAttempt<TState>(
       }
     }
   } catch (error) {
-    failure = { message: error instanceof Error ? error.message : String(error) };
+    state.failure = { message: error instanceof Error ? error.message : String(error) };
     throw error;
   } finally {
     attempt.cleanup();
-    timeout.cleanup();
-    watchdog.clear();
-    if (runSignal.aborted) {
-      stopReason = 'aborted';
-      failure = undefined;
-    } else if (attempt.signal.reason instanceof RuntimeFailure) {
-      failure = attempt.signal.reason;
-    } else if (!failure && (stopReason === 'incomplete' || stopReason === 'aborted')) {
-      failure = {
-        code: 'MODEL_STREAM_INCOMPLETE',
-        message:
-          stopReason === 'aborted' ? 'Model stream aborted upstream' : 'Model stream ended without a complete response',
-      };
-    }
-    const estimatedOutputTokens = output.blocks.length
-      ? estimateMessageTokens({
-          id: '',
-          parentId: null,
-          sessionId,
-          role: 'assistant',
-          content: output.blocks,
-          createdAt: 0,
-        })
-      : 0;
-    const limitReached = stopReason === 'max_tokens';
-    await params.recordCall({
-      id: randomUUID(),
-      sessionId,
-      runId,
-      rootRunId: config.rootRunId ?? runId,
-      kind: 'primary',
-      model: request.model,
-      protocol: adapter.protocol,
-      status: runSignal.aborted ? 'cancelled' : failure || limitReached ? 'failed' : 'completed',
-      usage: usage && usageTokens(usage) > 0 ? usage : null,
-      usageComplete,
-      estimatedInputTokens: params.estimatedInputTokens,
-      estimatedOutputTokens,
-      maxOutputTokens: request.maxTokens ?? DEFAULT_OUTPUT_TOKENS,
-      startedAt,
-      endedAt: Date.now(),
-      error: failure?.message.slice(0, 500) ?? (limitReached ? 'Model response reached its output limit' : undefined),
-    });
+    resolveAttemptOutcome(state, runSignal, attempt.signal);
+    await recordAttempt(config, params, request, state, startedAt);
   }
+  const { output, usage, stopReason, usageComplete, emittedOutput, failure } = state;
   const response: StreamResult = {
     assistantBlocks: output.blocks,
     turnUsage: usage ?? { inputTokens: 0, outputTokens: 0 },
@@ -283,6 +346,38 @@ async function streamAttempt<TState>(
     usageComplete,
   };
   return { response, emittedOutput, failure };
+}
+
+type RetryPlan = ReturnType<ReturnType<typeof createModelRetryPolicy>>;
+function streamFailure(failure: ModelFailure, plan: RetryPlan) {
+  const code =
+    failure instanceof RuntimeFailure
+      ? failure.code
+      : failure.code === 'MODEL_STREAM_INCOMPLETE'
+        ? 'MODEL_STREAM_INCOMPLETE'
+        : plan.reason === 'context_overflow'
+          ? 'MODEL_CONTEXT_OVERFLOW'
+          : 'MODEL_STREAM_ERROR';
+  return new RuntimeFailure(code, plan.message, plan.retryable, plan.canFallback, plan.canRecoverContext, plan.reason);
+}
+
+function retryRoom<TState>(params: StreamParams<TState>) {
+  const remaining = params.remainingTokens();
+  const room = remaining === undefined ? Infinity : remaining - params.estimatedInputTokens;
+  if (room < 1) {
+    throw new RuntimeFailure('TOKEN_BUDGET_EXCEEDED', 'Run token budget cannot fit a retry');
+  }
+  return room;
+}
+
+async function waitForRetry(sleep: typeof sleepWithAbort, delayMs: number, runSignal: AbortSignal) {
+  try {
+    await sleep(delayMs, runSignal);
+  } catch (error) {
+    if (!runSignal.aborted) {
+      throw error;
+    }
+  }
 }
 
 export async function streamTurnWithRetry<TState>(
@@ -308,22 +403,7 @@ export async function streamTurnWithRetry<TState>(
       return { ...response, stopReason: 'aborted' };
     }
     const plan = decide(failure, emittedOutput);
-    const code =
-      failure instanceof RuntimeFailure
-        ? failure.code
-        : failure.code === 'MODEL_STREAM_INCOMPLETE'
-          ? 'MODEL_STREAM_INCOMPLETE'
-          : plan.reason === 'context_overflow'
-            ? 'MODEL_CONTEXT_OVERFLOW'
-            : 'MODEL_STREAM_ERROR';
-    const error = new RuntimeFailure(
-      code,
-      plan.message,
-      plan.retryable,
-      plan.canFallback,
-      plan.canRecoverContext,
-      plan.reason
-    );
+    const error = streamFailure(failure, plan);
     const partial: StreamResult = { ...response, stopReason: 'incomplete', error };
     if (!plan.retry) {
       if (emittedOutput) {
@@ -337,25 +417,15 @@ export async function streamTurnWithRetry<TState>(
     if (runSignal.aborted) {
       break;
     }
-    const remaining = params.remainingTokens();
-    room = remaining === undefined ? Infinity : remaining - params.estimatedInputTokens;
-    if (room < 1) {
-      throw new RuntimeFailure('TOKEN_BUDGET_EXCEEDED', 'Run token budget cannot fit a retry');
-    }
+    room = retryRoom(params);
     await params.emit({
       type: 'model_retry',
       runId,
       turnIndex,
       ...plan.retry,
-      error: { code, message: plan.message, retryable: true, reason: plan.reason },
+      error: { code: error.code, message: plan.message, retryable: true, reason: plan.reason },
     });
-    try {
-      await sleep(plan.retry.delayMs, runSignal);
-    } catch (error) {
-      if (!runSignal.aborted) {
-        throw error;
-      }
-    }
+    await waitForRetry(sleep, plan.retry.delayMs, runSignal);
   }
   return { assistantBlocks: [], turnUsage: { inputTokens: 0, outputTokens: 0 }, stopReason: 'aborted' };
 }
