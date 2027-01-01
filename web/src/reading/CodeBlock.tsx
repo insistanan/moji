@@ -90,7 +90,7 @@ async function diagramSource(raw: string) {
     FORBID_TAGS: ['foreignObject', 'image', 'use', 'a', 'script', 'animate', 'set'],
     FORBID_ATTR: ['href', 'xlink:href'],
   });
-  const image = clean.firstElementChild;
+  const image = clean?.firstElementChild;
   if (!(image instanceof SVGSVGElement)) throw new Error('无法生成图表。');
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(image));
 }

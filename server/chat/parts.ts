@@ -18,6 +18,14 @@ export function userContent(message: InternalMessage) {
   return { text, images };
 }
 
+// 运行时异常会带英文前缀；网页正文缺失是搜索中的常见分支，交给模型换来源处理。
+function toolError(name: string, text: string) {
+  if (text.startsWith(`Tool "${name}" execution was denied by user.`)) return;
+  const message = text.replace(/^Tool execution threw error: /, '');
+  if (name === 'web_read' && message === '没有获取到网页正文') return;
+  return message.slice(0, 240);
+}
+
 export function parts(
   messages: InternalMessage[],
   handle?: (id: string) => DocumentHandle,
@@ -72,8 +80,8 @@ export function parts(
         continue;
       }
       if (block.isError) {
-        if (text.startsWith(`Tool "${block.toolName}" execution was denied by user.`)) continue;
-        append({ type: 'error', text: text.slice(0, 240) });
+        const message = toolError(block.toolName, text);
+        if (message) append({ type: 'error', text: message });
         continue;
       }
       try {

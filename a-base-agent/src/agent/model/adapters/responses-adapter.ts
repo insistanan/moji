@@ -1,5 +1,5 @@
 /** 请求使用 store: false，后续回合需要客户端回传本协议的加密推理内容和对应的 itemId。 */
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 import type {
   FunctionTool,
   ResponseInput,
@@ -36,14 +36,15 @@ export class ResponsesAdapter implements ModelAdapter {
   }
 
   /** 惰性创建 SDK 客户端；凭证由调用方注入，缺失时直接报错。 */
-  private getClient(): OpenAI {
+  private async getClient(): Promise<OpenAI> {
     if (!this.client) {
       const apiKey = this.apiKey;
       if (!apiKey) {
         throw new InvalidModelRequest('Responses 协议的 API Key 未配置。');
       }
       const rawUrl = this.baseURL;
-      this.client = new OpenAI({
+      const { default: OpenAI } = await import('openai');
+      this.client ??= new OpenAI({
         apiKey,
         baseURL: normalizeChatResponsesBaseURL(rawUrl),
         maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
@@ -57,7 +58,7 @@ export class ResponsesAdapter implements ModelAdapter {
    * 以 done 结束（携带 stopReason 与 usage）；response.failed 与 error 事件直接以 error 结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const client = this.getClient();
+    const client = await this.getClient();
 
     const instructions = joinSystemPrompts(request);
 

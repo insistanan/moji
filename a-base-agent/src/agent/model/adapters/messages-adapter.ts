@@ -1,5 +1,5 @@
 /** 同一接口可转发不同模型家族。只有双方家族已知且相同时，才能回放带签名的思考块。 */
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
 import type {
   ContentBlock,
   InternalMessage,
@@ -46,14 +46,15 @@ export class MessagesAdapter implements ModelAdapter {
   }
 
   /** 惰性创建 SDK 客户端；凭证由调用方注入，缺失时直接报错。 */
-  private getClient(): Anthropic {
+  private async getClient(): Promise<Anthropic> {
     if (!this.client) {
       const apiKey = this.apiKey;
       if (!apiKey) {
         throw new InvalidModelRequest('Anthropic 协议的 API Key 未配置。');
       }
       const rawUrl = this.baseURL;
-      this.client = new Anthropic({
+      const { default: Anthropic } = await import('@anthropic-ai/sdk');
+      this.client ??= new Anthropic({
         apiKey,
         baseURL: normalizeMessagesBaseURL(rawUrl),
         maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
@@ -68,7 +69,7 @@ export class MessagesAdapter implements ModelAdapter {
    * 最终以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const client = this.getClient();
+    const client = await this.getClient();
 
     // 只有标记了 cacheControl 的系统提示才加 ephemeral 缓存断点，保持 Prompt Cache 前缀稳定。
     const system: Anthropic.TextBlockParam[] = request.systemPrompts.map((s) => ({

@@ -14,6 +14,8 @@ export type RenderOptions = {
   assetUrl: (assetId: string) => string | undefined;
   /** 来源链接 ref → 公开来源；未提供的链接不渲染为可点击地址。 */
   sources: { ref: string; title: string; url: string }[];
+  /** 图表内容 id → 已编译为 data URL 的 SVG。 */
+  diagrams?: Map<string, string>;
   /** 节标题显示序号（索引页），默认关闭。 */
   numbered?: boolean;
 };
@@ -348,6 +350,25 @@ export class StoryRenderer {
         pre.append(h('code', undefined, item?.kind === 'code' ? item.code : ''));
         wrap.append(pre);
         return wrap;
+      }
+      case 'diagram': {
+        const item = this.content.get(node.content);
+        const src = this.options.diagrams?.get(node.content);
+        if (!src) throw new Error('图表无法显示，请修改图表内容后重试。');
+        const figure = h('figure', 'st-diagram');
+        if (node.size) figure.dataset.size = node.size;
+        const frame = h('div', 'st-diagram-frame');
+        // 图表 SVG 按页面色板的 paper 预渲染；深色/强调色场景里也保持同一底色。
+        frame.style.background = this.spec.art.palette.paper;
+        const img = document.createElement('img');
+        img.src = src;
+        img.alt = item?.kind === 'mermaid' ? item.alt : '图表';
+        img.loading = 'eager';
+        img.decoding = 'async';
+        frame.append(img);
+        figure.append(frame);
+        if (item?.kind === 'mermaid' && item.caption) figure.append(h('figcaption', undefined, item.caption));
+        return figure;
       }
       case 'list': {
         const list = h('ul', 'st-list');

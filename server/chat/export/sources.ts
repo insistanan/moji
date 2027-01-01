@@ -4,6 +4,7 @@ import { AgentServiceError } from '@agent/index.ts';
 import { imageId as IMAGE_ID } from '@shared/contracts.ts';
 import { webUrl } from '@shared/urls.ts';
 import type { ExportScope, PublicSource, SourceItem, SourceSet } from '@shared/export/protocol.ts';
+import { detectVisualClues } from '@shared/export/visuals.ts';
 const MAX_ITEMS = 300;
 const MAX_TOTAL = 360000;
 const SEGMENT = 1500;
@@ -131,6 +132,7 @@ export function buildSourceSet(
         return;
       }
       totalChars += chars;
+      const visuals = detectVisualClues(segment);
       items.push({
         ref: `t${++counters.t}`,
         kind: 'text',
@@ -138,6 +140,7 @@ export function buildSourceSet(
         title: role === '提问' ? '提问' : '回答',
         summary: excerptOf(segment),
         text: segment,
+        ...(visuals.length ? { visuals } : {}),
         messageId,
         block,
         segment: segmentIndex,
@@ -287,6 +290,7 @@ export function buildSourceSet(
             break;
           }
           totalChars += chars;
+          const visuals = detectVisualClues(segment);
           selectionItems.push({
             ref: `t${++counters.t}`,
             kind: 'text',
@@ -294,6 +298,7 @@ export function buildSourceSet(
             title: entry.role,
             summary: excerptOf(segment),
             text: segment,
+            ...(visuals.length ? { visuals } : {}),
             messageId,
             block: 0,
             segment: selectionItems.length,

@@ -1,6 +1,7 @@
 import type { PageSpec } from '@shared/export/page.ts';
 import type { ExportRecord, ExportVersionMeta, ExportError } from '@shared/export/protocol.ts';
 import { walkNodes, type ValidationIssue } from '@shared/export/validate.ts';
+import { detectVisualClues } from '@shared/export/visuals.ts';
 import { AgentServiceError } from '@agent/index.ts';
 import { revisionBrief, setOfBrief, validateOutput } from './output.ts';
 import { DESIGN_SYSTEM, REVISION_SYSTEM, designPrompt, mergeRevision, parseModelJson, revisePrompt } from './design.ts';
@@ -159,11 +160,13 @@ export function createJobs(
       return finishJob(record, job, { error: { code: 'NO_BRIEF', message: '缺少已确认的选材。', retryable: true } });
     const { allowedLinks, texts, images } = setOfBrief(brief);
     const hasImages = images.size > 0;
-    const hasData = brief.points.some((point) =>
-      point.materials.some(
-        (item) => item.text && /\d[\d.,%]*\s*(?:%|％|元|亿|万|人|次|个|年|月|日|ms|MB|GB|km|kg)/.test(item.text)
+    const clues = new Set(
+      brief.points.flatMap((point) =>
+        point.materials.flatMap((item) => (item.text ? detectVisualClues(item.text) : []))
       )
     );
+    const hasData = clues.has('data');
+    const hasStructure = clues.has('structure') || clues.has('timeline');
     const hasDialogue =
       brief.points.some((point) => point.materials.some((item) => item.role === '提问')) &&
       brief.points.some((point) => point.materials.some((item) => item.role === '回答'));
@@ -172,6 +175,7 @@ export function createJobs(
       hasData,
       hasDialogue,
       hasChoices: brief.points.length >= 2,
+      hasStructure,
       textOnly: !hasImages,
     });
     try {

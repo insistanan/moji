@@ -83,6 +83,7 @@ const article = z.object({
   text: z.string().optional(),
   raw_content: z.string().optional(),
 });
+export class ReadPageError extends Error {}
 function auth(c: SearchChannel): Record<string, string> {
   if (c.provider === 'exa') return { 'x-api-key': c.key };
   if (c.provider === 'brave') return { 'X-Subscription-Token': c.key };
@@ -185,10 +186,10 @@ export async function readPage(c: SearchChannel, url: string, signal: AbortSigna
       doc = pages.parse(await post('/contents', { ids: [url], text: true })).results[0];
       break;
     default:
-      throw new Error('当前渠道不支持提取正文');
+      throw new ReadPageError('当前渠道不支持提取正文');
   }
   const body = doc?.raw_content ?? doc?.text ?? doc?.content;
-  if (!body?.trim()) throw new Error('没有获取到网页正文');
+  if (!body?.trim()) throw new ReadPageError('没有获取到网页正文');
   const chars = Array.from(body);
   return { url, title: doc?.title, content: chars.slice(0, 16000).join(''), truncated: chars.length > 16000 };
 }

@@ -8,6 +8,7 @@ import type {
   PrepareRequest,
   ReproposeRequest,
 } from '@shared/export/protocol.ts';
+import { visualClueLabels } from '@shared/export/visuals.ts';
 import type { Kernel } from '../../agent.ts';
 import { selectedChat } from '../../config.ts';
 import { createCatalog, pickSources } from './catalog.ts';
@@ -105,6 +106,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         title: item.title,
         summary: item.summary,
         ...(item.text ? { preview: item.text.slice(0, 1500) } : {}),
+        ...(item.visuals?.length ? { visuals: item.visuals } : {}),
         ...(item.imageId ? { imageSrc: `/api/images/${item.imageId}` } : {}),
         selectable: item.selectable,
         fingerprint: item.fingerprint,
@@ -142,12 +144,13 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         truncated: !!set.truncated,
         note: set.note,
         nextCursor: next < items.length ? String(next) : undefined,
-        items: slice.map(({ ref, kind, role, title, summary, text }) => ({
+        items: slice.map(({ ref, kind, role, title, summary, text, visuals }) => ({
           ref,
           kind,
           role,
           title,
           summary,
+          ...(visuals?.length ? { visuals: visuals.map((clue) => visualClueLabels[clue]) } : {}),
           ...(input.refs?.length ? { text } : {}),
         })),
       };

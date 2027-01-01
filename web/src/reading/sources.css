@@ -152,6 +152,34 @@
 .result-external:hover {
   background: #e1ebde;
 }
+.result-collect {
+  position: absolute;
+  right: 44px;
+  top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 9px;
+  color: var(--green);
+  background: #edf3e9;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.result-collect:hover {
+  background: #dfe9da;
+}
+.result-collect svg {
+  width: 14px;
+  height: 14px;
+}
+.result-row:has(.result-collect) .result-main {
+  padding-right: 104px;
+}
+.result-row:has(.result-collect) .result-main small {
+  padding-right: 0;
+}
 .result-empty {
   font-size: 14px;
   color: var(--dim);
@@ -253,6 +281,24 @@ dialog.source-drawer::backdrop {
 .source-top a svg {
   width: 15px;
   height: 15px;
+}
+.paper-commands.source-commands {
+  padding: 6px 24px 0;
+  margin-bottom: 0;
+  border-bottom: none;
+}
+.source-commands button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--green);
+}
+.source-commands button:hover {
+  background: #e1ebde;
+}
+.source-commands svg {
+  width: 14px;
+  height: 14px;
 }
 .source-query {
   display: flex;

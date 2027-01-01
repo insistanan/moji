@@ -1,6 +1,7 @@
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { Fragment, useContext, useMemo, type ReactNode } from 'react';
 import { GitFork, Undo2 } from 'lucide-react';
-import { toolKind, type Page, type Settings, type UserMessage } from '@shared/contracts.ts';
+import { toolKind, type Page, type Reading, type Settings, type Source, type UserMessage } from '@shared/contracts.ts';
+import { webUrl } from '@shared/urls.ts';
 import { DocumentButton } from '../workbench/DocumentReader.tsx';
 import { Mark } from '../ui/Mark.tsx';
 import { Answer } from '../reading/Answer.tsx';
@@ -8,9 +9,9 @@ import { CopyButton } from '../reading/CopyButton.tsx';
 import { UserPictures } from '../reading/Pictures.tsx';
 import { ContentDesk } from '../reading/ContentDesk.tsx';
 import { SourceReader } from '../reading/Sources.tsx';
-import { groupSearch } from '../reading/searchGroups.ts';
+import { groupSearch, pageKey } from '../reading/searchGroups.ts';
 import { ObjectAction, kinds } from '../reading/Clip.tsx';
-import { ObjectGrip, asMaterial } from '../workbench/References.tsx';
+import { ObjectGrip, TransferContext, asMaterial } from '../workbench/References.tsx';
 import type { SearchGroup } from '../reading/searchGroups.ts';
 import { HtmlExport } from '../export/HtmlExport.tsx';
 import { ExportCard } from '../export/ExportCard.tsx';
@@ -61,11 +62,39 @@ export function Conversation({
   approve,
 }: Props) {
   const { id, parts, run: running, pending } = page;
+  const transfer = useContext(TransferContext);
   const imageApproval = pending && toolKind(pending.toolName) === 'image';
   const pendingKind = pending ? toolKind(pending.toolName) : undefined;
   const content = useMemo(() => groupSearch(parts, id), [parts, id]);
+  const readings = useMemo(() => {
+    const map = new Map<string, Reading>();
+    for (const part of parts) {
+      for (const reading of part.readings ?? []) {
+        const url = webUrl(reading.url);
+        if (url) map.set(pageKey(url), reading);
+      }
+    }
+    return map;
+  }, [parts]);
   const documents = useMemo(() => new Map(parts.flatMap((p) => p.type === 'user'
     ? (p.documents ?? []).map((doc) => [doc.id, doc] as const) : [])), [parts]);
+  function collectSource(group: SearchGroup, item: Source) {
+    const url = webUrl(item.url);
+    const reading = url && readings.get(pageKey(url));
+    const material = reading
+      ? {
+          session: id,
+          node: reading.node,
+          category: '网页',
+          title: reading.title,
+          body: `### ${reading.title}\n\n<${reading.url}>\n\n${reading.content}${reading.truncated ? '\n\n（节选）' : ''}`,
+        }
+      : {
+          ...asMaterial(id, { type: 'sources', messageId: group.messageId, items: [item] }),
+          title: item.title,
+        };
+    transfer?.('collect', material);
+  }
   function objectActions(index: number) {
     const part = page.parts[index];
     return (kind: keyof typeof kinds, body: string, title?: string) => (
@@ -85,15 +114,7 @@ export function Conversation({
   return (
     <>
       <SourceReader
-        actions={(group, item) => (
-          <ObjectGrip
-            explore={explore}
-            value={{
-              ...asMaterial(id, { type: 'sources', messageId: group.messageId, items: [item] }),
-              title: item.title,
-            }}
-          />
-        )}
+        collect={transfer ? collectSource : undefined}
         groups={content.groups}
         links={content.links}
       >

@@ -3,9 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { DOMParser, type Element as XmlElement, type Document as XmlDocument } from '@xmldom/xmldom';
-import { parseHTML } from 'linkedom';
-import sharp from 'sharp';
+import type { Element as XmlElement, Document as XmlDocument } from '@xmldom/xmldom';
 import { MB, validPath, raster } from '@shared/documents.ts';
 import { objectPath, previews, unpack, type Budget, type Member } from './archive.ts';
 
@@ -132,6 +130,7 @@ export async function visual(hash: string, page: number, pdf: boolean, max: numb
       await job.close();
     }
   } else {
+    const { default: sharp } = await import('sharp');
     const img = sharp(await readFile(objectPath(hash)), { limitInputPixels: 40_000_000 });
     if (region) {
       const { width, height } = await img.metadata();
@@ -153,7 +152,7 @@ export async function visual(hash: string, page: number, pdf: boolean, max: numb
   if (!region) await writeFile(cached, bytes, { mode: 0o600 });
   return bytes;
 }
-export function markup(
+export async function markup(
   file: Member,
   lookup: (path: string) => string | undefined,
   save: (data: Buffer) => string,
@@ -181,6 +180,7 @@ export function markup(
   }
   let text: string;
   if (/\.html?$/i.test(file.path)) {
+    const { parseHTML } = await import('linkedom');
     const { document } = parseHTML(source);
     document
       .querySelectorAll('script,style,iframe,object,embed,noscript,template,link,base,.moji-seal')
@@ -216,6 +216,7 @@ function elements(node: XmlDocument | XmlElement, tag: string) {
   return Array.from(node.getElementsByTagNameNS('*', tag));
 }
 export async function* office(file: Member, budget: Budget, warn: (s: string) => void) {
+  const { DOMParser } = await import('@xmldom/xmldom');
   const files = new Map((await unpack(file, budget, true)).map((m) => [m.path, m]));
   function xml(path: string) {
     const item = files.get(path);

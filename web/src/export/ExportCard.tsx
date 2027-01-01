@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, Eye, Sparkles } from 'lucide-react';
 import type { ChatChoice, Settings } from '@shared/contracts.ts';
 import type { ExportSummary } from '@shared/export/protocol.ts';
+import { visualClueLabels } from '@shared/export/visuals.ts';
 import { LazyStudio } from './LazyStudio.tsx';
 // 对话中的轻量导出卡片：展示待选要点、真实阶段与入口；点击后才加载作品编辑代码（ExportStudio）。
 // 卡片不执行作品脚本，也不在聊天窗口里渲染作品。
@@ -64,11 +65,18 @@ export function ExportCard({ sessionId, card, chat, settings, onOpenTextExport }
             <ul className="export-card-points">
               {(card.pointTitles ?? []).map((title, index) => {
                 const preferred = card.preferred?.includes(index) ?? true;
+                const clues = card.pointVisuals?.[index] ?? [];
+                const note = [
+                  card.subtitles?.[index] ?? '',
+                  clues.length ? `可图解：${clues.map((clue) => visualClueLabels[clue]).join('/')}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
                 return (
                   <li key={index} data-preferred={preferred}>
                     {preferred ? <Check aria-hidden="true" /> : <span className="export-card-box" aria-hidden="true" />}
                     <span>{title}</span>
-                    <small>{card.subtitles?.[index] ?? ''}</small>
+                    <small>{note}</small>
                   </li>
                 );
               })}

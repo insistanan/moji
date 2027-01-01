@@ -103,6 +103,32 @@ export const techniqueCards: TechniqueCard[] = [
     reference: 'Webflow · Scrollytelling Guide',
     sample: 'aligned-compare',
   },
+  {
+    id: 'data-story',
+    name: '数据故事',
+    fits: ['有数字、指标或表格的数据材料', '同一指标随时间或类别变化，需要让读者看清差异'],
+    needs: ['带出处、数值能在材料中找到的 table 或 stat 数据', '一个主要结论与明确的单位、口径'],
+    composition: '首屏只保留一个核心数字或图表，旁注写清口径与变化幅度；图表与结论同屏，其余证据按读序展开。',
+    motion: '切换数据系列或时间范围时只改变图表高亮与旁注，数字始终可见并按最终值直接显示。',
+    mobile: '图表全宽、标签保持水平；多系列时上下分图或横向滚动，摘要数字与结论保持在图上方。',
+    staticRead: '图表始终按最终数据渲染，替代文字与旁注写清单位、口径和结论，无 JS 也能读完。',
+    avoid: '编造数据或单位；用装饰性图表掩盖口径；只说“增长显著”却不给数值；把相关性写成因果。',
+    reference: 'Datawrapper · Data storytelling basics',
+    sample: 'data-story',
+  },
+  {
+    id: 'structure-diagram',
+    name: '结构图解',
+    fits: ['流程、步骤、层级、组件关系或消息链路', '需要让读者一眼看清先后与依赖'],
+    needs: ['材料中明确写出的节点与连接关系', '一段解释关键节点或取舍的短文'],
+    composition: '用一张 Mermaid 流程图或状态图作为视觉主角，节点只写短标签，关键分支旁用一句话写明含义。',
+    motion: '滚动或切换节点时高亮对应位置并带出说明，整图保持稳定。',
+    mobile: '图在窄屏可横向滚动或改为纵向布局，说明文字紧随图下，字号保持可读。',
+    staticRead: '图提供完整替代文字与节点说明，正文按顺序列出关键步骤与关系，无 JS 也能理解。',
+    avoid: '没有真实关系却硬画流程图；把整段文字塞进节点；用箭头暗示不存在的影响或因果。',
+    reference: 'Mermaid · Flowchart / State Diagram',
+    sample: 'structure-diagram',
+  },
 ];
 
 export function cardsFor(material: {
@@ -110,6 +136,7 @@ export function cardsFor(material: {
   hasData: boolean;
   hasDialogue: boolean;
   hasChoices: boolean;
+  hasStructure: boolean;
   textOnly: boolean;
 }) {
   const ids = new Set<string>();
@@ -120,7 +147,11 @@ export function cardsFor(material: {
     ids.add('caption-sync');
   }
   if (material.hasChoices) ids.add('dual-path');
-  if (material.hasData) ids.add('aligned-compare');
+  if (material.hasData) {
+    ids.add('aligned-compare');
+    ids.add('data-story');
+  }
+  if (material.hasStructure) ids.add('structure-diagram');
   return techniqueCards.filter((card) => ids.has(card.id));
 }
 

@@ -4,6 +4,9 @@
 !tsconfig.json
 !scripts/
 !scripts/build.mjs
+!scripts/runtime.mjs
+!scripts/package/
+!scripts/package/*.mjs
 !a-base-agent/
 !a-base-agent/package.json
 !a-base-agent/src/

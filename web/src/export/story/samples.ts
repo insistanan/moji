@@ -387,6 +387,13 @@ export const developerSample: PageSpec = {
       ref: 't4',
     },
     { id: 'dev-code', kind: 'code', language: 'ts', code: 'const ancestor = branch.slice(0, at + 1);\nconst fork = await session.fork({ leaf: node.id });', ref: 't4' },
+    {
+      id: 'dev-flow',
+      kind: 'mermaid',
+      code: 'flowchart LR\n  Q[提问] --> M[消息节点]\n  M --> F{是否分叉}\n  F -->|普通追问| N[追加到当前路径]\n  F -->|分叉| B[复制此前路径]\n  B --> N',
+      alt: '流程图：提问进入消息节点，普通追问追加到当前路径，分叉会先复制此前路径再追加',
+      caption: '消息进入树之后的两种走向',
+    },
     { id: 'dev-source-name', kind: 'text', role: 'note', text: '公开说明只来自已选材料，不包含本机路径、密钥或附件原件。', ref: 't4' },
   ],
   assets: [],
@@ -527,6 +534,28 @@ export const developerSample: PageSpec = {
             },
           },
         ],
+      },
+    },
+    {
+      id: 'flow',
+      name: '分叉走向',
+      intent: '用流程图看普通追问与分叉的分歧。',
+      background: 'paper',
+      pad: 'md',
+      layout: {
+        type: 'split',
+        ratio: 'right',
+        gap: 'lg',
+        first: {
+          type: 'stack',
+          direction: 'column',
+          gap: 'sm',
+          items: [
+            { type: 'text', variant: 'title', text: '普通追问追加，分叉复制此前路径' },
+            { type: 'text', variant: 'body', content: 'dev-fork' },
+          ],
+        },
+        second: { type: 'diagram', content: 'dev-flow', size: 'lg' },
       },
     },
     {

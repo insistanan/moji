@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mermaidLimits } from './mermaid.ts';
 
 // PageSpec v1：作品协议。只描述可执行能力，拒绝未知字段、自由 HTML、脚本、内联样式与外链输入。
 export const storyLimits = {
@@ -82,6 +83,14 @@ export const contentSchema = z.discriminatedUnion('kind', [
       .max(24)
       .regex(/^[\w+#.-]*$/),
     code: z.string().max(6000),
+    ref: refId.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('mermaid'),
+    id: storyId,
+    code: z.string().min(1).max(mermaidLimits.chars),
+    alt: z.string().min(1).max(160),
+    caption: z.string().max(200).optional(),
     ref: refId.optional(),
   }),
   z.strictObject({
@@ -179,6 +188,7 @@ export type LeafNode = NodeBase &
       }
     | { type: 'formula'; content: string; display?: boolean }
     | { type: 'code'; content: string; label?: string }
+    | { type: 'diagram'; content: string; size?: 'sm' | 'md' | 'lg' | 'full' }
     | {
         type: 'list';
         variant?: 'plain' | 'lined' | 'numbered';
@@ -387,6 +397,12 @@ export const nodeSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({ ...base, type: z.literal('formula'), content: storyId, display: z.boolean().optional() }),
   z.strictObject({ ...base, type: z.literal('code'), content: storyId, label: z.string().max(60).optional() }),
+  z.strictObject({
+    ...base,
+    type: z.literal('diagram'),
+    content: storyId,
+    size: z.enum(['sm', 'md', 'lg', 'full']).optional(),
+  }),
   z.strictObject({
     ...base,
     type: z.literal('list'),

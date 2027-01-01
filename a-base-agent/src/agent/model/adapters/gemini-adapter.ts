@@ -1,5 +1,5 @@
 /** Gemini 历史只回放本协议签名的思考块；跨协议工具调用需要单独处理签名。 */
-import { GoogleGenAI, ThinkingLevel, type Content, type FunctionDeclaration, type Part } from '@google/genai';
+import type { GoogleGenAI, ThinkingLevel, Content, FunctionDeclaration, Part } from '@google/genai';
 import type {
   ContentBlock,
   InternalMessage,
@@ -44,14 +44,14 @@ export class GeminiAdapter implements ModelAdapter {
   }
 
   /** 惰性创建 GoogleGenAI 客户端；凭证由宿主或 ModelsStore 注入。 */
-  private getClient(): GoogleGenAI {
+  private getClient(Client: typeof GoogleGenAI): GoogleGenAI {
     if (!this.ai) {
       const key = this.apiKey;
       if (!key) {
         throw new InvalidModelRequest('Gemini 协议的 API Key 未配置。');
       }
       const baseUrl = normalizeGeminiBaseURL(this.baseURL);
-      this.ai = new GoogleGenAI({
+      this.ai = new Client({
         apiKey: key,
         httpOptions: {
           ...(baseUrl ? { baseUrl } : {}),
@@ -70,7 +70,8 @@ export class GeminiAdapter implements ModelAdapter {
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const ai = this.getClient();
+    const { GoogleGenAI, ThinkingLevel } = await import('@google/genai');
+    const ai = this.getClient(GoogleGenAI);
 
     const systemInstructionText = joinSystemPrompts(request);
 

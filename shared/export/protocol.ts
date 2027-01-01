@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { pageSpecSchema, refId } from './page.ts';
+import { visualClueSchema } from './visuals.ts';
 import { choice } from '../requests.ts';
 
 // 轻量协议：工具入参、来源清单、提案、确认、任务与错误。PageSpec 只在独立设计请求中使用。
@@ -59,6 +60,7 @@ export const sourceItemSchema = z.strictObject({
   fingerprint: z.string().length(16),
   chars: z.number().int().nonnegative(),
   selectable: z.boolean().default(true),
+  visuals: z.array(visualClueSchema).max(4).optional(),
 });
 export type SourceItem = z.infer<typeof sourceItemSchema>;
 
@@ -248,6 +250,7 @@ export const exportCardSchema = z.strictObject({
   question: z.string().max(120).optional(),
   prompt: z.string().max(120).optional(),
   subtitles: z.array(z.string().max(80)).max(8).optional(),
+  pointVisuals: z.array(z.array(visualClueSchema).max(4)).max(8).optional(),
   pointTitles: z.array(z.string().max(60)).max(8).optional(),
   preferred: z.array(z.number().int().min(0).max(7)).max(8).optional(),
   pending: z.boolean().optional(),
@@ -301,6 +304,7 @@ export const exportRecordSchema = z.object({
       imageSrc: z.string().max(120).optional(),
       selectable: z.boolean(),
       fingerprint: z.string().length(16),
+      visuals: z.array(visualClueSchema).max(4).optional(),
     })
   ),
   sourceTotal: z.number().int().nonnegative(),

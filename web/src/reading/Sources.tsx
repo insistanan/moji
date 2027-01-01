@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
-import { ArrowLeft, ArrowUpRight, ChevronRight, Globe2, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, BookmarkPlus, ChevronRight, Globe2, Search, X } from 'lucide-react';
 import type { Source } from '@shared/contracts.ts';
 import { AnswerContext, Clip } from './Clip.tsx';
 import { Gallery } from './Pictures.tsx';
@@ -24,14 +24,14 @@ const Reader = createContext<{
   open: (target: Selection) => void;
 } | null>(null);
 
-type SourceActions = (group: SearchGroup, item: Source) => ReactNode;
+type SourceCollect = (group: SearchGroup, item: Source) => void;
 export function SourceReader({
-  actions,
+  collect,
   groups,
   links,
   children,
 }: {
-  actions: SourceActions;
+  collect?: SourceCollect;
   groups: Map<number, SearchGroup>;
   links: Map<string, number>;
   children: ReactNode;
@@ -44,7 +44,7 @@ export function SourceReader({
       {children}
       {createPortal(
         <AnimatePresence>
-          {group && <Drawer actions={actions} key={group.first} group={group} initial={selection?.url} close={() => open(undefined)} />}
+          {group && <Drawer collect={collect} key={group.first} group={group} initial={selection?.url} close={() => open(undefined)} />}
         </AnimatePresence>,
         document.body
       )}
@@ -79,7 +79,15 @@ export function Citation({ href, children }: { href?: string; children?: ReactNo
 function host(url: URL) {
   return url.hostname.replace(/^www\./, '');
 }
-function Results({ items, choose }: { items: Source[]; choose: (url: string) => void }) {
+function Results({
+  items,
+  choose,
+  collect,
+}: {
+  items: Source[];
+  choose: (url: string) => void;
+  collect?: (item: Source) => void;
+}) {
   if (!items.length) return <p className="result-empty">没有匹配的来源</p>;
   return (
     <div className="result-list">
@@ -112,6 +120,18 @@ function Results({ items, choose }: { items: Source[]; choose: (url: string) => 
               <strong>{item.title}</strong>
               {item.snippet && <span>{item.snippet}</span>}
             </a>
+            {collect && (
+              <button
+                type="button"
+                className="result-collect"
+                title="收藏"
+                aria-label={`收藏：${item.title}`}
+                onClick={() => collect(item)}
+              >
+                <BookmarkPlus aria-hidden="true" />
+                收藏
+              </button>
+            )}
             <a
               className="result-external"
               href={url.href}
@@ -273,7 +293,17 @@ function SourceFrame({ url, title }: { url: string; title: string }) {
   );
 }
 
-function Drawer({ actions, group, initial, close }: { actions: SourceActions; group: SearchGroup; initial?: string; close: () => void }) {
+function Drawer({
+  collect,
+  group,
+  initial,
+  close,
+}: {
+  collect?: SourceCollect;
+  group: SearchGroup;
+  initial?: string;
+  close: () => void;
+}) {
   const dialog = useDialog();
   const present = useIsPresent();
   const [round, setRound] = useState(-1);
@@ -390,10 +420,18 @@ function Drawer({ actions, group, initial, close }: { actions: SourceActions; gr
                 lastLink.current = document.activeElement as HTMLElement;
                 select(url);
               }}
+              collect={collect && ((item) => collect(group, item))}
             />
           </div>
         </div>
-        {source && <div className="paper-commands">{actions(group,source)} 使用此来源</div>}
+        {source && collect && (
+          <div className="paper-commands source-commands">
+            <button type="button" onClick={() => collect(group, source)}>
+              <BookmarkPlus aria-hidden="true" />
+              收藏此来源
+            </button>
+          </div>
+        )}
         {page && <SourcePage key={page.href} page={page} source={source} />}
       </section>
     </motion.dialog>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ArrowDown, Eye, Pencil, Trash2, X } from 'lucide-react';
 import type { ChatChoice } from '@shared/contracts.ts';
 import type { ExportRecord, ExportSelection, ProposalData, SelectionPoint } from '@shared/export/protocol.ts';
+import { mergeVisualClues, visualClueLabels } from '@shared/export/visuals.ts';
 import { api, describe } from '../api.ts';
 
 export function SelectionView({
@@ -182,6 +183,9 @@ export function SelectionView({
           {points.map((point, index) => {
             const count = point.refs.length;
             const chars = point.refs.reduce((sum, ref) => sum + (sourceMap.get(ref)?.preview?.length ?? 0), 0);
+            const clues = mergeVisualClues(point.refs.map((ref) => sourceMap.get(ref)?.visuals)).map(
+              (clue) => visualClueLabels[clue]
+            );
             const open = openSource === point.id;
             return (
               <li key={point.id} className="ai-point" data-enabled={point.enabled}>
@@ -250,6 +254,14 @@ export function SelectionView({
                     </button>
                   </span>
                 </div>
+                {!!clues.length && (
+                  <div className="ai-clues">
+                    <span>可图解</span>
+                    {clues.map((clue) => (
+                      <em key={clue}>{clue}</em>
+                    ))}
+                  </div>
+                )}
                 {open && (
                   <div className="ai-point-sources">
                     {point.refs.map((ref) => {
@@ -268,6 +280,9 @@ export function SelectionView({
                                   : source.kind === 'attachment'
                                     ? '附件名称'
                                     : '文字'}
+                              {source.visuals?.length
+                                ? ` · 可图解：${source.visuals.map((clue) => visualClueLabels[clue]).join('、')}`
+                                : ''}
                             </small>
                             <p>{source.preview ?? source.summary}</p>
                           </div>
@@ -294,6 +309,9 @@ export function SelectionView({
                             onClick={() => patchPoint(point.id, { refs: [...point.refs, source.ref].slice(0, 8) })}
                           >
                             + {source.role}：{source.summary.slice(0, 60)}
+                            {source.visuals?.length
+                              ? ` · 可图解：${source.visuals.map((clue) => visualClueLabels[clue]).join('、')}`
+                              : ''}
                           </button>
                         ))}
                     </details>

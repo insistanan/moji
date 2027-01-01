@@ -507,19 +507,6 @@ export function useRelays(id: string | undefined, chat: ChatChoice | undefined, 
           </button>
           {part.type !== 'user' && <button onClick={() => explore('right', undefined, node)}>从此处分支</button>}
           <TransferMenu value={source} />
-          {part.readings?.map((r) => (
-            <ObjectGrip
-              key={r.node + r.url}
-              explore={(body) => explore('float', body)}
-              value={{
-                session: page.id,
-                node: r.node,
-                category: '网页',
-                title: r.title,
-                body: '### ' + r.title + '\n\n<' + r.url + '>\n\n' + r.content + (r.truncated ? '\n\n（节选）' : ''),
-              }}
-            />
-          ))}
           {last && (
             <button
               className={attached.length ? 'relay-count' : undefined}

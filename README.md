@@ -8,13 +8,15 @@
 
 | 平台 | 架构 | 启动方式 |
 | --- | --- | --- |
-| Windows | x64 | 双击 `Moji.cmd` |
+| Windows | x64 | 双击 `Moji.exe` |
 | macOS | Apple Silicon (arm64)、Intel (x64) | 双击 `Moji.command` |
 | Linux | x64、arm64（glibc） | 进入解压目录执行 `./moji` |
 
 启动后自动打开浏览器，保留终端窗口，按 `Ctrl+C` 退出。再次启动同目录的便携版会打开已有服务。没有桌面环境时可设置 `MOJI_OPEN=0`。未设置 `PORT` 时从 9882 依次尝试至 9897，再由系统分配；指定 `PORT` 则严格使用该端口。以终端显示的地址为准。
 
-对话、图片和渠道配置放在启动器旁的 `data/`，与启动时终端所在目录无关。更新前停止程序并备份 `data/`，再替换 `app/` 和启动脚本。归档、清单进度、固定卡片及部分偏好仍在浏览器本地存储，浏览器、主机名或端口变化后不会自动同步。
+对话、图片和渠道配置放在启动器旁的 `data/`。升级时先退出并备份数据，再把完整 `data/` 复制到新解压的 `Moji/` 目录，不合并旧版程序文件。启动器与 `runtime/` 必须来自同一版本。归档、清单进度、固定卡片及部分偏好仍在浏览器本地存储，浏览器、主机名或端口变化后不会自动同步。
+
+Debian 安装版运行 `moji`，数据位于 `${XDG_DATA_HOME:-$HOME/.local/share}/moji/data/`。
 
 ## 对话附件
 
@@ -74,7 +76,8 @@ npm.cmd run dev
 ```
 
 - `npm run build`：Vite 构建 `web/dist`，esbuild 将服务端和底座打包到 `server/dist/main.mjs`。随后使用 `npm start`，数据在项目的 `data/`。
-- `npm run package`：在当前系统构建便携包到 `release/`，包含当前 Node 运行时及相应架构的生产依赖。需要 npm、系统 tar 和可用的依赖下载源。`MOJI_VERSION` 控制文件名中的版本，默认 `local`。
+- `npm run package`：构建当前平台的便携包到 `release/`。需要 Node.js 24、npm 和系统 tar；`MOJI_VERSION` 默认为 `local`。Windows 可设置 `MOJI_SIGNTOOL` 指向 Windows SDK 的 `signtool.exe`，仅移除 Node 发行副本的旧签名，不会对生成的 EXE 签名。Linux 用 `MOJI_INCLUDE_DEB=1 npm run package` 同时生成 DEB（需 `dpkg-deb`）。
+- `node scripts/check-package.mjs`：在临时目录检查本机便携包的启动、二次启动、前端资源、附件和重启。Linux 安装 DEB 后可加 `--installed` 检查独立 XDG 目录；交叉组装两份 macOS 包后可加 `--macos` 检查资源、架构及权限，不执行 macOS 程序。
 - `docker build -t moji:local .`：多阶段构建，仅复制运行所需文件，不复制本地 `data/`。
 
 ## 发布
@@ -89,7 +92,7 @@ git push origin v1.0.0
 
 `.github/workflows/release.yml` 仅使用 Windows 和 Ubuntu runner。Ubuntu x64 在生成 Linux 包的同时复用前后端产物，下载同版本的 macOS Node.js 运行时并核对官方 SHA-256 清单，按目标架构安装原生依赖，分别生成 Apple Silicon 和 Intel 包。也可在 Linux 上运行 `MOJI_INCLUDE_MACOS=1 npm run package`。此流程不在 macOS 上运行应用，不包含桌面代码签名或公证。
 
-便携包构建完成后，工作流推送 `linux/amd64` 和 `linux/arm64` 镜像到 GHCR，最后创建带 `compose.yaml` 和 `SHA256SUMS.txt` 的 Release。`v1.0.0-rc.1` 等预发布 Tag 不会覆盖 `latest`。
+发布前，工作流检查本机便携包、安装并运行两种架构的 DEB、核对 macOS 交叉产物。Docker 的 `linux/amd64` 和 `linux/arm64` 镜像在本地启动并检查 API 和退出状态后才推送到 GHCR，最后创建带 `compose.yaml` 和 `SHA256SUMS.txt` 的 Release。`v1.0.0-rc.1` 等预发布 Tag 不会覆盖 `latest`。
 
 在仓库 **Settings → Actions → General** 确认允许使用 `actions/*` 和 `docker/*`。默认 Workflow permissions 可保持只读，工作流只对镜像任务申请 `packages: write`，对 Release 任务申请 `contents: write`。查看某次运行的任务日志，在 **Set up job → GITHUB_TOKEN Permissions** 核对该任务的实际权限。
 

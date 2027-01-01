@@ -1,10 +1,16 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-// 快捷方式或终端的当前目录可能与解压目录不同。
-process.chdir(dirname(import.meta.dirname));
+// 安装版写入用户数据区，便携版始终以启动器所在目录为准。
+const xdg = process.env.XDG_DATA_HOME;
+const root = process.argv.includes('--installed')
+  ? join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.local/share'), 'moji')
+  : dirname(import.meta.dirname);
+mkdirSync(root, { recursive: true, mode: 0o700 });
+process.chdir(root);
 mkdirSync('data', { recursive: true, mode: 0o700 });
 
 function openBrowser(url) {

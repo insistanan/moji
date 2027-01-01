@@ -289,7 +289,7 @@ async function index(id: string, file: Member, depth: number) {
       if (ext === '.svg') await blocks(id, path, 1, textStream(objectPath(hash), 'utf8'));
       pageMeta(id, path, 1, '图片', [hash]);
     } else if (['.md', '.markdown', '.html', '.htm'].includes(ext) && file.size <= 24 * MB) {
-      const doc = markup(
+      const doc = await markup(
         file,
         (p) => one('SELECT hash FROM files WHERE doc=? AND path=?', id, p)?.hash as string | undefined,
         save,

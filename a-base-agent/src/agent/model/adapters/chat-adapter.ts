@@ -6,7 +6,7 @@
  * - stream()：发起 chat.completions 流式请求，把 delta 折叠为统一事件，并兼容多种推理字段名。
  * - toChatMessages()：把内部历史转换为 Chat 消息格式。当前实现不回放 thinking 块。
  */
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 import type {
   ChatCompletionChunk,
   ChatCompletionContentPart,
@@ -40,12 +40,13 @@ export class ChatAdapter implements ModelAdapter {
   }
 
   /** 惰性创建 SDK 客户端；凭证由调用方注入，缺失时直接报错。 */
-  private getClient(): OpenAI {
+  private async getClient(): Promise<OpenAI> {
     if (!this.client) {
       if (!this.apiKey) {
         throw new InvalidModelRequest('OpenAI 兼容协议的 API Key 未配置。');
       }
-      this.client = new OpenAI({
+      const { default: OpenAI } = await import('openai');
+      this.client ??= new OpenAI({
         apiKey: this.apiKey,
         baseURL: normalizeChatResponsesBaseURL(this.baseURL),
         maxRetries: 0, // 重试统一由底座分类、退避并记录调用账目。
@@ -59,7 +60,7 @@ export class ChatAdapter implements ModelAdapter {
    * 以 done 结束（携带 stopReason 与 usage）；非中止的异常以 error 事件结束。
    */
   async *stream(request: ModelRequest): AsyncIterable<ModelStreamEvent> {
-    const client = this.getClient();
+    const client = await this.getClient();
 
     const messages = this.toChatMessages(request.systemPrompts, request.messages);
     const tools: ChatCompletionTool[] = request.tools.map((t) => ({

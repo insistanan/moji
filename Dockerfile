@@ -7,7 +7,8 @@ COPY web/package.json web/
 COPY a-base-agent/package.json a-base-agent/
 RUN npm ci --no-audit --no-fund
 COPY tsconfig.json ./
-COPY scripts/build.mjs scripts/
+COPY scripts/build.mjs scripts/runtime.mjs scripts/
+COPY scripts/package/ scripts/package/
 COPY a-base-agent/src/ a-base-agent/src/
 COPY shared/ shared/
 COPY server/ server/

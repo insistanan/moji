@@ -8,6 +8,7 @@ import {
   type ExportCard,
   type ExportRecord,
 } from '@shared/export/protocol.ts';
+import { mergeVisualClues } from '@shared/export/visuals.ts';
 export function fail(code: string, message: string, status = 400): never {
   throw new AgentServiceError(code, message, status);
 }
@@ -25,6 +26,10 @@ export function cardOf(record: ExportRecord): ExportCard {
   const pending = record.state === 'awaiting_selection' && !!proposal;
   const version = record.versions.at(-1);
   const visible = record.specs[String(record.currentVersion)];
+  const sourcesByRef = new Map(record.sources.map((item) => [item.ref, item]));
+  const pointVisuals = proposal?.points.map((point) =>
+    mergeVisualClues(point.refs.map((ref) => sourcesByRef.get(ref)?.visuals))
+  );
   return exportCardSchema.parse({
     id: record.id,
     sessionId: record.sessionId,
@@ -41,6 +46,7 @@ export function cardOf(record: ExportRecord): ExportCard {
     ...(proposal
       ? {
           subtitles: proposal.points.map((point) => proposalSubtitle(record.sources, point.refs)),
+          ...(pointVisuals?.some((clues) => clues.length) ? { pointVisuals } : {}),
           pointTitles: proposal.points.map((point) => point.title),
           preferred: proposal.points.flatMap((point, index) => (point.suggested ? [index] : [])),
         }

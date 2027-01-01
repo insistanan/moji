@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createPortal } from 'react-dom';
 import { Dialog } from '../ui/Dialog.tsx';
 import { useEffect, useRef, useState, useLayoutEffect } from 'react';
-import { BookOpen, Files, NotebookPen } from 'lucide-react';
+import { BookOpen, Bookmark, NotebookPen } from 'lucide-react';
 import type { ChatChoice } from '@shared/contracts.ts';
 import { request, describe } from '../api.ts';
 import { Frame, box, type Open } from './Desktop.tsx';
@@ -16,7 +16,7 @@ import { LibraryList } from './LibraryList.tsx';
 
 import './library.css';
 
-const labels = { asset: '素材库', note: '知识库', editor: '编辑', compare: '临时对照' };
+const labels = { asset: '收藏', note: '知识库', editor: '编辑', compare: '临时对照' };
 const draftKey = 'moji:writing:1';
 const material = z.object({
   title: z.string(),
@@ -140,7 +140,7 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
     const original = m.file instanceof File ? await storeOriginal(m.file) : m.original;
     await request('paper', paper('asset', { ...value, original }));
     refresh((n) => n + 1);
-    report('已保存到素材库');
+    report('已收藏');
   }
 
   const notes = windows.filter((w) => w.draft?.kind === 'note');
@@ -163,8 +163,8 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
   const extras = (
     <>
       <button onClick={() => show('asset')}>
-        <Files />
-        素材
+        <Bookmark />
+        收藏
       </button>
       <button onClick={() => show('note')}>
         <BookOpen />
@@ -227,7 +227,7 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
             title={
               <span className="paper-heading">
                 {w.tab === 'editor'
-                  ? `${w.draft?.title || (w.draft?.kind === 'note' ? '笔记' : '素材')}${w.dirty ? ' · 未保存' : ''}`
+                  ? `${w.draft?.title || (w.draft?.kind === 'note' ? '笔记' : '摘录')}${w.dirty ? ' · 未保存' : ''}`
                   : labels[w.tab]}
               </span>
             }

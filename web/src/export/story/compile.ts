@@ -2,6 +2,7 @@ import { pageSpecSchema, type PageSpec } from '@shared/export/page.ts';
 import { validatePageSpec, verifyQuotes } from '@shared/export/validate.ts';
 import storyCss from './story.css?inline';
 import { renderStory, type RenderOptions } from './render.ts';
+import { renderDiagramImage } from './diagram.ts';
 import runtimeText from './runtime.js?raw';
 import { paletteWarnings } from './tokens.ts';
 
@@ -86,9 +87,20 @@ export async function compileStory(input: CompileInput): Promise<CompileResult> 
     if (!byAsset.get(asset.id)?.dataUrl) throw new Error('图片缺失，请替换或移除该图。');
   }
   const warnings = paletteWarnings(parsed.art);
+  const diagrams = new Map<string, string>();
+  for (const item of parsed.content) {
+    if (item.kind !== 'mermaid') continue;
+    try {
+      diagrams.set(item.id, await renderDiagramImage(item.code, parsed.art));
+    } catch (error) {
+      console.error('图表生成失败', item.id, error);
+      throw new Error(`图表「${item.alt}」无法生成，请修改图表内容后重试。`);
+    }
+  }
   const options: RenderOptions = {
     assetUrl: (assetId) => byAsset.get(assetId)?.dataUrl,
     sources: input.sources,
+    diagrams,
   };
   const root = renderStory(parsed, options);
   // 运行时只接收交互与动效模式，不携带正文、来源、材料编号或版本信息。

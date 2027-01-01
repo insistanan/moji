@@ -1,6 +1,7 @@
 import { walkNodes } from './nodes.ts';
 import { numeric, axisValues, supportedData } from './numbers.ts';
 import { interactionIssues } from './interactions.ts';
+import { isSupportedMermaid, mermaidTooLarge, mermaidTypeList } from './mermaid.ts';
 export { walkNodes } from './nodes.ts';
 import {
   pageSpecSchema,
@@ -54,6 +55,7 @@ function contentRefs(node: StoryNode): string[] {
     case 'dataview':
     case 'formula':
     case 'code':
+    case 'diagram':
       return [node.content];
     default:
       return [];
@@ -284,6 +286,16 @@ export function validatePageSpec(
           });
         }
       }
+      if (node.type === 'diagram') {
+        const item = contentIds.get(node.content);
+        if (item && item.kind !== 'mermaid') {
+          issues.push({
+            code: 'CONTENT_KIND',
+            message: `图表节点只能引用 mermaid 内容 ${node.content}`,
+            sceneId: scene.id,
+          });
+        }
+      }
       if (node.type === 'list') {
         for (const entry of node.items) {
           if (entry.content && contentIds.get(entry.content)?.kind !== 'text') {
@@ -366,6 +378,17 @@ export function validatePageSpec(
     }
     if (item.kind === 'formula') totalChars += item.tex.length;
     if (item.kind === 'code') totalChars += item.code.length;
+    if (item.kind === 'mermaid') {
+      totalChars += item.code.length + item.alt.length + (item.caption?.length ?? 0);
+      if (!isSupportedMermaid(item.code)) {
+        issues.push({
+          code: 'DIAGRAM_TYPE',
+          message: `图表 ${item.id} 使用了不支持的图表类型，支持：${mermaidTypeList}。`,
+        });
+      } else if (mermaidTooLarge(item.code)) {
+        issues.push({ code: 'DIAGRAM_SIZE', message: `图表 ${item.id} 过大，请精简节点或拆分成多张图。` });
+      }
+    }
     if (item.kind === 'stat') totalChars += item.value.length + item.label.length;
     if (item.kind === 'image') {
       totalChars += item.alt.length;

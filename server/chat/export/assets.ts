@@ -11,36 +11,29 @@ export const TEMP_ROOT = 'data/exports-tmp';
 export async function prepareAssets(record: ExportRecord, page: PageSpec, signal?: AbortSignal) {
   const brief = record.pendingBrief ?? record.brief;
   if (!brief) throw new Error('缺少已确认材料。');
-  const imageByRef = new Map<string, { imageId: string }>();
+  const imageByRef = new Map<string, string>();
   for (const point of brief.points) {
     for (const material of point.materials) {
-      if (material.kind === 'image' && material.imageId) imageByRef.set(material.ref, { imageId: material.imageId });
+      if (material.kind === 'image' && material.imageId) imageByRef.set(material.ref, material.imageId);
     }
   }
   const assets: AssetManifest[] = [];
-  const cache = new Map<string, AssetManifest>();
-  const buffers = new Map<string, Buffer>();
+  const cache = new Map<string, { manifest: AssetManifest; buffer: Buffer }>();
   const files = new Map<string, Buffer>();
   for (const asset of page.assets) {
     signal?.throwIfAborted();
-    const source = imageByRef.get(asset.source);
-    if (!source) {
+    const imageId = imageByRef.get(asset.source);
+    if (!imageId) {
       throw new AgentServiceError('ASSET_MISSING', `资源 ${asset.id} 缺少已获准的图片。`, 422);
     }
-    const key = `${source.imageId}|${asset.crop?.join(',') ?? ''}|${asset.focus?.join(',') ?? ''}`;
+    const key = `${imageId}|${asset.crop?.join(',') ?? ''}`;
     const cached = cache.get(key);
     if (cached) {
-      assets.push({ ...cached, assetId: asset.id });
-      files.set(asset.id, buffers.get(key)!);
+      assets.push({ ...cached.manifest, assetId: asset.id, ref: asset.source });
+      files.set(asset.id, cached.buffer);
       continue;
     }
-    const processed = await processImage({
-      imageId: source.imageId,
-      ...(asset.crop ? { crop: asset.crop } : {}),
-      ...(asset.focus ? { focus: asset.focus } : {}),
-      width: 1200,
-      quality: 78,
-    });
+    const processed = await processImage({ imageId, crop: asset.crop, width: 1200, quality: 78 }, signal);
     const manifest: AssetManifest = {
       assetId: asset.id,
       ref: asset.source,
@@ -50,8 +43,7 @@ export async function prepareAssets(record: ExportRecord, page: PageSpec, signal
       bytes: processed.buffer.length,
       hash: shortHash(processed.buffer.toString('base64')).slice(0, 16),
     };
-    cache.set(key, manifest);
-    buffers.set(key, processed.buffer);
+    cache.set(key, { manifest, buffer: processed.buffer });
     files.set(asset.id, processed.buffer);
     assets.push(manifest);
   }

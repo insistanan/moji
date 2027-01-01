@@ -65,7 +65,7 @@ export function usePage(id?: string, visible = true) {
       const chunk = buffer;
       buffer = '';
       frame = 0;
-      setPage((prev) => (prev?.id === id ? { ...prev, text: prev.text + chunk } : prev));
+      setPage((prev) => (prev && prev.id === id ? { ...prev, text: prev.text + chunk } : prev));
     }
     function receive(msg: PageEvent) {
       if ('error' in msg) setProblem(msg.error);

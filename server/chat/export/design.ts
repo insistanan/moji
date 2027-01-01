@@ -1,3 +1,4 @@
+import { mermaidTypeList } from '@shared/export/mermaid.ts';
 import { prunePage } from '@shared/export/validate.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import { reviseOutputSchema, type ApprovedBrief } from '@shared/export/protocol.ts';
@@ -22,6 +23,7 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
    {"id":"...","kind":"table","headers":["列1","列2"],"rows":[["a","1"]],"caption":"可选","unit":"可选","source":"可选","ref":"文字材料编号"},
    {"id":"...","kind":"formula","tex":"LaTeX","ref":"可选"},
    {"id":"...","kind":"code","language":"ts","code":"...","ref":"可选"},
+   {"id":"...","kind":"mermaid","code":"flowchart LR\\n  A[输入] --> B[输出]","alt":"图表说明(≤160字)","caption":"可选","ref":"可选"},
    {"id":"...","kind":"image","asset":"资源id","alt":"替代文字","caption":"可选","ref":"可选"},
    {"id":"...","kind":"stat","value":"42","unit":"%","label":"说明","ref":"文字材料编号"}],
  "assets":[{"id":"资源id","source":"图片材料编号","alt":"替代文字","focus":[50,50]可选,"crop":[x%,y%,w%,h%]可选}],
@@ -45,7 +47,7 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
 - {"type":"rail","label":"可选","items":[节点...]}
 - {"type":"details","summary":"展开标题","open":bool,"content":节点}
 叶子：
-- {"type":"text","variant":"display|title|lead|body|quote|label|caption|eyebrow|numeral","content":"内容id","size":"sm|md|lg|xl","align":"left|center|right","font":"display|body|hand|mono"} 或直接用 "text" 写原创文案（不能与 content 同时用）
+- {"type":"text","variant":"display|title|lead|body|quote|label|caption|eyebrow|numeral","content":"内容id","size":"sm|md|lg|xl","align":"left|center|right","font":"display|body|hand|mono"} 或直接用 "text" 写原创文案（与 content 二选一）
 - {"type":"figure","content":"image内容id","frame":"plain|bleed|card|circle|frame","ratio":"auto|1/1|4/3|3/4|16/9|3/2|2/3","caption":"below|over|side|none","size":"sm|md|lg|full"}
 - {"type":"shape","shape":"line|arrow|curve|underline|path|rect|ring|dot","from":[x,y],"to":[x,y],"points":[[x,y]...],"bend":-100..100,"radius":1..100,"closed":bool,"fill":bool,"stroke":"ink|accent|accent2|muted|paper","weight":"thin|regular|bold","viewBox":"wide|square|tall"} 坐标范围 0..200
 - {"type":"badge","text":"≤8字"}
@@ -53,6 +55,7 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
 - {"type":"dataview","content":"table内容id","view":"bars|line|points|share|table","y":"列名(可选，默认第2列)","title":"可选","alt":"可选"}
 - {"type":"formula","content":"formula内容id","display":bool}
 - {"type":"code","content":"code内容id","label":"可选"}
+- {"type":"diagram","content":"mermaid内容id","size":"sm|md|lg|full"}
 - {"type":"list","variant":"plain|lined|numbered","items":[{"text":"≤400字","ref":"材料编号(可选)","content":"内容id(可选)"}]}
 - {"type":"sources","items":["来源链接材料编号"],"label":"可选"}
 - {"type":"spacer","size":"sm|md|lg|xl"}
@@ -67,36 +70,35 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
 绑定 binding：{"target":"节点id","when":{"interaction":"交互id","is":"选项值|布尔|步进value","min":数值,"max":数值},"apply":{"opacity":0..1,"x":-100..100,"y":-100..100,"scale":0.5..1.5,"rotate":-30..30,"draw":0..1,"show":bool,"emphasis":bool,"dim":bool,"tone":"..."}}
 - choice/toggle 用 when.is 匹配；range 用 when.min / when.max；hover 用 when.is=true（悬停时）或 false（离开时）；scroll 用 when.is 匹配 step.value。
 - apply 中 show 只能单独使用；draw 让线条/图形描边按进度画出；emphasis 高亮，dim 淡化；opacity 控制显隐。
-- 每个交互必须给出静态等价内容：不依赖交互时，所有关键内容也应在默认状态或静态版中可读。
+- 每个交互给出静态等价内容：默认状态或静态版中就能读到全部关键内容。
 `;
 
-const DESIGN_RULES = `你是墨叽的作品设计师，负责把一场对话做成一页值得打开、可以离线打开的网页。你不写 HTML/CSS/JS，而是输出一份 PageSpec v1 JSON，由可信编译器渲染。
+const DESIGN_RULES = `你是墨叽的作品设计师，把一场对话做成一页值得打开、可离线打开的网页。你输出 PageSpec v1 JSON，由可信编译器渲染为 HTML/CSS/JS。
 
-设计流程（在 JSON 前的 explain 字段里用一句中文交代）：
+设计流程（写进 explain，一句中文）：
 1. 读者是谁、唯一主张是什么、最强证据是哪条；
 2. 贯穿页面的视觉对象是什么（一条线、一个形状、一种对齐）；
 3. 读者要完成的动作是什么；
 4. 结尾停在哪（一句原话或落款）。
 
-硬性要求：
-- 内容优先：先决定画面与阅读路线，再选节点；不要从“几个 section、几张卡片”开始，不做封面/目录/指标卡/总结/行动按钮五件套。
-- 不要做成固定模板或 Markdown 换皮。不同读者、不同目的应有不同的首屏、阅读路线与核心动作。
-- 内容只能来自给定材料编号（ref）与用户确认的要点。数字、单位、日期、引语必须能在材料中找到；数据图表只能引用 table 内容，不能编造数值；table 与 stat 必须带 ref，数值必须能逐一在该材料中找到；没有图片不要造现场图，用排版、矢量图解与文字表达。
-- 引语使用 variant=quote 关联 role=quote 的文字内容，ending.quote 同样只引用原话。role=quote 的 text 必须与材料原文一致（可截取片段，不能改字）；改写用 paraphrase 并标注 ref；分析/推测用 claim/inference 并标明依据或“推测”。
-- 原创的标题、过渡句、标签可以直接写在节点的 text 字段（不编造事实）。
-- 用原创矢量图元（shape、path、curve、arrow、ring）画图解与示意，不写 SVG 字符串。
-- 一篇选一个能反复使用的视觉对象；每幕最多一个主动作；微交互 140–220ms，场景转换 300–550ms；不接管滚动、不强制吸附、不自动播放声音、不做逐字打字机、不让所有模块统一上浮。
-- 手机不是桌面缩小版：关键图文在窄屏用 mSpan/mStart/mOrder 重排；触控目标 ≥44px；所有交互可键盘操作；无 JS、少动效、打印时仍能完整阅读（依赖交互显示的内容必须有静态等价呈现，如默认可见或 details 展开）。
-- 超限（12 幕、5 层嵌套、400 节点、每幕 1 组滚动编排、10 张图）前应精简结构，不删结论与来源。
-- coverage 必须为每个已启用要点列出它出现的场景 id；sources 只能列给定的来源链接编号。
+设计要求：
+- 内容优先：先定画面与阅读路线，再选节点；按读者与目的设计首屏、路线和核心动作，让版式专属于这份内容。
+- 图文并茂、能图则图：流程、结构、关系、状态用 diagram（Mermaid）；数据用带 ref 的 table 配 dataview，或用带 ref 的 stat；时间线用 sticky、rail 或编号 list；对比用 dataview、table 或并列卡片；示意图用 shape 图元。图说清关系，正文补充含义、依据与取舍。
+- 事实与出处：内容来自给定材料编号（ref）与已确认要点；数字、单位、日期、引语逐项对应材料。table 与 stat 带 ref，dataview 引用带 ref 的 table。引语用 variant=quote 关联 role=quote 原文，可截取片段并逐字一致；改写用 paraphrase 标 ref；分析或推测用 claim/inference 标明依据或“推测”。标题、过渡句、标签可原创，直接写进节点 text；图片用材料资源，无图时用排版、矢量图元与文字。
+- Mermaid：diagram 引用 kind=mermaid 内容，类型用 ${mermaidTypeList}；源码≤12000 字符、180 行，节点写短标签；alt 必填写明结论，caption 可选；源码只写 Mermaid 语法与纯文本。
+- dataview：引用带 ref 的 table；view 取 bars|line|points|share|table。bars/share/line/points 的数值列（默认第 2 列，可用 y 指定）每格可解析为数字且单位一致；line/points 首列为日期或数值，line 至少 2 行且严格递增；share 各项非负且合计大于 0；数据不满足这些条件时用 view=table。
+- 矢量与动效：矢量示意图用原创 shape、path、curve、arrow、ring 图元描述，SVG 由编译器生成。全篇一个贯穿视觉对象，每幕一个主动作；微交互 140–220ms，场景切换 300–550ms；保持浏览器原生滚动，用位置绑定驱动强调与展开；动效只作用于当前焦点，文字直接呈现。
+- 手机与可读性：窄屏用 mSpan/mStart/mOrder 重排关键图文；触控目标 ≥44px；交互支持键盘；无 JS、少动效和打印时仍完整可读，交互内容在默认状态或 details 中给出静态等价呈现。
+- 规模：全页不超过 12 幕、5 层嵌套、400 节点、每幕 1 组滚动编排、10 张图；接近上限时精简结构，保留结论与来源。
+- 覆盖与来源：coverage 为每个已启用要点列出场景 id；sources 使用给定的来源链接编号。
 `;
 
 export const DESIGN_SYSTEM =
   DESIGN_RULES +
-  '- 只输出一个 JSON 对象，格式：{"explain":"一句设计说明","page":{...PageSpec...}}，不要 Markdown 代码块、注释或额外文字。\n' +
-  SCHEMA_GUIDE;
+  SCHEMA_GUIDE +
+  '- 只输出一个纯 JSON 对象：{"explain":"一句设计说明","page":{...PageSpec...}}，无注释。\n';
 export const REVISION_SYSTEM =
-  DESIGN_RULES + '- 仅输出请求中指定的局部修改 JSON，以下 PageSpec 仅用于查阅各字段格式。\n' + SCHEMA_GUIDE;
+  DESIGN_RULES + SCHEMA_GUIDE + '- 按请求修改指定场景，只输出局部修改 JSON，字段格式见上方 PageSpec。\n';
 
 export function briefForModel(brief: ApprovedBrief) {
   return {
@@ -138,13 +140,13 @@ export function designPrompt(brief: ApprovedBrief, cards: TechniqueCard[]) {
       静态: card.staticRead,
       避免: card.avoid,
     })),
-    提醒: '可以选择、组合、变体或拒绝这些手法；不要输出手法卡以外的整页模板。每个要点都要在 coverage 中对应到场景。',
+    提醒: '手法卡可以选用、组合、变体或跳过，版式按内容原创。每个要点都在 coverage 中对应到场景。交稿前核对：适合图形化的内容已优先用 diagram、dataview、stat 或对应版式表达，图与正文分工清楚；Mermaid 与 dataview 符合要求。',
   });
 }
 
 export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: string, brief: ApprovedBrief) {
   return JSON.stringify({
-    任务: '只重做指定场景，其余场景、文案、数据、图片与视觉参数保持锁定。输出局部修改 JSON。',
+    任务: '重做指定场景，其余场景、文案、数据、图片与视觉参数保持原样；输出局部修改 JSON。',
     要修改的场景: sceneIds,
     修改要求: instruction,
     当前场景: prunePage({
@@ -163,7 +165,7 @@ export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: st
       coverage: ['可选：更新后的要点覆盖表（覆盖全部已启用要点）'],
       explain: '一句中文说明改了什么',
     },
-    约束: '不得引用未列出的材料编号；不得改动未指定场景；引语必须与原文一致；保持覆盖要点；只输出一个 JSON 对象。',
+    约束: '材料编号取自已确认材料；引语保持原文；修改范围限指定场景；更新后覆盖全部要点；输出一个 JSON 对象。',
   });
 }
 
