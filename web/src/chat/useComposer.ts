@@ -4,6 +4,7 @@ import { imageId, isImageType, maxImageBytes, maxImages } from '@shared/media/im
 import type { Page } from '@shared/chat/events.ts';
 import type { UserMessage } from '@shared/chat/messages.ts';
 import { api, describe } from '../api/index.ts';
+import { useWindowMemory } from '../workbench/windowMemory.tsx';
 
 import { documentHandle, type DocumentHandle } from '@shared/documents.ts';
 import { attachmentLimit, saveDocument, type LocalDocument } from '../workbench/documents.ts';
@@ -28,6 +29,7 @@ const storedDocuments = z.array(documentHandle).default([]);
 const storedImages = z.array(z.string().regex(imageId)).default([]);
 const input = z.object({ text: z.string(), images: storedImages, documents: storedDocuments });
 const backup = z.object({
+  windowKey: z.string().optional(),
   token: z.uuid(),
   previousLeaf: z.string(),
   before: input,
@@ -36,7 +38,7 @@ const backup = z.object({
   restoredDocuments: storedDocuments,
   edited: input.optional(),
 });
-type Input = { text: string; images: DraftImage[]; documents: DraftDocument[] };
+export type Input = { text: string; images: DraftImage[]; documents: DraftDocument[] };
 type Backup = z.infer<typeof backup>;
 const blank: Input = { text: '', images: [], documents: [] };
 const key = (id: string) => `talk:rewind:${id}`;
@@ -65,11 +67,26 @@ function previousDraft(record: Backup) {
     ? edited
     : record.before;
 }
-export function useComposer(id: string, page?: Page) {
-  const [values, setValues] = useState<Record<string, Input>>({});
+export function useComposer(id: string, windowKey: string, page?: Page) {
+  const memory = useWindowMemory();
+  // 对话路径共享，撤回的输入只交给发起窗口。旧版备份在首次恢复时认领。
+  function ownBackup(name: string) {
+    const record = load(name);
+    if (!record || (record.windowKey && record.windowKey !== windowKey)) return;
+    return record;
+  }
+  const [values, setValues] = useState<Record<string, Input>>(() =>
+    memory?.data.draft ? { [id]: memory.data.draft } : {}
+  );
   const [notice, setNotice] = useState('');
   const tracking = useRef<{ id: string; backup: Backup } | null>(null);
   const current = values[id] ?? blank;
+  useLayoutEffect(() => {
+    const draft = current.text || current.images.length || current.documents.length ? current : undefined;
+    if (!memory || draft === memory.data.draft) return;
+    memory.data.draft = draft;
+    memory.changed();
+  }, [current, memory]);
   const token = page?.recovery?.token;
   const leaf = page?.leafId;
 
@@ -79,8 +96,9 @@ export function useComposer(id: string, page?: Page) {
     setNotice('');
     try {
       if (leaf === undefined) return;
-      const pending = load(pendingKey(id));
-      const active = load(key(id));
+      const pending = ownBackup(pendingKey(id));
+      const active = ownBackup(key(id));
+      if (!pending && !active) return;
       const record = pending && pending.token === token ? pending : active;
       if (record && hasLocalChanges(current, record)) return;
       if (record && record.token === token && page?.recovery) {
@@ -89,12 +107,11 @@ export function useComposer(id: string, page?: Page) {
           images: record.restoredImages,
           documents: record.restoredDocuments,
         };
-        tracking.current = { id, backup: record };
+        const owned = { ...record, windowKey };
+        tracking.current = { id, backup: owned };
         setValues((prev) => ({ ...prev, [id]: restored }));
-        if (record === pending) {
-          localStorage.setItem(key(id), JSON.stringify(record));
-          localStorage.removeItem(pendingKey(id));
-        }
+        if (record === pending || !record.windowKey) localStorage.setItem(key(id), JSON.stringify(owned));
+        if (record === pending) localStorage.removeItem(pendingKey(id));
         history.replaceState({ ...history.state, talkRewind: id }, '');
       } else if (pending && pending.previousLeaf === leaf) {
         // 刷新时撤回请求可能仍在途中，等确认切换后再消费备份。
@@ -132,6 +149,7 @@ export function useComposer(id: string, page?: Page) {
       documents: await storeDocuments(current.documents),
     };
     const record: Backup = {
+      windowKey,
       token: crypto.randomUUID(),
       previousLeaf,
       before,
@@ -166,7 +184,10 @@ export function useComposer(id: string, page?: Page) {
     if (tracking.current?.id === id) tracking.current = null;
     if (!token) return;
     try {
-      if (load(key(id))?.token === token) localStorage.removeItem(key(id));
+      if (ownBackup(key(id))?.token === token) {
+        localStorage.removeItem(key(id));
+        if (history.state?.talkRewind === id) history.replaceState({ ...history.state, talkRewind: undefined }, '');
+      }
     } catch (error) {
       setNotice(`无法清除已发送的输入备份：${describe(error)}`);
     }

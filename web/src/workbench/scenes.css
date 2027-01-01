@@ -1,0 +1,117 @@
+.workspace > .canvas[hidden] {
+  display: none !important;
+}
+.rail-extras .last-scene {
+  flex: none;
+  padding-inline: 5px;
+}
+.rail-extras {
+  gap: 1px;
+}
+.rail-extras button {
+  white-space: nowrap;
+}
+.rail-item .scene-count {
+  font: 11px var(--mono);
+  color: var(--green);
+  margin-left: auto;
+}
+.rail-item .scene-count + span {
+  flex: 1;
+  order: -1;
+}
+.rail-item:has(.scene-count) > svg {
+  order: -2;
+}
+.rail-item[data-unread]::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+.scene-manager {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  color: var(--ink);
+}
+.scene-manager form,
+.scene-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.scene-manager input,
+.scene-manager select {
+  min-width: 0;
+  width: 100%;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 9px;
+}
+.scene-manager button {
+  min-width: 34px;
+  min-height: 36px;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--dim);
+  border-radius: 8px;
+}
+.scene-manager form button {
+  padding-inline: 9px;
+}
+.scene-manager button:hover:not(:disabled),
+.scene-manager button[aria-pressed='true'],
+.scene-manager button[aria-current] {
+  color: var(--green);
+  background: var(--wash);
+}
+.scene-manager svg {
+  width: 16px;
+}
+.scene-list {
+  min-width: 0;
+  max-height: 48dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+}
+.scene-row + .scene-row {
+  margin-top: 5px;
+}
+.scene-row > button:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 8px;
+  color: var(--ink);
+}
+.scene-row :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scene-row strong {
+  font-weight: 550;
+}
+.scene-alert {
+  position: fixed;
+  bottom: 12px;
+  left: 50%;
+  translate: -50%;
+  z-index: 2147483646;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  color: var(--ink);
+}
+.scene-alert button {
+  margin-left: 10px;
+  color: var(--green);
+}

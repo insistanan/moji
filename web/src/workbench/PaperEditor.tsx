@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
 import type { ChatChoice } from '@shared/settings/model.ts';
 import { request, describe } from '../api/index.ts';
 import { type Open } from './Desktop.tsx';
+import { useRemembered, useRememberedScroll } from './windowMemory.tsx';
 import { MaterialTools, mime, receive, RichText } from './References.tsx';
 import { type Paper, type Saved, type Panel, combine } from './paper.ts';
 
@@ -50,14 +51,15 @@ export function PaperEditor({
   const draft = panel.draft!;
   const dirty = panel.dirty;
   const [saving, setSaving] = useState(false);
-  const [editMode, setEditMode] = useState(true);
-  const [proposal, setProposal] = useState<Paper>();
+  const [editMode, setEditMode] = useRemembered('editing', true);
+  const [proposal, setProposal] = useRemembered<Paper | undefined>('proposal', undefined);
+  const scroll = useRememberedScroll('textTop');
   const [versions, setVersions] = useState<{ revision: number; updated: number }[]>();
   const [pending, setPending] = useState(false);
   const task = useRef<AbortController | null>(null);
 
   useLayoutEffect(() => {
-    patch({ locked: saving || pending, previewing: !!proposal });
+    patch({ locked: saving || pending || undefined, previewing: proposal ? true : undefined });
   }, [saving, pending, proposal]);
   useEffect(() => () => task.current?.abort(), []);
   function change(value: Partial<Paper>) {
@@ -178,6 +180,7 @@ export function PaperEditor({
               onChange={(e) => change({ tags: e.target.value })}
             />
             <textarea
+              {...scroll}
               className="paper-body"
               placeholder="写下自己的理解，或拖入一份资料…"
               value={draft.body}

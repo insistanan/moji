@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import type { ChatChoice } from '@shared/settings/model.ts';
 import type { Conversation } from '@shared/chat/messages.ts';
 import { box, type Box, type Branch, type Pane } from './Desktop.tsx';
@@ -6,13 +6,26 @@ import { box, type Box, type Branch, type Pane } from './Desktop.tsx';
 const limit = 5;
 type Slot = string | null;
 type Overlay = Pick<Box, 'x' | 'y' | 'width' | 'height' | 'order'>;
-type Split = {
+export type Split = {
   anchor: string;
   slots: Slot[];
   layout: number;
   overlays: Map<string, Overlay>;
   temporary: Set<string>;
 };
+
+export function includeInSplit(split: Split, pane: Pane): Split {
+  const slots = split.slots.slice();
+  const vacancy = slots.indexOf(null);
+  if (vacancy >= 0) {
+    slots[vacancy] = pane.key;
+    return { ...split, slots };
+  }
+  const overlays = new Map(split.overlays);
+  const { x, y, width, height, order } = pane;
+  overlays.set(pane.key, { x, y, width, height, order });
+  return { ...split, overlays };
+}
 
 function familyOf(id: string, branches: Branch[]) {
   const parents = new Map<string, string>();
@@ -33,6 +46,8 @@ function familyOf(id: string, branches: Branch[]) {
 }
 
 interface Props {
+  split?: Split;
+  setSplit: Dispatch<SetStateAction<Split | undefined>>;
   panes: Pane[];
   setPanes: Dispatch<SetStateAction<Pane[]>>;
   center: Pane;
@@ -50,6 +65,7 @@ function splitFamily({ panes, center, branches, items, isArchived }: Props, spli
   const opened = new Set(panes.map((p) => p.id ?? `fork-${p.key}`));
   const related = panes.filter((p) => {
     if (split?.overlays.has(p.key) || split?.slots.includes(p.key)) return true;
+    if (p.id && p.place !== 'rest') return true;
     if (!family.has(p.id ?? p.origin?.parent ?? '')) return false;
     const item = p.id && byId.get(p.id);
     return p.place !== 'rest' || !item || !isArchived(item);
@@ -59,7 +75,7 @@ function splitFamily({ panes, center, branches, items, isArchived }: Props, spli
 }
 export function useSplit(props: Props) {
   const { panes, setPanes, center, modelFor, hasQuotes } = props;
-  const [split, setSplit] = useState<Split>();
+  const { split, setSplit } = props;
   const { anchor, byId, related, history } = splitFamily(props, split);
   const slots = split?.slots ?? [];
   const count = slots.length;
@@ -148,7 +164,12 @@ export function useSplit(props: Props) {
     overlays.set(key, { x, y, width, height, order: Date.now() });
     setSplit({ ...split, overlays, slots: slots.map((k) => (k === key ? null : k)) });
   }
-  function fill(tile: number, candidate: { key?: string; id?: string }) {
+  function drop(tile: number, id: string) {
+    if (!byId.has(id)) return;
+    const target = panes.find((p) => p.id === id || (p.origin && `fork-${p.key}` === id));
+    fill(tile, { key: target?.key, id }, true);
+  }
+  function fill(tile: number, candidate: { key?: string; id?: string }, keep = false) {
     if (!split || slots[tile] !== null) return;
     const extra = !candidate.key && candidate.id ? restore(candidate.id) : undefined;
     const key = candidate.key ?? extra?.key;
@@ -156,25 +177,15 @@ export function useSplit(props: Props) {
     const overlays = new Map(split.overlays);
     overlays.delete(key);
     const temporary = new Set(split.temporary);
-    if (extra) temporary.add(key);
+    if (extra && keep) extra.parked = true;
+    else if (extra) temporary.add(key);
     showPanes(extra ? [extra] : [], key);
     const next = slots.map((k) => (k === key ? null : k));
     next[tile] = key;
     setSplit({ ...split, slots: next, overlays, temporary });
   }
   function include(pane: Pane) {
-    if (!split) return;
-    const vacancy = slots.indexOf(null);
-    if (vacancy >= 0) {
-      const next = slots.slice();
-      next[vacancy] = pane.key;
-      setSplit({ ...split, slots: next });
-    } else {
-      const overlays = new Map(split.overlays);
-      const { x, y, width, height, order } = pane;
-      overlays.set(pane.key, { x, y, width, height, order });
-      setSplit({ ...split, overlays });
-    }
+    if (split) setSplit(includeInSplit(split, pane));
   }
 
   // 分屏只投影显示位置，拖出时不改变原来的停靠位置和窗口尺寸。
@@ -202,6 +213,7 @@ export function useSplit(props: Props) {
     float,
     fill,
     slots,
+    drop,
     candidates,
     successor,
   };

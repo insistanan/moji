@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { Activity, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { ChevronDown, MessageSquarePlus } from 'lucide-react';
 import { SplitPicker } from './workbench/SplitPicker.tsx';
@@ -48,6 +48,7 @@ import { useSplit } from './workbench/useSplit.ts';
 
 export type Seed = Pick<Pane, 'origin' | 'quote' | 'question' | 'model'>;
 interface WindowProps {
+  active: boolean;
   split: ReturnType<typeof useSplit>;
   archive: ReturnType<typeof useHistory>['archive'];
   created: () => void;
@@ -255,6 +256,7 @@ function useChatSubmission({
     if (auto.current && available && pane.question) {
       auto.current = false;
       composer.change(pane.question);
+      patch({ question: undefined });
       void send(pane.question);
     }
   }, [available, pane.question]);
@@ -491,6 +493,7 @@ function DraftQuotes({
 }
 
 function useChatSession({
+  active,
   pane,
   settings: global,
   branches,
@@ -509,17 +512,22 @@ function useChatSession({
   const [main, setMain] = useState<HTMLElement | null>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const settings = windowSettings(pane.model, global);
-  const { page, setPage, updateAccess, problem, retry, storageNotice, syncing } = usePage(id, place !== 'rest');
-  const reading = useReadingPosition(id, page?.parts, place);
+  const visible = active && place !== 'rest';
+  const { page, setPage, updateAccess, problem, retry, storageNotice, syncing } = usePage(
+    id,
+    visible,
+    place !== 'rest'
+  );
+  const reading = useReadingPosition(id, page?.parts, visible ? place : 'rest', syncing);
   const { questions, current, jump, bottom } = reading;
   const selection = useSelection(main);
-  const relays = useRelays(id, settings?.chat, place !== 'rest');
+  const relays = useRelays(id, settings?.chat, visible);
   const hasSelection = pane.quote !== undefined;
   const references = [...(hasSelection ? [{ title: '选段', body: pane.quote! }] : []), ...quotes];
   function clearReferences() {
     setQuotes((prev) => ({ ...prev, [key]: (prev[key] ?? []).filter((v) => !quotes.includes(v)) }));
   }
-  const composer = useComposer(id ?? key, page);
+  const composer = useComposer(id ?? key, key, syncing ? undefined : page);
   const {
     busy,
     act,
@@ -534,9 +542,13 @@ function useChatSession({
   const hasFiles = !!(images.length || documents.length);
   const dirty = Boolean(text || hasFiles || relays.busy || busy || pane.quote);
   usePaneLifecycle({ pane, setPanes, branches, quotes, dirty, patch });
+  const pending = Boolean(busy || relays.busy);
+  useLayoutEffect(() => {
+    if (pending !== !!pane.pending) patch({ pending });
+  }, [pending]);
   const error = actionError || composer.notice;
   const running = page?.run;
-  const available = place !== 'rest' && !!settings && !syncing && !problem && !busy && (!id || !!page);
+  const available = visible && !!settings && !syncing && !problem && !busy && (!id || !!page);
   const { canSend, length, send } = useChatSubmission({
     pane,
     page,
@@ -562,11 +574,11 @@ function useChatSession({
     setPanes((all) => all.map((p) => (p.key === key ? { ...p, ...changes } : p)));
   }
   useLayoutEffect(() => {
-    if (central) setIndex({ questions, current, jump });
+    if (active && central) setIndex({ questions, current, jump });
     const selection = window.getSelection();
     if (place === 'rest' && selection && main?.contains(selection.anchorNode)) selection.removeAllRanges();
-  }, [central, place, questions, current]);
-  useMessageLocation(pane, page, main, !!problem, syncing, patch, act);
+  }, [active, central, place, questions, current]);
+  useMessageLocation(pane, page, main, !active || !!problem, syncing, patch, act);
   function explore(target: Place, quote?: string, node = page?.leafId, question?: string) {
     if (!id || !node) return;
     if (problem || syncing)
@@ -636,6 +648,7 @@ function ChatDock({
   transfer,
 }: Pick<WindowProps, 'pane' | 'quotes' | 'setQuotes' | 'transfer'> & { session: ChatSession }) {
   const { id, origin } = pane;
+  const busy = session.busy || session.syncing;
   const {
     relays,
     reading: { below, bottom },
@@ -643,7 +656,6 @@ function ChatDock({
     problem,
     retry,
     page,
-    busy,
     undoRewind,
     references,
     patch,
@@ -800,80 +812,84 @@ export function ChatWindow(props: WindowProps) {
   });
   if (place === 'rest') return null;
   return (
-    <TransferContext.Provider value={transfer}>
-      <AnimatePresence>
-        {confirmClose && (
-          <CloseWindowDialog
-            draft={hasDraft}
-            selection={!!pane.quote}
-            generating={!!relays.busy}
-            cancel={cancel}
-            park={park}
-            discard={discard}
-          />
-        )}
-      </AnimatePresence>
-      <Frame
-        pane={pane}
-        move={move}
-        close={!central || writing ? close : undefined}
-        title={
-          !writing && !central
-            ? '新对话'
-            : writing && (
-                <BranchMenu
-                  archive={archive}
-                  pane={pane}
-                  panes={panes}
-                  branches={branches}
-                  items={items}
-                  open={open}
-                  unread={unread}
-                />
-              )
-        }
-        controls={<WindowControls pane={pane} split={split} disabled={!page?.leafId || !!syncing} explore={explore} />}
-      >
-        <div className={`studio ${writing ? 'writing' : 'blank'}`} data-window={key} data-session={id}>
-          {id && (
-            <ReadingPane
-              id={id}
-              place={place}
-              split={split}
-              reading={reading}
-              setMain={setMain}
-              main={main}
-              page={page}
-              problem={problem}
-              storageNotice={storageNotice}
-              settings={settings}
-              busy={busy}
-              tools={tools}
-              relays={relays}
-              explore={explore}
-              setRewind={setRewind}
+    <Activity mode={props.active ? 'visible' : 'hidden'}>
+      <TransferContext.Provider value={transfer}>
+        <AnimatePresence>
+          {confirmClose && (
+            <CloseWindowDialog
+              draft={hasDraft}
+              selection={!!pane.quote}
+              generating={!!relays.busy}
+              cancel={cancel}
+              park={park}
+              discard={discard}
             />
           )}
-          {origin && !id && (
-            <div className="draft-origin">
-              <small>接续对话</small>
-              <strong>{items.find((i) => i.id === origin.parent)?.title}</strong>
-            </div>
+        </AnimatePresence>
+        <Frame
+          pane={pane}
+          move={move}
+          close={!central || writing ? close : undefined}
+          title={
+            !writing && !central
+              ? '新对话'
+              : writing && (
+                  <BranchMenu
+                    archive={archive}
+                    pane={pane}
+                    panes={panes}
+                    branches={branches}
+                    items={items}
+                    open={open}
+                    unread={unread}
+                  />
+                )
+          }
+          controls={
+            <WindowControls pane={pane} split={split} disabled={!page?.leafId || !!syncing} explore={explore} />
+          }
+        >
+          <div className={`studio ${writing ? 'writing' : 'blank'}`} data-window={key} data-session={id}>
+            {id && (
+              <ReadingPane
+                id={id}
+                place={place}
+                split={split}
+                reading={reading}
+                setMain={setMain}
+                main={main}
+                page={page}
+                problem={problem}
+                storageNotice={storageNotice}
+                settings={settings}
+                busy={busy || syncing}
+                tools={tools}
+                relays={relays}
+                explore={explore}
+                setRewind={setRewind}
+              />
+            )}
+            {origin && !id && (
+              <div className="draft-origin">
+                <small>接续对话</small>
+                <strong>{items.find((i) => i.id === origin.parent)?.title}</strong>
+              </div>
+            )}
+            <ChatDock session={session} pane={pane} quotes={quotes} setQuotes={setQuotes} transfer={transfer} />
+          </div>
+          {selection && (
+            <SelectionTools
+              selection={selection}
+              explore={explore}
+              page={page}
+              relays={relays}
+              transfer={transfer}
+              id={id}
+            />
           )}
-          <ChatDock session={session} pane={pane} quotes={quotes} setQuotes={setQuotes} transfer={transfer} />
-        </div>
-        {selection && (
-          <SelectionTools
-            selection={selection}
-            explore={explore}
-            page={page}
-            relays={relays}
-            transfer={transfer}
-            id={id}
-          />
-        )}
-        <WindowDialogs session={session} update={update} />
-      </Frame>
-    </TransferContext.Provider>
+          <WindowDialogs session={session} update={update} />
+        </Frame>
+      </TransferContext.Provider>
+    </Activity>
   );
 }

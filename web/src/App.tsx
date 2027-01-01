@@ -9,7 +9,11 @@ import { useHistory } from './navigation/useHistory.ts';
 import { SettingsPanel, type Panel } from './settings/SettingsPanel.tsx';
 import { arrange, box, type Branch, type Index, type Move, type Pane, type Place } from './workbench/Desktop.tsx';
 import { QuoteTargets, type Material } from './workbench/References.tsx';
-import { useLibrary } from './workbench/Library.tsx';
+import { LibraryButtons, useLibrary } from './workbench/Library.tsx';
+import { SceneButtons, SceneSwitcher } from './workbench/SceneSwitcher.tsx';
+import { useScenes } from './workbench/useScenes.ts';
+import { field, reveal, seenIn, windowCount, type Scene } from './workbench/scenes.ts';
+import { WindowScope } from './workbench/windowMemory.tsx';
 import { useSplit } from './workbench/useSplit.ts';
 
 import { ChatWindow, type Seed } from './ChatWindow.tsx';
@@ -18,8 +22,14 @@ import './workbench/desktop.css';
 
 const blankIndex: Index = { questions: [], current: 0, jump: () => {} };
 
-function useBranchFeed(center: Pane, setError: (error: string) => void) {
+function useBranchFeed(scene: Scene | undefined, setError: (error: string) => void) {
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [ready, setReady] = useState(false);
+  const visible =
+    scene?.panes
+      .filter((p) => p.id && seenIn(scene, p.key))
+      .map((p) => p.id)
+      .join(',') ?? '';
   const [unread, mark] = useState(new Set<string>());
   const feed = useHistory();
   const previous = useRef(feed.items);
@@ -33,7 +43,10 @@ function useBranchFeed(center: Pane, setError: (error: string) => void) {
     let active = true;
     request<Branch[]>('branches').then(
       (b) => {
-        if (active) setBranches(b);
+        if (active) {
+          setBranches(b);
+          setReady(true);
+        }
       },
       (e) => {
         if (active) setError(describe(e));
@@ -49,15 +62,16 @@ function useBranchFeed(center: Pane, setError: (error: string) => void) {
     if (!was) return;
     mark((prev) => {
       const next = new Set(prev);
+      const seen = new Set(visible.split(','));
       for (const item of feed.items ?? []) {
-        if (item.id === center.id) next.delete(item.id);
+        if (seen.has(item.id)) next.delete(item.id);
         else if (item.status === 'idle' && was.some((i) => i.id === item.id && i.status === 'running'))
           next.add(item.id);
       }
       return next;
     });
-  }, [feed.items, center.id]);
-  return { branches, feed, items, unread, refreshTree };
+  }, [feed.items, visible]);
+  return { branches, feed, items, unread, refreshTree, ready };
 }
 function parkedPanes(panes: Pane[], branches: Branch[], quotes: Record<string, Material[]>) {
   return panes.filter(
@@ -76,12 +90,11 @@ export function App() {
   const [settings, setSettings] = useState<Settings>();
   const [menu, setMenu] = useState<Panel>();
   const [error, setError] = useState('');
-  const [panes, setPanes] = useState<Pane[]>(() => [{ ...box('center'), id: history.state?.talkRewind }]);
-  const [quotes, setQuotes] = useState<Record<string, Material[]>>({});
+  const manager = useScenes();
+  const { active, change, scenes } = manager;
   const [index, setIndex] = useState(blankIndex);
-  const models = useRef(new Map<string, ChatChoice>());
-  const center = panes.find((p) => p.place === 'center')!;
-  const { branches, feed, items, unread, refreshTree } = useBranchFeed(center, setError);
+  const tree = useBranchFeed(active, setError);
+  const { branches, feed, items, unread, refreshTree, ready } = tree;
   function load() {
     setError('');
     api.settings().then(
@@ -93,8 +106,119 @@ export function App() {
     );
   }
   useEffect(load, []);
+  if (!active)
+    return (
+      <div role="status" className="status opening">
+        正在恢复工作现场…
+      </div>
+    );
+  const center = active.panes.find((p) => p.place === 'center')!;
+  const counts = new Map<string, number>();
+  const notices = new Set(unread);
+  for (const scene of scenes) {
+    if (!scene.root) continue;
+    counts.set(scene.root, windowCount(scene));
+    if (scene.panes.some((p) => p.id && unread.has(p.id))) notices.add(scene.root);
+  }
+  return (
+    <div className="workspace">
+      <Navigation
+        feed={feed}
+        parents={new Map(branches.map((b) => [b.session, b.parent]))}
+        extras={
+          <>
+            <LibraryButtons setWindows={field(change, active.key, 'panels')} />
+            <SceneButtons manager={manager} />
+          </>
+        }
+        id={center.id}
+        {...(active.split ? blankIndex : index)}
+        expanded={active.split ? !!active.splitRail : active.rail !== false}
+        setExpanded={(value) => change(active.key, (s) => ({ ...s, [s.split ? 'splitRail' : 'rail']: value }))}
+        counts={counts}
+        unread={notices}
+        open={(id, promote) => manager.navigate(branches, id, promote)}
+        settings={() => setMenu('menu')}
+        disabled={!settings || !ready}
+      />
+      {manager.hot.map((scene) => (
+        <SceneCanvas
+          key={scene.key}
+          scene={scene}
+          active={active === scene}
+          tree={tree}
+          change={change}
+          changed={() => manager.changed(scene.key)}
+          setIndex={setIndex}
+          settings={settings}
+          setSettings={setSettings}
+        />
+      ))}
+      {error && (
+        <div className="scene-alert" role="alert">
+          {error}
+          <button
+            onClick={() => {
+              load();
+              refreshTree((n) => n + 1);
+            }}
+          >
+            重试
+          </button>
+        </div>
+      )}
+      {manager.error && (
+        <div className="scene-alert" role="alert">
+          {manager.error}
+          {manager.retry && <button onClick={manager.retry}>重试</button>}
+        </div>
+      )}
+      <AnimatePresence>
+        {manager.managing && <SceneSwitcher key="scenes" manager={manager} items={items} />}
+        {menu && settings && (
+          <SettingsPanel
+            readOnlyChannel={false}
+            key={menu}
+            initial={menu}
+            settings={settings}
+            update={setSettings}
+            close={() => setMenu(undefined)}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function SceneCanvas({
+  scene,
+  active,
+  tree,
+  change,
+  changed,
+  setIndex,
+  settings,
+  setSettings,
+}: {
+  scene: Scene;
+  active: boolean;
+  tree: ReturnType<typeof useBranchFeed>;
+  change: ReturnType<typeof useScenes>['change'];
+  changed: () => void;
+  setIndex: (index: Index) => void;
+  settings?: Settings;
+  setSettings: (settings: Settings) => void;
+}) {
+  const { panes, quotes, memory } = scene;
+  const setPanes = field(change, scene.key, 'panes');
+  const setQuotes = field(change, scene.key, 'quotes');
+  const center = panes.find((p) => p.place === 'center')!;
+  const { branches, feed, items, unread, refreshTree } = tree;
+  const models = useRef(new Map<string, ChatChoice>());
   const modelFor = (id: string) => models.current.get(id) ?? settings?.chat;
   const split = useSplit({
+    split: scene.split,
+    setSplit: field(change, scene.key, 'split'),
     panes,
     setPanes,
     center,
@@ -141,7 +265,9 @@ export function App() {
         ?.focus({ preventScroll: true })
     );
   }
-  function open(id?: string, place: Place = 'center', locate?: string) {
+  function open(id?: string, place?: Place, locate?: string) {
+    if (id && !place && !locate) return change(scene.key, (s) => reveal(s, id));
+    place ??= 'center';
     const target = panes.find((p) => (id ? p.id === id || (p.origin && id === `fork-${p.key}`) : !p.id && !p.origin));
     if (!target) return add(place, {}, id, locate);
     if (!id)
@@ -153,10 +279,6 @@ export function App() {
     const home = target === center && place !== 'center' ? box('center') : undefined;
     setPanes((all) => arrange(all, target.key, { place, locate, order: Date.now() }, home));
     split.exit();
-    if (target === center && !locate && place === 'center') {
-      const area = document.querySelector<HTMLElement>('[data-place=center] .scroll');
-      area?.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
-    }
   }
   function quote(key: string, value: Material) {
     setQuotes((prev) => ({ ...prev, [key]: [...(prev[key] ?? []), { ...value }] }));
@@ -167,11 +289,49 @@ export function App() {
     );
   }
   const library = useLibrary({
+    active,
+    windows: scene.panels,
+    setWindows: field(change, scene.key, 'panels'),
+    memory,
+    changed,
     open,
     quote: (value) => quote(center.key, value),
     chat: libraryChat(center, settings),
   });
   const canvas = useRef<HTMLDivElement>(null);
+  function rememberFocus(e: React.SyntheticEvent) {
+    const target = e.target as HTMLElement;
+    const key = target.closest<HTMLElement>('[data-pane]')?.dataset.pane;
+    if (!active || !key) return;
+    const typing = target.matches('.composer textarea');
+    if (memory.focused === key && memory.typing === typing) return;
+    memory.focused = key;
+    memory.typing = typing;
+    changed();
+  }
+  useLayoutEffect(() => {
+    const area = canvas.current!;
+    if (!active) return;
+    if (scene.split && memory.scroll) area.scrollTo(...memory.scroll);
+    const pane = Array.from(area.querySelectorAll<HTMLElement>('[data-pane]')).find(
+      (p) => p.dataset.pane === memory.focused
+    );
+    if (!pane) return;
+    const input = memory.typing && pane.querySelector<HTMLTextAreaElement>('.composer textarea');
+    const control = input || pane.querySelector<HTMLElement>('.branch-title, .pane-grip');
+    function focus() {
+      if (area.hidden || !control?.isConnected) return;
+      control.focus({ preventScroll: true });
+      const caret = memory.focused && memory.windows.get(memory.focused)?.caret;
+      if (input && caret) input.setSelectionRange(...caret);
+    }
+    const dialog = document.querySelector('dialog[open]');
+    if (!dialog) focus();
+    else {
+      dialog.addEventListener('close', focus, { once: true });
+      return () => dialog.removeEventListener('close', focus);
+    }
+  }, [active, memory]);
   useLayoutEffect(() => {
     for (const pane of panes) if (pane.id && pane.model) models.current.set(pane.id, pane.model);
     const area = canvas.current!;
@@ -212,53 +372,48 @@ export function App() {
     }));
   return (
     <QuoteTargets.Provider value={targets}>
-      <div className="workspace">
-        <Navigation
-          feed={feed}
-          parents={new Map(branches.map((b) => [b.session, b.parent]))}
-          extras={library.extras}
-          id={center.id}
-          {...(split.count ? blankIndex : index)}
-          split={!!split.count}
-          open={open}
-          settings={() => setMenu('menu')}
-          disabled={!settings}
-        />
-        <div
-          ref={canvas}
-          className="canvas"
-          data-split={split.count || undefined}
-          style={split.count ? layouts[split.count][split.currentLayout].canvasStyle : undefined}
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('application/x-moji-branch')) e.preventDefault();
-          }}
-          onDrop={(e) => {
-            const id = e.dataTransfer.getData('application/x-moji-branch');
-            if (id && items.some((i) => i.id === id)) {
-              e.preventDefault();
-              open(id, 'float');
-            }
-          }}
-        >
-          {error && (
-            <div role="alert">
-              {error}
-              <button
-                onClick={() => {
-                  load();
-                  refreshTree((n) => n + 1);
-                }}
-              >
-                重试
-              </button>
-            </div>
-          )}
-          {split.slots.map(
-            (slot, tile) => slot === null && <EmptyTile key={`empty-${tile}`} tile={tile} split={split} />
-          )}
-          {split.views.map((p) => (
+      <div
+        ref={canvas}
+        hidden={!active}
+        inert={!active}
+        data-active={active || undefined}
+        onPointerDownCapture={rememberFocus}
+        onFocusCapture={rememberFocus}
+        onSelectCapture={(e) => {
+          const target = e.target;
+          if (!active || !(target instanceof HTMLTextAreaElement) || !target.matches('.composer textarea')) return;
+          const key = target.closest<HTMLElement>('[data-pane]')?.dataset.pane;
+          const data = key && memory.windows.get(key);
+          if (!data || (data.caret?.[0] === target.selectionStart && data.caret[1] === target.selectionEnd)) return;
+          data.caret = [target.selectionStart, target.selectionEnd];
+          changed();
+        }}
+        onScroll={(e) => {
+          if (!active || !scene.split) return;
+          memory.scroll = [e.currentTarget.scrollLeft, e.currentTarget.scrollTop];
+          changed();
+        }}
+        className="canvas"
+        data-split={split.count || undefined}
+        style={split.count ? layouts[split.count][split.currentLayout].canvasStyle : undefined}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-moji-branch')) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const id = e.dataTransfer.getData('application/x-moji-branch');
+          if (id && items.some((i) => i.id === id)) {
+            e.preventDefault();
+            change(scene.key, (s) => reveal(s, id));
+          }
+        }}
+      >
+        {split.slots.map(
+          (slot, tile) => active && slot === null && <EmptyTile key={`empty-${tile}`} tile={tile} split={split} />
+        )}
+        {split.views.map((p) => (
+          <WindowScope key={p.key} id={p.key} memory={memory} changed={changed}>
             <ChatWindow
-              key={p.key}
+              active={active}
               pane={p}
               panes={split.views}
               split={split}
@@ -278,48 +433,36 @@ export function App() {
               items={items}
               unread={unread}
             />
-          ))}
-          {library.panels}
-          {parked.length === 1 && (
-            <button
-              type="button"
-              className="parked"
-              title={`恢复：${title(parked[0])}`}
-              aria-label={`恢复已收起的对话：${title(parked[0])}`}
-              onClick={() => move(parked[0].key, { place: 'float' })}
-            >
-              已收起 · 1
-            </button>
-          )}
-          {parked.length > 1 && (
-            <details className="parked">
-              <summary>已收起 · {parked.length}</summary>
-              {parked.map((p) => (
-                <button
-                  key={p.key}
-                  onClick={(e) => {
-                    e.currentTarget.closest('details')!.open = false;
-                    move(p.key, { place: 'float' });
-                  }}
-                >
-                  {title(p)}
-                </button>
-              ))}
-            </details>
-          )}
-        </div>
-        <AnimatePresence>
-          {menu && settings && (
-            <SettingsPanel
-              readOnlyChannel={false}
-              key={menu}
-              initial={menu}
-              settings={settings}
-              update={setSettings}
-              close={() => setMenu(undefined)}
-            />
-          )}
-        </AnimatePresence>
+          </WindowScope>
+        ))}
+        {library.panels}
+        {parked.length === 1 && (
+          <button
+            type="button"
+            className="parked"
+            title={`恢复：${title(parked[0])}`}
+            aria-label={`恢复已收起的对话：${title(parked[0])}`}
+            onClick={() => move(parked[0].key, { place: 'float' })}
+          >
+            已收起 · 1
+          </button>
+        )}
+        {parked.length > 1 && (
+          <details className="parked">
+            <summary>已收起 · {parked.length}</summary>
+            {parked.map((p) => (
+              <button
+                key={p.key}
+                onClick={(e) => {
+                  e.currentTarget.closest('details')!.open = false;
+                  move(p.key, { place: 'float' });
+                }}
+              >
+                {title(p)}
+              </button>
+            ))}
+          </details>
+        )}
       </div>
     </QuoteTargets.Provider>
   );

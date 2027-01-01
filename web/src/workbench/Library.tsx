@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { createPortal } from 'react-dom';
 import { Dialog } from '../ui/Dialog.tsx';
-import { useEffect, useRef, useState, useLayoutEffect } from 'react';
+import { Activity, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { WindowScope, useRememberedScroll, type Memory } from './windowMemory.tsx';
 import { BookOpen, Bookmark, NotebookPen } from 'lucide-react';
 import type { ChatChoice } from '@shared/settings/model.ts';
 import { request, describe } from '../api/index.ts';
@@ -41,7 +42,7 @@ const desk = z.object({
     })
   ),
 });
-function recover() {
+export function recoverWriting() {
   try {
     const raw = localStorage.getItem(draftKey);
     const data = raw === null ? { drafts: [] } : desk.parse(JSON.parse(raw));
@@ -51,49 +52,41 @@ function recover() {
     return {
       windows: [] as Panel[],
       raw: null,
-      error: '无法恢复草稿，已暂停自动保存：' + describe(e),
+      error: '无法恢复旧版笔记草稿，原记录已保留：' + describe(e),
     };
   }
 }
-function useDraftStorage() {
-  const [initial] = useState(recover);
-  const [windows, setWindows] = useState<Panel[]>(initial.windows);
-  const [error, setError] = useState(initial.error);
-  const previous = useRef(initial.raw);
-  const first = useRef(true);
-  useLayoutEffect(() => {
-    if (initial.error) return;
-    if (first.current) {
-      first.current = false;
-      return;
-    }
-    const drafts = windows.flatMap((w) => (w.dirty && w.draft ? [w.draft] : []));
-    try {
-      const next = drafts.length ? JSON.stringify({ drafts }) : null;
-      if (next === previous.current) {
-        setError('');
-        return;
-      }
-      if (localStorage.getItem(draftKey) !== previous.current)
-        throw new Error('另一标签页已修改草稿，请先另存当前内容。');
-      if (next === null) localStorage.removeItem(draftKey);
-      else localStorage.setItem(draftKey, next);
-      previous.current = next;
-      setError('');
-    } catch (e) {
-      setError('草稿未自动保存：' + describe(e));
-    }
-  }, [windows]);
-  useEffect(() => {
-    if (!error && !windows.some((w) => w.previewing || w.locked)) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = true;
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [error, windows]);
-  return { windows, setWindows, error };
+export function finishWritingMigration(raw: string) {
+  if (localStorage.getItem(draftKey) === raw) localStorage.removeItem(draftKey);
+}
+type SetWindows = Dispatch<SetStateAction<Panel[]>>;
+function showPanel(setWindows: SetWindows, tab: Exclude<Tab, 'editor'>, value?: Material, n = 0) {
+  const next: Panel = { ...box(tab === 'compare' ? 'float' : 'right', n), tab, value, width: 480, height: 620 };
+  setWindows((all) => {
+    if (tab === 'compare') return [...all, next];
+    const existing = all.find((w) => w.tab === tab);
+    const rest = all.map((w) => (w.place === 'right' ? { ...w, place: 'rest' as const } : w));
+    if (!existing) return [...rest, next];
+    return rest.map((w) =>
+      w.key === existing.key
+        ? { ...w, order: Date.now(), place: existing.place === 'rest' ? 'right' : existing.place }
+        : w
+    );
+  });
+}
+export function LibraryButtons({ setWindows }: { setWindows: SetWindows }) {
+  return (
+    <>
+      <button onClick={() => showPanel(setWindows, 'asset')}>
+        <Bookmark />
+        收藏
+      </button>
+      <button onClick={() => showPanel(setWindows, 'note')}>
+        <BookOpen />
+        知识
+      </button>
+    </>
+  );
 }
 function NoteDestination({
   destination,
@@ -135,13 +128,43 @@ function NoteDestination({
   );
 }
 
-export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Material) => void; chat?: ChatChoice }) {
-  const { windows, setWindows, error } = useDraftStorage();
+function PaperPanel({ children }: { children: React.ReactNode }) {
+  const scroll = useRememberedScroll('paperTop');
+  return (
+    <div className="paper-panel" {...scroll}>
+      {children}
+    </div>
+  );
+}
+
+export function useLibrary({
+  open,
+  quote,
+  chat,
+  windows,
+  setWindows,
+  memory,
+  changed,
+  active,
+}: {
+  active: boolean;
+  open: Open;
+  quote: (m: Material) => void;
+  chat?: ChatChoice;
+  windows: Panel[];
+  setWindows: SetWindows;
+  memory: Memory;
+  changed: () => void;
+}) {
   const [revision, refresh] = useState(0);
   const [toast, report] = useState('');
   const [destination, setDestination] = useState<Material>();
   function update(key: string, patch: Partial<Panel>) {
-    setWindows((all) => all.map((p) => (p.key === key ? { ...p, ...patch } : p)));
+    setWindows((all) => {
+      const current = all.find((w) => w.key === key);
+      if (!current || Object.entries(patch).every(([k, value]) => current[k as keyof Panel] === value)) return all;
+      return all.map((p) => (p.key === key ? { ...p, ...patch } : p));
+    });
   }
   useEffect(() => {
     if (!toast) return;
@@ -149,24 +172,7 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
     return () => clearTimeout(timer);
   }, [toast]);
   function show(tab: Exclude<Tab, 'editor'>, value?: Material) {
-    const next: Panel = {
-      ...box(tab === 'compare' ? 'float' : 'right', windows.length),
-      tab,
-      value,
-      width: 480,
-      height: 620,
-    };
-    setWindows((all) => {
-      const existing = tab !== 'compare' && all.find((w) => w.tab === tab);
-      const rest = all.map((w) => (w.place === 'right' && tab !== 'compare' ? { ...w, place: 'rest' as const } : w));
-      if (existing)
-        return rest.map((w) =>
-          w.key === existing.key
-            ? { ...w, order: Date.now(), place: existing.place === 'rest' ? 'right' : existing.place }
-            : w
-        );
-      return [...rest, next];
-    });
+    showPanel(setWindows, tab, value, windows.length);
   }
 
   function edit(draft: Paper, dirty = false) {
@@ -224,9 +230,18 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
           setWindows((all) => all.filter((p) => p.key !== w.key));
         }}
       >
-        <div className="paper-panel">
+        <PaperPanel>
           {w.tab === 'asset' || w.tab === 'note' ? (
-            <LibraryList kind={w.tab} revision={revision} edit={edit} collect={collect} report={report} />
+            <Activity mode={active ? 'visible' : 'hidden'}>
+              <LibraryList
+                kind={w.tab}
+                revision={revision}
+                edit={edit}
+                collect={collect}
+                report={report}
+                lock={(locked) => update(w.key, { locked })}
+              />
+            </Activity>
           ) : w.tab === 'editor' ? (
             <PaperEditor
               panel={w}
@@ -251,7 +266,7 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
               </>
             )
           )}
-        </div>
+        </PaperPanel>
       </Frame>
     );
   }
@@ -265,26 +280,10 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
       report('已放入中央对话的输入框');
     }
   };
-  const extras = (
-    <>
-      <button onClick={() => show('asset')}>
-        <Bookmark />
-        收藏
-      </button>
-      <button onClick={() => show('note')}>
-        <BookOpen />
-        知识
-      </button>
-    </>
-  );
+
   const panels = (
     <RemotePictures.Provider value={false}>
       <TransferContext.Provider value={transfer}>
-        {error && (
-          <p role="alert" className="storage-error">
-            {error}
-          </p>
-        )}
         {destination &&
           createPortal(
             <NoteDestination
@@ -295,7 +294,11 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
             />,
             document.body
           )}
-        {windows.map(renderPanel)}
+        {windows.map((w) => (
+          <WindowScope key={w.key} id={w.key} memory={memory} changed={changed}>
+            {renderPanel(w)}
+          </WindowScope>
+        ))}
         {windows.some((w) => w.place === 'rest') && (
           <details className="paper-tray">
             <summary>暂存窗口</summary>
@@ -329,5 +332,5 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
   function park() {
     setWindows((all) => all.map((w) => ({ ...w, place: 'rest' })));
   }
-  return { extras, panels, transfer, park };
+  return { panels, transfer, park };
 }

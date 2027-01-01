@@ -49,8 +49,15 @@ function sync() {
   });
 }
 
-export function usePage(id?: string, visible = true) {
-  const [page, setPage] = useState<Page>();
+// 温缓存只用于首屏绘制，发送与撤回必须等待新订阅的完整快照。
+const recent = new Map<string, Page>();
+function remember(page: Page) {
+  recent.delete(page.id);
+  recent.set(page.id, page);
+  if (recent.size > 12) recent.delete(recent.keys().next().value!);
+}
+export function usePage(id?: string, visible = true, retain = false) {
+  const [page, setPage] = useState<Page | undefined>(() => (id && visible ? recent.get(id) : undefined));
   const [syncing, setSyncing] = useState(!!id);
   const [problem, setProblem] = useState('');
   const [storageNotice, setStorageNotice] = useState('');
@@ -58,8 +65,10 @@ export function usePage(id?: string, visible = true) {
     setProblem('');
     setStorageNotice('');
     setSyncing(!!id);
-    if (!visible) setPage(undefined);
+    if (!visible && !retain) setPage(undefined);
     if (!id || !visible) return;
+    const cached = recent.get(id);
+    if (cached) setPage((prev) => (prev?.id === id ? prev : cached));
     let frame = 0;
     let buffer = '';
     function flush() {
@@ -85,6 +94,7 @@ export function usePage(id?: string, visible = true) {
           }
         }
         setProblem('');
+        remember(msg.page);
         setPage(msg.page);
         setSyncing(false);
       }
@@ -103,7 +113,7 @@ export function usePage(id?: string, visible = true) {
       }
       sync();
     };
-  }, [id, visible]);
+  }, [id, visible, retain]);
   function updateAccess(access: ToolAccess) {
     setPage((prev) => (prev && prev.id === id ? { ...prev, access } : prev));
   }

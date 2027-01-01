@@ -246,8 +246,7 @@ export function EmptyTile({ split, tile }: { split: Split; tile: number }) {
         e.preventDefault();
         e.stopPropagation();
         setOver(false);
-        const candidate = split.candidates.find((c) => c.id === session);
-        if (candidate) split.fill(tile, candidate);
+        split.drop(tile, session);
       }}
     >
       {tile === 0 && !split.views.some((p) => p.place === 'center' && p.tile !== undefined) && (

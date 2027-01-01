@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom';
 import { Dialog } from '../ui/Dialog.tsx';
 import { useEffect, useRef, useState } from 'react';
+import { useRemembered } from './windowMemory.tsx';
 import { isImageType } from '@shared/media/images.ts';
 import { Upload } from 'lucide-react';
 import { request, describe } from '../api/index.ts';
@@ -19,13 +20,14 @@ import { importImage } from './files.ts';
 import { type Kind, type Paper, type Saved, paper } from './paper.ts';
 
 function useLibraryPage(kind: Kind, revision: number) {
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useRemembered('offset', 0);
   const [more, setMore] = useState(false);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useRemembered('query', '');
+  const [selectedId, select] = useRemembered<string | undefined>('selectedId', undefined);
   const [items, setItems] = useState<Saved[]>();
   const [selected, setSelected] = useState<Saved>();
   const [error, setError] = useState('');
-  const opened = useRef(0);
+  const [previewError, reportPreview] = useState('');
   useEffect(() => {
     const job = new AbortController();
     const timer = window.setTimeout(
@@ -55,19 +57,28 @@ function useLibraryPage(kind: Kind, revision: number) {
     };
   }, [kind, query, revision, offset]);
   useEffect(() => {
-    opened.current++;
-    setSelected(undefined);
-  }, [revision, query, offset]);
-  async function preview(id: string) {
-    try {
-      const token = ++opened.current;
-      const item = await request<Saved>('paper/' + id);
-      if (opened.current === token) setSelected(item);
-    } catch (e) {
-      setError(describe(e));
-    }
+    if (!selectedId) return setSelected(undefined);
+    reportPreview('');
+    const job = new AbortController();
+    request<Saved>('paper/' + selectedId, undefined, job.signal).then(
+      (item) => {
+        if (!job.signal.aborted) setSelected(item);
+      },
+      (e) => {
+        if (job.signal.aborted) return;
+        reportPreview(describe(e));
+        select(undefined);
+      }
+    );
+    return () => job.abort();
+  }, [revision, selectedId]);
+  function filter(value: string) {
+    reportPreview('');
+    select(undefined);
+    setOffset(0);
+    setQuery(value);
   }
-  return { offset, setOffset, more, query, setQuery, items, selected, setSelected, error, preview };
+  return { offset, setOffset, more, query, filter, items, selected, select, error: previewError || error };
 }
 
 export function LibraryList({
@@ -76,17 +87,16 @@ export function LibraryList({
   edit,
   collect,
   report,
+  lock,
 }: {
   kind: Kind;
+  lock: (value: boolean) => void;
   revision: number;
   edit: (value: Paper) => void;
   collect: (m: Material) => Promise<void>;
   report: (s: string) => void;
 }) {
-  const { offset, setOffset, more, query, setQuery, items, selected, setSelected, error, preview } = useLibraryPage(
-    kind,
-    revision
-  );
+  const { offset, setOffset, more, query, filter, items, selected, select, error } = useLibraryPage(kind, revision);
   const picker = useRef<HTMLInputElement>(null);
   const [upload, setUpload] = useState<LocalDocument>();
   const [unlock, choosePassword] = useState<LocalDocument>();
@@ -96,6 +106,7 @@ export function LibraryList({
   async function ingest(files: InputFile[] | Promise<InputFile[]>, resume?: LocalDocument) {
     if (busy.current || (retry && !resume)) return report('请先完成或取消当前导入。');
     busy.current = true;
+    lock(true);
     try {
       const items = resume ? [resume] : groupVolumes(await files);
       for (const file of items) {
@@ -126,6 +137,7 @@ export function LibraryList({
       report(describe(e));
     } finally {
       busy.current = false;
+      lock(false);
     }
   }
   return (
@@ -150,11 +162,7 @@ export function LibraryList({
           placeholder="搜索标题、正文和标签"
           maxLength={300}
           value={query}
-          onChange={(e) => {
-            setSelected(undefined);
-            setOffset(0);
-            setQuery(e.target.value);
-          }}
+          onChange={(e) => filter(e.target.value)}
         />
         {kind === 'asset' && (
           <>
@@ -213,7 +221,7 @@ export function LibraryList({
       {selected ? (
         <>
           <div className="paper-commands">
-            <button onClick={() => setSelected(undefined)}> ← 返回</button>
+            <button onClick={() => select(undefined)}> ← 返回</button>
             <button onClick={() => edit(selected)}>编辑与版本</button>
           </div>
           <h2 draggable onDragStart={(e) => drag(e, selected)}>
@@ -237,7 +245,7 @@ export function LibraryList({
       ) : items ? (
         <>
           {items.map((item) => (
-            <button key={item.id} className="paper-entry" onClick={() => void preview(item.id)}>
+            <button key={item.id} className="paper-entry" onClick={() => select(item.id)}>
               <small>
                 {item.category} · {new Date(item.updated).toLocaleDateString()}　{item.tags}
               </small>

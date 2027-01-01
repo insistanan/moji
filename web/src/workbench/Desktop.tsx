@@ -35,6 +35,7 @@ export type Pane = Box & {
   id?: string;
   parked?: boolean;
   dirty?: boolean;
+  pending?: boolean;
   origin?: { parent: string; node: string };
   question?: string;
   quote?: string;
@@ -75,9 +76,7 @@ export function arrange(panes: Pane[], key: string, patch: Partial<Pane>, blank?
     if (dest === 'center' && p === center && !p.id && !p.origin) return { ...p, place: 'rest' };
     if (p === promoted) return { ...swap(p, center), parked: false };
     if (dest === 'center' && p === center)
-      return moving.place === 'rest' || mobile
-        ? { ...p, place: 'rest', parked: moving.place !== 'rest' }
-        : swap(p, moving);
+      return moving.place === 'rest' || mobile ? { ...p, place: 'rest', parked: true } : swap(p, moving);
     if (mobile && dest === 'center' && p.place !== 'rest') return { ...p, place: 'rest', parked: true };
     if (mobile && (dest === 'left' || dest === 'right') && p.place === dest)
       return { ...p, place: 'rest', parked: true };
@@ -180,13 +179,40 @@ function useFrameDrag(pane: Box, move: Move, availableCenter: boolean) {
     grip.addEventListener('pointerup', finish);
     grip.addEventListener('lostpointercapture', finish);
   }
-  function start(e: PointerEvent<HTMLButtonElement>, resize = false) {
+  function resizeFromCorner(node: HTMLElement, corner: 'nw' | 'se') {
+    const area = node.closest<HTMLElement>('.canvas')!;
+    const bounds = area.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    const left = rect.left - bounds.left + area.scrollLeft;
+    const top = rect.top - bounds.top + area.scrollTop;
+    const right = left + rect.width;
+    const bottom = top + rect.height;
+    return (dx: number, dy: number) => {
+      const nw = corner === 'nw';
+      const maxWidth = nw ? right : area.clientWidth - (left - area.scrollLeft);
+      const maxHeight = nw ? bottom : area.clientHeight - (top - area.scrollTop);
+      const width = Math.min(maxWidth, area.clientWidth, Math.max(295, rect.width + (nw ? -dx : dx)));
+      const height = Math.min(maxHeight, area.clientHeight, Math.max(225, rect.height + (nw ? -dy : dy)));
+      return { width, height, x: nw ? right - width : left, y: nw ? bottom - height : top };
+    };
+  }
+  function resizeKey(e: React.KeyboardEvent<HTMLButtonElement>, corner: 'nw' | 'se') {
+    const dx = e.key === 'ArrowLeft' ? -24 : e.key === 'ArrowRight' ? 24 : 0;
+    const dy = e.key === 'ArrowUp' ? -24 : e.key === 'ArrowDown' ? 24 : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    if (place === 'float' || pane.detached) move(key, resizeFromCorner(root.current!, corner)(dx, dy));
+    else if (dx) move(key, { width: Math.max(295, pane.width + (place === 'right' ? -dx : dx)) });
+  }
+  function start(e: PointerEvent<HTMLButtonElement>, resize?: 'nw' | 'se') {
     if (e.button !== 0 || !e.isPrimary) return;
     const grip = e.currentTarget,
       node = root.current!;
     const area = node.closest<HTMLElement>('.canvas')!;
     const canvas = area.getBoundingClientRect();
     const rect = node.getBoundingClientRect();
+    const resizeBox = resize && (place === 'float' || pane.detached) ? resizeFromCorner(node, resize) : undefined;
+    const { left, top, width, height } = node.style;
     const x = e.clientX,
       y = e.clientY;
     grip.setPointerCapture(e.pointerId);
@@ -195,13 +221,19 @@ function useFrameDrag(pane: Box, move: Move, availableCenter: boolean) {
       const dx = event.clientX - x,
         dy = event.clientY - y;
       if (!next && Math.hypot(dx, dy) < 5) return;
+      if (resizeBox) {
+        const box = resizeBox(dx, dy);
+        next = box;
+        node.style.width = `${box.width}px`;
+        node.style.height = `${box.height}px`;
+        node.style.left = `${box.x}px`;
+        node.style.top = `${box.y}px`;
+        return;
+      }
       if (resize) {
         const width = Math.max(295, Math.min(canvas.width, rect.width + (place === 'right' ? -dx : dx)));
-        const height = Math.max(225, Math.min(canvas.height, rect.height + dy));
-        next = { width, height };
-        if (place === 'float') node.style.width = `${width}px`;
-        else area.style.setProperty(`--${place}-size`, `${width}px`);
-        if (place === 'float') node.style.height = `${height}px`;
+        next = { width };
+        area.style.setProperty(`--${place}-size`, `${width}px`);
         return;
       }
       const cx = event.clientX - canvas.left,
@@ -229,19 +261,18 @@ function useFrameDrag(pane: Box, move: Move, availableCenter: boolean) {
       grip.removeEventListener('lostpointercapture', finish);
       grip.removeEventListener('pointerup', finish);
       node.style.translate = '';
-      if (resize && place !== 'float' && event.type !== 'pointerup')
+      if (resize && !resizeBox && event.type !== 'pointerup')
         area.style.setProperty(`--${place}-size`, `${pane.width}px`);
-      node.style.width = place === 'float' ? `${pane.width}px` : '';
-      node.style.height = place === 'float' ? `${pane.height}px` : '';
+      if (resizeBox) Object.assign(node.style, { left, top, width, height });
       node.classList.remove('lifting');
       setDrop(undefined);
-      if (next && event.type === 'pointerup') move(key, next);
+      if (next && event.type === 'pointerup') latestMove.current(key, next);
     };
     grip.addEventListener('pointermove', drag);
     grip.addEventListener('pointerup', finish);
     grip.addEventListener('lostpointercapture', finish);
   }
-  return { root, drop, start, startSplitDrag, dragged };
+  return { root, drop, start, startSplitDrag, dragged, resizeKey };
 }
 type FrameProps = {
   availableCenter?: boolean;
@@ -335,16 +366,17 @@ export function Frame({ availableCenter = true, pane, move, controls, title, chi
   const reduced = useReducedMotion();
   const { place, key } = pane;
   const central = place === 'center';
-  const layer = Math.max(0, Math.floor(pane.order - performance.timeOrigin));
+  const layer = Math.max(0, 1000 + Math.floor(pane.order - performance.timeOrigin));
   const tiled = pane.tile !== undefined;
   const floating = !tiled && (place === 'float' || !!pane.detached);
   return (
     <>
       <motion.div
         ref={root}
-        layout={place === 'rest' || pane.detached ? false : 'position'}
+        layout={place === 'rest' || floating ? false : 'position'}
         data-place={tiled ? 'tile' : pane.detached ? 'detached' : place}
         data-tile={pane.tile}
+        data-pane={key}
         data-width={pane.width}
         className="work-pane"
         inert={place === 'rest'}
@@ -380,15 +412,22 @@ export function Frame({ availableCenter = true, pane, move, controls, title, chi
           />
         )}
         {children}
-        {!central && !tiled && (
+        {floating && (
           <button
+            type="button"
+            className="pane-resize nw"
+            aria-label="从左上角调整窗口大小"
+            onPointerDown={(e) => start(e, 'nw')}
+            onKeyDown={(e) => drag.resizeKey(e, 'nw')}
+          />
+        )}
+        {(floating || place === 'left' || place === 'right') && (
+          <button
+            type="button"
             className="pane-resize"
             aria-label="调整窗口大小"
-            onPointerDown={(e) => start(e, true)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-                move(key, { width: Math.max(300, pane.width + (e.key === 'ArrowLeft' ? -24 : 24)) });
-            }}
+            onPointerDown={(e) => start(e, 'se')}
+            onKeyDown={(e) => drag.resizeKey(e, 'se')}
           />
         )}
       </motion.div>

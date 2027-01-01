@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { kinds, type Entry, type Card, type Register } from './Clip.tsx';
-import { pinKey, readPins, writePins } from './pinStorage.ts';
+import { pinKey, readPins } from './pinStorage.ts';
+import { useRemembered } from '../workbench/windowMemory.tsx';
 
 function indexCards(root: HTMLElement, entries: Map<string, Entry>) {
   const cards: Card[] = [];
@@ -39,17 +40,8 @@ function restorePins(key: string) {
 }
 
 export function useCards(session: string, aliases: Map<string, string>) {
-  const storageKey = pinKey(session);
-  const [{ pins: stored, notice }, setSaved] = useState(() => restorePins(storageKey));
-  useLayoutEffect(() => {
-    function sync(event: StorageEvent) {
-      if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) {
-        setSaved(restorePins(storageKey));
-      }
-    }
-    window.addEventListener('storage', sync);
-    return () => window.removeEventListener('storage', sync);
-  }, [storageKey]);
+  const [initial] = useState(() => restorePins(pinKey(session)));
+  const [{ pins: stored, notice }, setSaved] = useRemembered('boardPins', initial);
   const pins = useMemo(() => [...new Set(stored.map((id) => aliases.get(id) ?? id))], [stored, aliases]);
   const [cards, setCards] = useState<Card[]>([]);
   const entries = useRef(new Map<string, Entry>());
@@ -63,18 +55,15 @@ export function useCards(session: string, aliases: Map<string, string>) {
     };
   }, []);
   useLayoutEffect(() => {
-    const root = document.querySelector<HTMLElement>(`[data-session="${CSS.escape(session)}"] main`);
+    const root = document.querySelector<HTMLElement>(
+      `.canvas[data-active] [data-session="${CSS.escape(session)}"] main`
+    );
     if (root) setCards(indexCards(root, entries.current));
   }, [revision, session]);
   const byId = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards]);
   const pinned = pins.flatMap((id) => byId.get(id) ?? []);
   function save(next: string[]) {
-    try {
-      writePins(storageKey, next);
-      setSaved({ pins: next, notice: '' });
-    } catch {
-      setSaved({ pins: next, notice: '无法保存固定记录，本次更改仅在此页面有效。' });
-    }
+    setSaved({ pins: next, notice: '' });
   }
   function toggle(id: string) {
     save(pins.includes(id) ? pins.filter((key) => key !== id) : [...pins, id]);

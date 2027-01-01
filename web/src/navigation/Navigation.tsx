@@ -23,7 +23,8 @@ import { Mark, Wordmark } from '../ui/Mark.tsx';
 import type { useHistory } from './useHistory.ts';
 
 interface NavigationProps {
-  split: boolean;
+  expanded: boolean;
+  setExpanded: (expanded: boolean) => void;
   feed: ReturnType<typeof useHistory>;
   parents: Map<string, string>;
   extras: ReactNode;
@@ -31,7 +32,9 @@ interface NavigationProps {
   disabled: boolean;
   questions: string[];
   current: number;
-  open: (id?: string) => void;
+  open: (id?: string, promote?: boolean) => void;
+  counts: Map<string, number>;
+  unread: Set<string>;
   jump: (index: number) => void;
   settings: () => void;
 }
@@ -155,6 +158,8 @@ function historyTree(
 function HistoryRow({
   item,
   id,
+  count,
+  unread,
   select,
   disabled,
   archive,
@@ -166,6 +171,8 @@ function HistoryRow({
   toggle,
 }: Pick<NavigationProps, 'id' | 'disabled'> & {
   item: HistoryItems[number];
+  count?: number;
+  unread: boolean;
   select: NavigationProps['open'];
   archive: NavigationProps['feed']['archive']['archive'];
   archiveSwitch: React.RefObject<HTMLButtonElement | null>;
@@ -178,7 +185,9 @@ function HistoryRow({
   const action = inArchive ? '恢复到对话列表' : '归档';
   const title = item.title || '未命名对话';
   const status = item.status === 'waiting' ? '待确认' : item.status === 'running' ? '进行中' : '';
-  const name = [item.forked && '分支', title, status].filter(Boolean).join(' · ');
+  const name = [item.forked && '分支', title, status, unread && '新回复', count && count > 1 && `${count} 个窗口`]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <motion.div className="rail-row" layout="position" transition={{ duration: 0.2 }}>
       {canExpand && (
@@ -191,6 +200,9 @@ function HistoryRow({
           paddingLeft: 10 + Math.min(4, depth) * 10 + (canExpand ? 20 : 0),
         }}
         className="rail-item"
+        draggable={!disabled}
+        onDragStart={(e) => e.dataTransfer.setData('application/x-moji-branch', item.id)}
+        data-unread={unread || undefined}
         disabled={disabled}
         title={name}
         aria-label={name}
@@ -206,6 +218,7 @@ function HistoryRow({
         ) : (
           <MessageCircle />
         )}
+        {count !== undefined && count > 1 && <small className="scene-count">▦ {count}</small>}
         <span>{title}</span>
       </button>
       <div className="rail-actions">
@@ -214,7 +227,7 @@ function HistoryRow({
             title="设为主对话"
             aria-label={`设为主对话：${title}`}
             disabled={disabled}
-            onClick={() => select(item.id)}
+            onClick={() => select(item.id, true)}
           >
             <Maximize2 />
           </button>
@@ -299,6 +312,8 @@ function HistoryEmpty({ loading, filtered, inArchive }: { loading: boolean; filt
 export function Navigation({
   feed,
   parents,
+  counts,
+  unread,
   extras,
   id,
   disabled,
@@ -307,16 +322,10 @@ export function Navigation({
   open,
   jump,
   settings,
-  split,
+  expanded,
+  setExpanded,
 }: NavigationProps) {
   const [mobile, setMobile] = useState(narrow.matches);
-  const normalRail = useState(true);
-  const splitRail = useState(false);
-  const [expanded, setExpanded] = split ? splitRail : normalRail;
-  const resetSplitRail = splitRail[1];
-  useLayoutEffect(() => {
-    if (!split) resetSplitRail(false);
-  }, [split, resetSplitRail]);
   const [drawer, setDrawer] = useState<DrawerName>();
   const { items, error, reload } = feed;
   const { archive, archiveError } = feed.archive;
@@ -344,11 +353,11 @@ export function Navigation({
     narrow.addEventListener('change', resize);
     return () => narrow.removeEventListener('change', resize);
   }, []);
-  function select(next?: string) {
+  function select(next?: string, promote = false) {
     setDrawer(undefined);
     setQuery('');
     if (!next) setInArchive(false);
-    open(next);
+    open(next, promote);
   }
   const label = visible ? '收起侧栏' : '打开侧栏';
   const searchLabel = inArchive ? '搜索已归档对话' : '搜索对话';
@@ -394,6 +403,8 @@ export function Navigation({
             <HistoryRow
               key={item.id}
               item={item}
+              count={counts.get(item.id)}
+              unread={unread.has(item.id)}
               id={id}
               select={select}
               disabled={disabled}

@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { ChevronDown, Crosshair, Expand, GripVertical, LayoutGrid, Lock, LockOpen, Maximize2, Minus, Plus, X } from 'lucide-react';
 import { z } from 'zod';
+import { useRemembered } from '../workbench/windowMemory.tsx';
 import { Action, Controls, PinButton, kinds, type Card } from './Clip.tsx';
 
 const frame = z.object({
@@ -60,7 +61,7 @@ function useBounds() {
   const [bounds, setBounds] = useState<Bounds>();
   useLayoutEffect(() => {
     const node = layer.current!;
-    const dock = document.querySelector<HTMLElement>('[data-place=center] .studio .dock');
+    const dock = document.querySelector<HTMLElement>('.canvas[data-active] [data-place=center] .studio .dock');
     function measure() {
       const width = node.clientWidth;
       const height = node.clientHeight - (dock?.offsetHeight ?? 0);
@@ -170,7 +171,8 @@ type Props = {
 
 export function FloatingBoard({ session, pinned, locate, library, overview, close, body }: Props) {
   const key = `talk:floating:${session}`;
-  const [{ value, notice }, setLayout] = useState(() => restore(key));
+  const [initial] = useState(() => restore(key));
+  const [{ value, notice }, setLayout] = useRemembered('floatingLayout', initial);
   const { frames, order } = value;
   const { preview, pins } = useContext(Controls)!;
   const { layer, bounds } = useBounds();
@@ -182,12 +184,8 @@ export function FloatingBoard({ session, pinned, locate, library, overview, clos
       frames: Object.fromEntries(Object.entries({ ...frames, ...changes }).filter(([id]) => id === bar || pins.includes(id))),
       order: front ? [...stack.filter(id => id !== front), front] : stack,
     };
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-      setLayout({ value: next, notice: '' });
-    } catch {
-      setLayout({ value: next, notice: '无法保存浮窗布局，本次调整仅在当前页面生效。' });
-    }
+    // 旧版对话级布局仅用作初始值，后续调整随当前窗口独立保存。
+    setLayout({ value: next, notice: '' });
   }
   function tile() {
     if (!bounds) return;

@@ -74,7 +74,7 @@
     height: 42px;
   }
 }
-.workspace:has(.desk:not(.wide)) .canvas {
+.workspace[data-shelf] .canvas {
   margin-right: var(--shelf);
 }
 .workspace > header {
@@ -259,6 +259,13 @@
   cursor: nwse-resize;
   background: repeating-linear-gradient(135deg, transparent 0 3px, #627d6866 3px 4px);
   clip-path: polygon(0 100%, 100% 0, 100% 100%);
+}
+.pane-resize.nw {
+  inset: 1px auto auto 1px;
+  rotate: 180deg;
+}
+.pane-resize:focus-visible {
+  background-color: var(--green);
 }
 [data-place='right'] > .pane-resize,
 [data-place='left'] > .pane-resize {
@@ -496,7 +503,7 @@ dialog:has(.window-choice)::backdrop {
   }
 }
 @media (max-width: 1219px) {
-  .workspace:has(.desk:not(.wide)) .canvas {
+  .workspace[data-shelf] .canvas {
     margin-right: 0;
   }
 }

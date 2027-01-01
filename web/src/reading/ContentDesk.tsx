@@ -22,6 +22,7 @@ import { useDialog } from '../ui/useDialog.ts';
 import { Action, Controls, PinButton, RegisterContext, kinds, type Card, type Kind } from './Clip.tsx';
 import { FloatingBoard } from './FloatingBoard.tsx';
 import { useCards } from './useCards.ts';
+import { useRemembered, useRememberedScroll } from '../workbench/windowMemory.tsx';
 
 const narrow = matchMedia('(max-width: 1219px)');
 type Mode = 'library' | 'board' | 'overview';
@@ -172,9 +173,9 @@ function DeskTools({
 }
 
 function useCardFilter(cards: DeskState['cards']) {
-  const [grid, setGrid] = useState(true);
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<Kind | ''>('');
+  const [grid, setGrid] = useRemembered('grid', true);
+  const [query, setQuery] = useRemembered('query', '');
+  const [kind, setKind] = useRemembered<Kind | ''>('kind', '');
   const term = query.trim().toLowerCase();
   const filtered = cards.filter((card) => (!kind || card.kind === kind) && card.search.includes(term));
   const types = [...new Set(cards.map((card) => card.kind))];
@@ -194,6 +195,7 @@ function LibraryCards({
   showBoard: () => void;
 }) {
   const { query, setQuery, kind, setKind, grid, setGrid, types, filtered, term } = filter;
+  const scroll = useRememberedScroll('libraryTop');
   return (
     <>
       <div className="desk-filter">
@@ -222,7 +224,7 @@ function LibraryCards({
         />
       </div>
       {filtered.length ? (
-        <div className={`library-entries ${grid ? 'tiles' : 'rows'}`} key={`${kind}:${term}`}>
+        <div {...scroll} className={`library-entries ${grid ? 'tiles' : 'rows'}`} key={`${kind}:${term}`}>
           {filtered.map((card) => (
             <Thumbnail key={card.id} card={card} locate={() => locate(card)} />
           ))}
@@ -283,7 +285,7 @@ function BoardOverview({
           </div>
         )}
       </div>
-      <div className="board-grid" data-columns={Math.min(columns, pinned.length)}>
+      <div {...useRememberedScroll('boardTop')} className="board-grid" data-columns={Math.min(columns, pinned.length)}>
         <AnimatePresence initial={false}>
           {pinned.map((card, i) => (
             <motion.section
@@ -322,14 +324,14 @@ function BoardOverview({
 }
 
 function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: DeskState) {
-  const [mode, setMode] = useState<Mode | null>(null);
-  const [wide, setWide] = useState(false);
+  const [mode, setMode] = useRemembered<Mode | null>('mode', null);
+  const [wide, setWide] = useRemembered('wide', false);
   const [preview, setPreview] = useState<string>();
   const [hosts, setHosts] = useState<{ tools: HTMLElement; panel: HTMLElement }>();
   const reduced = useReducedMotion();
   const panel = useRef<HTMLElement>(null);
   const pendingJump = useRef<HTMLElement | null>(null);
-  const returnToBoard = useRef(false);
+  const [returnToBoard, resumeBoard] = useRemembered('returnToBoard', false);
   const board = mode === 'board';
   const overview = mode === 'overview';
   const shelf = mode === 'library' || overview;
@@ -345,8 +347,8 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
   }, [central]);
   const hadPins = useRef(false);
   useLayoutEffect(() => {
-    if (hadPins.current && !pinned.length) {
-      returnToBoard.current = false;
+    if (hadPins.current && !pins.length) {
+      resumeBoard(false);
       if (board || overview) {
         setMode(null);
         if (!document.querySelector('dialog[open]')) {
@@ -354,23 +356,23 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
         }
       }
     }
-    hadPins.current = pinned.length > 0;
-  }, [pinned.length, board, overview, hosts]);
+    hadPins.current = pins.length > 0;
+  }, [pins.length, board, overview, hosts]);
 
   function toggle(id: string) {
     const adding = !pins.includes(id);
     togglePin(id);
     if (!adding) return;
-    if (mode === 'library') returnToBoard.current = true;
+    if (mode === 'library') resumeBoard(true);
     else if (!overview && central) setMode('board');
   }
   function showLibrary() {
-    returnToBoard.current = board || overview;
+    resumeBoard(board || overview);
     setWide(false);
     setMode('library');
   }
   function close() {
-    const resume = mode === 'library' && returnToBoard.current && pinned.length > 0;
+    const resume = mode === 'library' && returnToBoard && pinned.length > 0;
     if (!pendingJump.current && !document.querySelector('dialog[open]')) {
       hosts?.tools
         .querySelector<HTMLElement>(resume ? '.board-trigger' : '[aria-expanded=true]')
@@ -398,7 +400,11 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
   }
   useLayoutEffect(() => {
     if (!shelf || !hosts) return;
-    const covered = document.querySelectorAll<HTMLElement>('.workspace > .canvas, .workspace > .message-index');
+    const workspace = hosts.panel.closest<HTMLElement>('.workspace')!;
+    workspace.toggleAttribute('data-shelf', !full);
+    const covered = document.querySelectorAll<HTMLElement>(
+      '.workspace > .canvas[data-active], .workspace > .message-index'
+    );
     function syncFocus() {
       const overlay = full || narrow.matches;
       covered.forEach((node) => {
@@ -411,6 +417,7 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
     syncFocus();
     narrow.addEventListener('change', syncFocus);
     return () => {
+      workspace.removeAttribute('data-shelf');
       narrow.removeEventListener('change', syncFocus);
       covered.forEach((node) => {
         node.inert = false;
@@ -431,7 +438,7 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
     }
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
-  }, [mode, hosts, pinned.length]);
+  }, [mode, hosts, pinned.length, returnToBoard]);
   return {
     mode,
     setMode,
@@ -534,7 +541,7 @@ export function ContentDesk({
     locate,
     finishJump,
   } = useDeskMode(central, desk);
-  const [columns, setColumns] = useState(2);
+  const [columns, setColumns] = useRemembered('columns', 2);
   const filter = useCardFilter(cards);
   const selected = preview && byId.get(preview);
   return (
