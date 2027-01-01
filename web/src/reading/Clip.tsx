@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpen,
   ChartBar,
@@ -29,9 +29,25 @@ export const kinds: Record<Kind, [string, LucideIcon]> = {
   timeline: ['时间轴', Route],
   checklist: ['清单', CheckCheck],
   palette: ['色板', Palette],
+  tree: ['知识树', Network],
+  workflow: ['流程图', Route],
+  facts: ['事实说明', BookOpen],
   code: ['代码', CodeXml],
   sources: ['来源', BookOpen],
 };
+const viewKey = (id: string) => `talk:view:${id}`;
+function readViewPreference(id: string, initial?: string) {
+  try {
+    return { view: localStorage.getItem(viewKey(id)) ?? initial, notice: '' };
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+    return { view: initial, notice: '无法读取已保存的视图偏好。' };
+  }
+}
+
+// 只在内存中关联已提交的块，不把 Markdown 写入 DOM 或原文导出的 HTML。
+export const clipSources = new WeakMap<HTMLElement, string>();
+
 interface ClipProps {
   kind: Kind;
   offset?: number;
@@ -52,8 +68,20 @@ export interface Card extends Entry {
   search: string;
 }
 export type Register = (entry: Entry) => () => void;
-export const AnswerContext = createContext<{ identity: string; live: boolean; raw?: string }>({ identity: '', live: false });
-export const ObjectAction = createContext<((kind: Kind, source: string, title?: string) => ReactNode) | null>(null);
+export const AnswerContext = createContext<{
+  identity: string;
+  live: boolean;
+  raw?: string;
+  materialView?: string;
+}>({ identity: '', live: false });
+export const SaveViewContext = createContext<((view: string) => void) | null>(null);
+export const ViewPreferenceContext = createContext<string | undefined>(undefined);
+export const VisualFollowup = createContext<
+  ((material: { title: string; body: string; category: string }) => void) | null
+>(null);
+export const ObjectAction = createContext<
+  ((kind: Kind, source: string, title?: string, view?: string) => ReactNode) | null
+>(null);
 export const RegisterContext = createContext<Register | null>(null);
 export const Controls = createContext<{
   pins: string[];
@@ -117,23 +145,65 @@ function InlineActions({ id, children }: { id: string; children?: ReactNode }) {
 }
 
 // 只登记正文中已经提交的内容。对照板和预览不在登记范围内。
-export function Clip({ kind, offset = 0, source: original, end, title, keywords, children, inline }: ClipProps) {
-  const { identity, live, raw } = useContext(AnswerContext);
+export function Clip({
+  kind,
+  offset = 0,
+  source: original,
+  end,
+  title,
+  keywords,
+  children,
+  inline,
+}: ClipProps) {
+  const { identity, live, raw, materialView: materialDefault } = useContext(AnswerContext);
   const action = useContext(ObjectAction);
   const source = original ?? (end !== undefined ? raw?.slice(offset, end) : undefined);
   const register = useContext(RegisterContext);
   const ref = useRef<HTMLDivElement>(null);
   const id = `${identity}:${offset}`;
+  const [{ view, notice }, setPreference] = useState(() => readViewPreference(id, materialDefault));
+  useEffect(() => {
+    setPreference(readViewPreference(id, materialDefault));
+  }, [id, materialDefault]);
+  const rememberView = (next: string) => {
+    try {
+      localStorage.setItem(viewKey(id), next);
+      setPreference({ view: next, notice: '' });
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      setPreference({ view: next, notice: '无法保存视图偏好，本次切换仅在当前页面生效。' });
+    }
+  };
   useLayoutEffect(() => {
     if (!register || live || !ref.current) return;
-    return register({ id, node: ref.current, kind, title, source, keywords, children, inline });
+    const node = ref.current;
+    if (source && !inline && !['image', 'sources', 'formula'].includes(kind)) clipSources.set(node, source);
+    const unregister = register({ id, node, kind, title, source, keywords, children, inline });
+    return () => {
+      clipSources.delete(node);
+      unregister();
+    };
   }, [register, live, id, kind, title, source, keywords, children, inline]);
-  if (!register) return <>{children}</>;
   const Tag = inline ? 'span' : 'div';
   return (
-    <Tag ref={ref} className={`clip clip-${kind}`} data-clip={id} tabIndex={-1}>
-      {children}
-      {!live && <InlineActions id={id}>{source && action?.(kind,source,title)}</InlineActions>}
-    </Tag>
+    <ViewPreferenceContext.Provider value={view}>
+      <SaveViewContext.Provider value={rememberView}>
+        {!register ? (
+          children
+        ) : (
+          <Tag ref={ref} className={`clip clip-${kind}`} data-clip={id} data-view={view} tabIndex={-1}>
+            {children}
+            {!live && (
+              <InlineActions id={id}>
+                {source && action?.(kind, source, title, view)}
+              </InlineActions>
+            )}
+          </Tag>
+        )}
+        {notice && (kind === 'table' || kind === 'tree' || view) && (
+          <small role="status" className="view-notice">{notice}</small>
+        )}
+      </SaveViewContext.Provider>
+    </ViewPreferenceContext.Provider>
   );
 }

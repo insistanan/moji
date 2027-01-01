@@ -21,6 +21,7 @@ export type Material = {
   node?: string;
   created?: number;
   category?: string;
+  view?: string;
 };
 type Relay = Material & { id: string; revision: number; node: string; session: string; created: number };
 export type Intent = 'quote' | 'collect' | 'note' | 'compare';
@@ -211,7 +212,7 @@ export function ObjectGrip({ value, explore }: { value: Material; explore: (body
             >
               浮窗追问
             </button>
-            <RichText identity={identity} value={value.body} />
+            <RichText identity={identity} value={value.body} preference={value.view} />
           </Dialog>,
           document.body
         )}
@@ -219,10 +220,10 @@ export function ObjectGrip({ value, explore }: { value: Material; explore: (body
   );
 }
 
-export function RichText({ value, identity }: { value: string; identity: string }) {
+export function RichText({ value, identity, preference }: { value: string; identity: string; preference?: string }) {
   return (
     <RegisterContext.Provider value={null}>
-      <Answer identity={identity} part={{ type: 'assistant', text: value }} live={false} />
+      <Answer identity={identity} part={{ type: 'assistant', text: value }} live={false} preference={preference} />
     </RegisterContext.Provider>
   );
 }

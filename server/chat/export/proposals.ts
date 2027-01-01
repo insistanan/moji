@@ -3,6 +3,7 @@ import type { ToolContext } from '@agent/index.ts';
 import type {
   ExportRecord,
   ExportHtmlInput,
+  ExportMode,
   SourceSet,
   ProposalData,
   PrepareRequest,
@@ -45,7 +46,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
     chat: ExportRecord['chat'],
     set: SourceSet,
     origin: 'tool' | 'button',
-    input: { audience?: string; instruction?: string },
+    input: { audience?: string; instruction?: string; mode?: ExportMode },
     scope: PrepareRequest['scope'],
     signal: AbortSignal
   ): Promise<ExportRecord> {
@@ -66,6 +67,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
     } catch (error) {
       fail('PROPOSAL_INVALID', error instanceof Error ? error.message : '提案格式无效。', 502);
     }
+    if (input.mode) data = { ...data, mode: input.mode };
     signal.throwIfAborted();
     const record = createRecord(sessionId, chat, set, origin, data, scope);
     await current(record);
@@ -107,6 +109,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         summary: item.summary,
         ...(item.text ? { preview: item.text.slice(0, 1500) } : {}),
         ...(item.visuals?.length ? { visuals: item.visuals } : {}),
+        ...(item.resource ? { resource: item.resource } : {}),
         ...(item.imageId ? { imageSrc: `/api/images/${item.imageId}` } : {}),
         selectable: item.selectable,
         fingerprint: item.fingerprint,
@@ -144,13 +147,14 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         truncated: !!set.truncated,
         note: set.note,
         nextCursor: next < items.length ? String(next) : undefined,
-        items: slice.map(({ ref, kind, role, title, summary, text, visuals }) => ({
+        items: slice.map(({ ref, kind, role, title, summary, text, visuals, resource }) => ({
           ref,
           kind,
           role,
           title,
           summary,
           ...(visuals?.length ? { visuals: visuals.map((clue) => visualClueLabels[clue]) } : {}),
+          ...(resource ? { resource } : {}),
           ...(input.refs?.length ? { text } : {}),
         })),
       };
@@ -171,6 +175,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
             question: typeof input.question === 'string' ? input.question : '',
             points: input.points.map((point, i) => ({ id: `p${i + 1}`, ...point })),
             direction: typeof input.direction === 'string' ? input.direction : '',
+            ...(input.mode ? { mode: input.mode } : {}),
             cautions: input.cautions,
           },
           set
@@ -211,6 +216,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
         question: input.question ?? old.question,
         direction: input.direction ?? old.direction,
         points: input.points?.map((point, i) => ({ ...point, id: 'p' + (i + 1) })) ?? old.points,
+        ...(input.mode ?? old.mode ? { mode: input.mode ?? old.mode } : {}),
         cautions: input.cautions ?? old.cautions,
       },
       set
@@ -231,6 +237,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
       {
         audience: request.audience,
         instruction: request.instruction,
+        ...(request.mode ? { mode: request.mode } : {}),
       },
       request.scope,
       signal
@@ -244,13 +251,18 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
     if (request.expectedVersion !== record.proposal.version)
       fail('STALE_VERSION', '提案已被更新，请刷新后再修改。', 409);
     selectedChat(request.chat);
+    const style = request.mode ?? record.proposal.data.mode;
     const limited = pickSources(await current(record), request.refs);
     let text: string;
     try {
       text = await askJson(
         request.chat,
         PROPOSAL_SYSTEM,
-        proposalPrompt(limited, { audience: request.audience, instruction: request.instruction }),
+        proposalPrompt(limited, {
+          audience: request.audience,
+          instruction: request.instruction,
+          ...(style ? { mode: style } : {}),
+        }),
         {
           signal,
           maxTokens: 4096,
@@ -270,6 +282,7 @@ export function createProposals(kernel: Kernel, store: ExportStore, notify: (rec
     signal.throwIfAborted();
     await current(record);
     signal.throwIfAborted();
+    if (style) data = { ...data, mode: style };
     record.selection = undefined;
     record.proposal = {
       version: record.proposal.version + 1,

@@ -1,7 +1,8 @@
 import { mermaidTypeList } from '@shared/export/mermaid.ts';
 import { prunePage } from '@shared/export/validate.ts';
 import type { PageSpec } from '@shared/export/page.ts';
-import { reviseOutputSchema, type ApprovedBrief } from '@shared/export/protocol.ts';
+import { modeOf, reviseOutputSchema, type ApprovedBrief, type ExportMode } from '@shared/export/protocol.ts';
+import { describeResource, resourceFromMarkdown } from '@shared/visual/resource.ts';
 import type { TechniqueCard } from './techniques.ts';
 
 // 独立设计请求：模型先交代读者、主张、证据、视觉对象、动作与结尾，再输出完整 PageSpec。
@@ -56,6 +57,7 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
 - {"type":"formula","content":"formula内容id","display":bool}
 - {"type":"code","content":"code内容id","label":"可选"}
 - {"type":"diagram","content":"mermaid内容id","size":"sm|md|lg|full"}
+- {"type":"visual","id":"资源展示id","ref":"已确认材料编号","view":"该材料 resource.views 中的合法视图(可选，默认首选)","column":"列名(可选，仅 view=matrix 时突出该列)","title":"可选","caption":"可选","size":"md|lg|full"} 直接展示已确认材料里的完整表格或 view 图表；不在 content 中复制或改写这些数据
 - {"type":"list","variant":"plain|lined|numbered","items":[{"text":"≤400字","ref":"材料编号(可选)","content":"内容id(可选)"}]}
 - {"type":"sources","items":["来源链接材料编号"],"label":"可选"}
 - {"type":"spacer","size":"sm|md|lg|xl"}
@@ -73,6 +75,19 @@ export const SCHEMA_GUIDE = `PageSpec v1（严格 JSON，未知字段会被拒�
 - 每个交互给出静态等价内容：默认状态或静态版中就能读到全部关键内容。
 `;
 
+export const EXPLAINER_RULES = `你是墨叽的知识讲解编辑。把已确认的材料做成能离线阅读的讲解页，用 PageSpec v1 JSON 交稿，由可信编译器渲染为 HTML/CSS/JS。
+
+讲解结构：
+- 首屏先给答案：第一个场景必须有默认可见的 text 节点，variant=lead，直接写 text 和 role 或引用带 role 的正文 content。role 取 claim、inference 或 paraphrase。用这一段给出独立结论与适用条件，不重复页面或场景标题，不藏在折叠区；后续每个场景回答读者的一个问题，结论在段首，证据紧跟其后。
+- 讲解围绕材料里的真实关系：比较矩阵讲清维度差异，流程讲清动作、判断与结果，时间线只在有明确时刻或顺序时使用，阈值指标写清当前值、界限、单位与含义，事实/例外/下一步按依据列出。没有依据不补结论、不造边、不造数据。
+- 有完整可用资源（材料里带 resource）时必须用 visual 节点引用对应 ref，直接展示原表/图并选择 resource.views 中的合法 view；不要另抄一份表或节点。比较矩阵用 view=matrix，可用 column 突出一个维度；流程用 view=workflow，仅在 views 含 steps 时可选步骤视图；知识树用 view=tree 或 outline；原表用 view=table。一图多步可把 visual 放在 sticky.visual 中，steps 写对应短说明，或放在 split/grid 中。
+- 少而准：少量内容只给一两个区域，不填充固定模块，不强制落款、引语或下一步。例外和限制紧挨相关结论。
+- 图、表、步骤在无 JS、少动效、窄屏和打印时仍能完整读到；步骤与焦点只做增强，不把关键信息只放在弹层或某次点击后。
+- 仅普通文本材料可重组为 table、stat 或 mermaid；已有 resource 的材料须用 visual，不得另造表格、指标或图。
+- 保持来源：table/stat 带 ref 并与原文数值一致；引语逐字一致，改写用 paraphrase；推断标明依据或“推测”。coverage 覆盖全部已启用要点；sources 只用给定链接编号。
+- 规模：全页不超过 12 幕、5 层嵌套、400 节点、每幕最多 1 组 sticky 或滚动编排、10 张图。art、手机与可读性、交互 schema 仍须满足下方 PageSpec 协议。
+`;
+
 const DESIGN_RULES = `你是墨叽的作品设计师，把一场对话做成一页值得打开、可离线打开的网页。你输出 PageSpec v1 JSON，由可信编译器渲染为 HTML/CSS/JS。
 
 设计流程（写进 explain，一句中文）：
@@ -83,7 +98,7 @@ const DESIGN_RULES = `你是墨叽的作品设计师，把一场对话做成一�
 
 设计要求：
 - 内容优先：先定画面与阅读路线，再选节点；按读者与目的设计首屏、路线和核心动作，让版式专属于这份内容。
-- 图文并茂、能图则图：流程、结构、关系、状态用 diagram（Mermaid）；数据用带 ref 的 table 配 dataview，或用带 ref 的 stat；时间线用 sticky、rail 或编号 list；对比用 dataview、table 或并列卡片；示意图用 shape 图元。图说清关系，正文补充含义、依据与取舍。
+- 图文并茂、能图则图：完整资源用 visual 节点引用材料编号并选择合法 view，不重抄原数据；仅普通文本材料可重组为 table、stat 或 mermaid。流程、结构、关系、状态还可用 diagram（Mermaid）；数据用带 ref 的 table 配 dataview，或用带 ref 的 stat；时间线用 sticky、rail 或编号 list；对比用 dataview、table 或并列卡片；示意图用 shape 图元。图说清关系，正文补充含义、依据与取舍。
 - 事实与出处：内容来自给定材料编号（ref）与已确认要点；数字、单位、日期、引语逐项对应材料。table 与 stat 带 ref，dataview 引用带 ref 的 table。引语用 variant=quote 关联 role=quote 原文，可截取片段并逐字一致；改写用 paraphrase 标 ref；分析或推测用 claim/inference 标明依据或“推测”。标题、过渡句、标签可原创，直接写进节点 text；图片用材料资源，无图时用排版、矢量图元与文字。
 - Mermaid：diagram 引用 kind=mermaid 内容，类型用 ${mermaidTypeList}；源码≤12000 字符、180 行，节点写短标签；alt 必填写明结论，caption 可选；源码只写 Mermaid 语法与纯文本。
 - dataview：引用带 ref 的 table；view 取 bars|line|points|share|table。bars/share/line/points 的数值列（默认第 2 列，可用 y 指定）每格可解析为数字且单位一致；line/points 首列为日期或数值，line 至少 2 行且严格递增；share 各项非负且合计大于 0；数据不满足这些条件时用 view=table。
@@ -93,32 +108,39 @@ const DESIGN_RULES = `你是墨叽的作品设计师，把一场对话做成一�
 - 覆盖与来源：coverage 为每个已启用要点列出场景 id；sources 使用给定的来源链接编号。
 `;
 
-export const DESIGN_SYSTEM =
-  DESIGN_RULES +
-  SCHEMA_GUIDE +
-  '- 只输出一个纯 JSON 对象：{"explain":"一句设计说明","page":{...PageSpec...}}，无注释。\n';
-export const REVISION_SYSTEM =
-  DESIGN_RULES + SCHEMA_GUIDE + '- 按请求修改指定场景，只输出局部修改 JSON，字段格式见上方 PageSpec。\n';
+export function designSystem(mode: ExportMode = 'story') {
+  const rules = mode === 'explainer' ? EXPLAINER_RULES : DESIGN_RULES;
+  return rules + SCHEMA_GUIDE + '- 只输出一个纯 JSON 对象：{"explain":"一句设计说明","page":{...PageSpec...}}，无注释。\n';
+}
+export function revisionSystem(mode: ExportMode = 'story') {
+  const rules = mode === 'explainer' ? EXPLAINER_RULES : DESIGN_RULES;
+  return rules + SCHEMA_GUIDE + '- 按请求修改指定场景，只输出局部修改 JSON，字段格式见上方 PageSpec。\n';
+}
 
 export function briefForModel(brief: ApprovedBrief) {
   return {
     读者: brief.audience || undefined,
     要回答的问题: brief.question || undefined,
     设计方向: brief.direction,
+    创作模式: modeOf(brief) === 'explainer' ? '知识讲解' : '自由设计',
     用户补充要求: brief.instruction || undefined,
     要点: brief.points.map((point) => ({
       id: point.id,
       title: point.title,
-      材料: point.materials.map((item) => ({
-        ref: item.ref,
-        kind: item.kind,
-        role: item.role,
-        title: item.title,
-        ...(item.text ? { text: item.text } : {}),
-        ...(item.width && item.height ? { size: `${item.width}×${item.height}` } : {}),
-        ...(item.url ? { url: item.url } : {}),
-        ...(item.kind === 'image' ? { assetSource: item.ref } : {}),
-      })),
+      材料: point.materials.map((item) => {
+        const resource = item.text ? resourceFromMarkdown(item.text) : undefined;
+        return {
+          ref: item.ref,
+          kind: item.kind,
+          role: item.role,
+          title: item.title,
+          ...(item.text ? { text: item.text } : {}),
+          ...(resource?.views.length ? { resource: describeResource(resource) } : {}),
+          ...(item.width && item.height ? { size: `${item.width}×${item.height}` } : {}),
+          ...(item.url ? { url: item.url } : {}),
+          ...(item.kind === 'image' ? { assetSource: item.ref } : {}),
+        };
+      }),
     })),
     注意事项: brief.cautions?.map((item) => ({ kind: item.kind, text: item.text })),
     可用来源链接: brief.publicSources.map((source) => ({ ref: source.ref, title: source.title, url: source.url })),
@@ -127,8 +149,11 @@ export function briefForModel(brief: ApprovedBrief) {
 }
 
 export function designPrompt(brief: ApprovedBrief, cards: TechniqueCard[]) {
+  const explainer = modeOf(brief) === 'explainer';
   return JSON.stringify({
-    任务: '为下面的已确认要点设计一页离线网页，输出完整 PageSpec v1。',
+    任务: explainer
+      ? '把下面的已确认要点做成离线知识讲解页，输出完整 PageSpec v1；结论先行，完整资源用 visual 节点引用。'
+      : '为下面的已确认要点设计一页离线网页，输出完整 PageSpec v1。',
     材料: briefForModel(brief),
     可用手法卡: cards.map((card) => ({
       id: card.id,
@@ -140,11 +165,14 @@ export function designPrompt(brief: ApprovedBrief, cards: TechniqueCard[]) {
       静态: card.staticRead,
       避免: card.avoid,
     })),
-    提醒: '手法卡可以选用、组合、变体或跳过，版式按内容原创。每个要点都在 coverage 中对应到场景。交稿前核对：适合图形化的内容已优先用 diagram、dataview、stat 或对应版式表达，图与正文分工清楚；Mermaid 与 dataview 符合要求。',
+    提醒: explainer
+      ? '首屏直接给结论与适用条件；每个场景回答一个问题；有 resource 的材料用 visual 节点引用，view 只能取 resource.views 中的值，比较矩阵按 column 突出维度。手法卡可以跳过，不要为了版式牺牲完整阅读。每个要点都在 coverage 中对应到场景。'
+      : '手法卡可以选用、组合、变体或跳过，版式按内容原创。每个要点都在 coverage 中对应到场景。交稿前核对：适合图形化的内容已优先用 visual、diagram、dataview、stat 或对应版式表达，图与正文分工清楚；visual 只能引用带 resource 的已确认材料和合法 view。',
   });
 }
 
 export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: string, brief: ApprovedBrief) {
+  const explainer = modeOf(brief) === 'explainer';
   return JSON.stringify({
     任务: '重做指定场景，其余场景、文案、数据、图片与视觉参数保持原样；输出局部修改 JSON。',
     要修改的场景: sceneIds,
@@ -165,7 +193,7 @@ export function revisePrompt(spec: PageSpec, sceneIds: string[], instruction: st
       coverage: ['可选：更新后的要点覆盖表（覆盖全部已启用要点）'],
       explain: '一句中文说明改了什么',
     },
-    约束: '材料编号取自已确认材料；引语保持原文；修改范围限指定场景；更新后覆盖全部要点；输出一个 JSON 对象。',
+    约束: `${explainer ? '保持知识讲解结构：首屏保留可见的 lead 结论与适用条件；' : ''}材料编号取自已确认材料；引语保持原文；visual 只能引用带 resource 的材料与合法 view/column，不重抄数据；修改范围限指定场景；更新后覆盖全部要点；输出一个 JSON 对象。`,
   });
 }
 

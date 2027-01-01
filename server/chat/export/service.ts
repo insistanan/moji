@@ -69,9 +69,10 @@ export function createExportService(kernel: Kernel, messages: MessageState) {
 
   async function confirm(id: string, request: ConfirmRequest) {
     const record = await activeRecord(id);
-    const selection = request.selection;
+    let selection = request.selection;
     if (duplicate(record, request.idempotencyKey)) return { record: summaryOf(record), duplicate: true };
     if (!record.proposal) fail('NO_PROPOSAL', '没有可确认的提案。', 409);
+    if (!selection.mode && record.proposal.data.mode) selection = { ...selection, mode: record.proposal.data.mode };
     if (record.job) fail('BUSY', '这次导出正在生成，请稍候。', 409);
     if (request.proposalVersion !== record.proposal.version) {
       fail('STALE_VERSION', '提案已被修改，请查看最新版本后再确认。', 409);
@@ -185,6 +186,7 @@ export function createExportService(kernel: Kernel, messages: MessageState) {
       question: approved.question,
       direction: approved.direction,
       instruction: approved.instruction,
+      mode: approved.mode ?? 'story',
       points: approved.points.map((point) => ({
         id: point.id,
         title: point.title,

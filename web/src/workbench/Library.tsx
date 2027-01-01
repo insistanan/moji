@@ -22,6 +22,7 @@ const material = z.object({
   title: z.string(),
   body: z.string(),
   category: z.string().optional(),
+  view: z.string().max(24).optional(),
   original: z.object({ id: z.uuid(), name: z.string(), document: documentHandle.optional() }).optional(),
   session: z.string().optional(),
   node: z.string().optional(),
@@ -260,7 +261,7 @@ export function useLibrary({ open, quote, chat }: { open: Open; quote: (m: Mater
                 w.value && (
                   <>
                     <MaterialTools value={w.value} />
-                    <RichText identity={w.key} value={w.value.body} />
+                    <RichText identity={w.key} value={w.value.body} preference={w.value.view} />
                   </>
                 )
               )}

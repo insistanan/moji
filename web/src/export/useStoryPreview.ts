@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { layoutChecksSchema, type ExportRecord, type LayoutChecks } from '@shared/export/protocol.ts';
+import { resourcesOfBrief } from '@shared/export/resources.ts';
 import type { PageSpec } from '@shared/export/page.ts';
 import { api, describe } from '../api.ts';
 import { checkBeforeExport, compileStory, dataUrlFromBlob, type AssetPayload } from './story/compile.ts';
@@ -45,6 +46,15 @@ export function useStoryPreview({
   const specJson = JSON.stringify(spec);
   const assetsJson = JSON.stringify(record.assets[String(version)] ?? []);
   const sourcesJson = JSON.stringify(sources);
+  const briefJson = JSON.stringify(
+    record.brief?.points.flatMap((point) => point.materials.map((item) => [item.ref, item.text ?? ''])) ?? []
+  );
+  const resources = useMemo(
+    () => (record.brief ? resourcesOfBrief(record.brief) : new Map()),
+    // 资源只由已确认材料的原文决定；原文签名不变时复用同一份 Map。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [briefJson]
+  );
 
   // 按当前版本重新装配资源并编译为最终字节；预览与下载使用同一份字节。
   useEffect(() => {
@@ -75,7 +85,7 @@ export function useStoryPreview({
         }
         payloads.push({ assetId: asset.assetId, dataUrl, bytes: asset.bytes, mime: asset.mime });
       }
-      const result = await compileStory({ spec, assets: payloads, sources, motion });
+      const result = await compileStory({ spec, assets: payloads, sources, resources, motion });
       if (!alive) return;
       const warnings = [...result.warnings];
       if (result.bytes > 20 * 1024 * 1024)
@@ -95,7 +105,7 @@ export function useStoryPreview({
       alive = false;
       controller.abort();
     };
-  }, [specJson, assetsJson, sourcesJson, version, record.id, motion, onError]);
+  }, [specJson, assetsJson, sourcesJson, briefJson, version, record.id, motion, onError]);
 
   // 预览外壳只接收当前 iframe 窗口、当前随机标识的版面数值，不接收正文。
   useEffect(() => {

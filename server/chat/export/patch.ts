@@ -1,9 +1,51 @@
-import type { StoryNode } from '@shared/export/page.ts';
+import type { PageSpec, StoryNode } from '@shared/export/page.ts';
 import type { ExportRecord, PatchRequest } from '@shared/export/protocol.ts';
-import { prunePage } from '@shared/export/validate.ts';
+import { prunePage, walkNodes } from '@shared/export/validate.ts';
 import { prepareAssets, writeAssets } from './assets.ts';
 import { setOfBrief, validateOutput } from './output.ts';
 import { fail, type ExportStore } from './store.ts';
+
+// 变长容器删除子项；固定槽位保留空间，避免改变其他内容的位置。
+function removeNodes(page: PageSpec, remove: (node: StoryNode) => boolean, content = new Set<string>()) {
+  const slot = (node: StoryNode): StoryNode => strip(node) ?? { type: 'spacer', size: 'sm' };
+  function strip(node: StoryNode): StoryNode | undefined {
+    if (remove(node)) return;
+    switch (node.type) {
+      case 'grid':
+      case 'stack':
+      case 'rail': {
+        const items = node.items.map(strip).filter((item) => item !== undefined);
+        return items.length ? { ...node, items } : undefined;
+      }
+      case 'split':
+        return { ...node, first: slot(node.first), second: slot(node.second) };
+      case 'layers':
+        return { ...node, items: node.items.map((entry) => ({ ...entry, node: slot(entry.node) })) };
+      case 'sticky':
+        return { ...node, visual: slot(node.visual), steps: node.steps.map(slot) };
+      case 'details':
+        return { ...node, content: slot(node.content) };
+      case 'list': {
+        const items = node.items.filter((entry) => !entry.content || !content.has(entry.content));
+        return items.length ? { ...node, items } : undefined;
+      }
+      default:
+        return node;
+    }
+  }
+  for (const scene of page.scenes) scene.layout = slot(scene.layout);
+}
+
+function pruneRemovedTargets(page: PageSpec) {
+  let result = prunePage(page);
+  // 场景、资源和内容的删除都可能让控件失去最后一个目标。
+  while (result.interactions?.some((interaction) => !interaction.bindings.length)) {
+    const empty = new Set(result.interactions.filter((item) => !item.bindings.length).map((item) => item.id));
+    removeNodes(result, (node) => node.type === 'control' && empty.has(node.interaction));
+    result = prunePage(result);
+  }
+  return result;
+}
 
 export async function patchVersion(store: ExportStore, record: ExportRecord, request: PatchRequest) {
   const id = record.id;
@@ -20,41 +62,27 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
     next.ending = { ...(next.ending ?? {}), signature: change.signature || undefined };
   if (change.summary !== undefined) next.summary = change.summary || undefined;
   if (change.motion !== undefined) next.motion = change.motion;
-  if (change.removeContent?.length) {
-    const drop = new Set(change.removeContent);
-    const spacer = (): StoryNode => ({ type: 'spacer', size: 'sm' });
-    const strip = (node: StoryNode): StoryNode | undefined => {
-      if ('content' in node && typeof node.content === 'string' && drop.has(node.content)) return undefined;
-      switch (node.type) {
-        case 'grid':
-        case 'stack':
-        case 'rail': {
-          const items = node.items.map(strip).filter((item): item is StoryNode => !!item);
-          return items.length ? { ...node, items } : undefined;
-        }
-        case 'split':
-          return { ...node, first: strip(node.first) ?? spacer(), second: strip(node.second) ?? spacer() };
-        case 'layers':
-          return { ...node, items: node.items.map((entry) => ({ ...entry, node: strip(entry.node) ?? spacer() })) };
-        case 'sticky':
-          return {
-            ...node,
-            visual: strip(node.visual) ?? spacer(),
-            steps: node.steps.map((step) => strip(step) ?? spacer()),
-          };
-        case 'details':
-          return { ...node, content: strip(node.content) ?? spacer() };
-        case 'list': {
-          const items = node.items.filter((entry) => !entry.content || !drop.has(entry.content));
-          return items.length ? { ...node, items } : undefined;
-        }
-        default:
-          return node;
-      }
-    };
-    next.scenes = next.scenes.map((scene) => ({ ...scene, layout: strip(scene.layout) ?? spacer() }));
-    next.content = next.content.filter((item) => !drop.has(item.id));
-    if (next.ending?.quote && drop.has(next.ending.quote)) delete next.ending.quote;
+  if (change.visual) {
+    const { node: id, view, column, clearColumn } = change.visual;
+    let matched: Extract<StoryNode, { type: 'visual' }> | undefined;
+    for (const scene of next.scenes) {
+      walkNodes(scene.layout, ({ node }) => {
+        if (node.type === 'visual' && node.id === id) matched = node;
+      });
+    }
+    if (!matched) fail('VISUAL_MISSING', '找不到要修改的图表，请刷新后重试。', 404);
+    if (view !== undefined) matched.view = view;
+    if (clearColumn || (view && view !== 'matrix' && column === undefined)) delete matched.column;
+    else if (column !== undefined) matched.column = column;
+  }
+  if (change.removeVisual?.length || change.removeContent?.length) {
+    const visuals = new Set(change.removeVisual);
+    const content = new Set(change.removeContent);
+    removeNodes(next, (node) => {
+      if (node.type === 'visual') return !!node.id && visuals.has(node.id);
+      return 'content' in node && typeof node.content === 'string' && content.has(node.content);
+    }, content);
+    if (next.ending?.quote && content.has(next.ending.quote)) delete next.ending.quote;
   }
   if (change.removeScenes?.length) {
     const remove = new Set(change.removeScenes);
@@ -99,13 +127,23 @@ export async function patchVersion(store: ExportStore, record: ExportRecord, req
   const relaxed = !!(
     change.removeScenes?.length ||
     change.removeContent?.length ||
+    change.removeVisual?.length ||
     brief.points.some((point) => !base.coverage.some((c) => c.point === point.id))
   );
-  const candidate = relaxed ? prunePage(next) : next;
-  const checked = validateOutput({ page: candidate }, brief, { allowedLinks, texts, images, relaxCoverage: relaxed });
+  const candidate = relaxed ? pruneRemovedTargets(next) : next;
+  const checked = validateOutput({ page: candidate }, brief, {
+    allowedLinks,
+    texts,
+    images,
+    previous: base,
+    relaxCoverage: relaxed,
+  });
   if (!checked.page) {
     const first = checked.issues[0];
-    fail('PATCH_INVALID', first?.message ?? '修改未通过校验。', 400);
+    const scene = first?.sceneId ? candidate.scenes.find((item) => item.id === first.sceneId) : undefined;
+    const where = scene || first?.sceneId ? `场景「${scene?.name ?? first?.sceneId}」：` : '';
+    const ref = first?.ref ? `（材料 ${first.ref}）` : '';
+    fail('PATCH_INVALID', `${where}${first?.message ?? '修改未通过校验。'}${ref}`, 400);
   }
   const pruned = checked.page!;
   const version = (record.versions.at(-1)?.version ?? 0) + 1;

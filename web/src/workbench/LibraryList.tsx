@@ -223,7 +223,7 @@ export function LibraryList({
             )
           )}
           <MaterialTools value={selected} saved />
-          <RichText identity={selected.id + '-' + selected.revision} value={selected.body} />
+          <RichText identity={selected.id + '-' + selected.revision} value={selected.body} preference={selected.view} />
         </>
       ) : items ? (
         <>

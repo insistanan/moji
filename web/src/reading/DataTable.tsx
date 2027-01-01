@@ -1,15 +1,30 @@
-import { useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import type { Element, Root } from 'hast';
 import { ArrowLeftRight } from 'lucide-react';
+import {
+  chartSeries,
+  listChart,
+  parseValue,
+  tableModeLabels,
+  type Chart,
+  type NumericMode,
+  type TableData,
+  type TableMode,
+} from '@shared/visual/table.ts';
 import { Diagram } from './CodeBlock.tsx';
 import { CoordinatePlot, Distribution, Ranking } from './Plots.tsx';
-import { ChangePlot, readComparison, type Comparison } from './ChangePlot.tsx';
+import { ChangePlot } from './ChangePlot.tsx';
+import { SaveViewContext, ViewPreferenceContext } from './Clip.tsx';
+import { downloadText } from './download.ts';
+import { tableJson } from '@shared/visual/export.ts';
+
+export type { Chart, TableData, TableMode } from '@shared/visual/table.ts';
 
 function elements(node: Element) {
   return node.children.filter(child => child.type === 'element');
 }
 
-function cellText(cell: Element): string {
+export function cellText(cell: Element): string {
   if (cell.children.length !== 1) return '';
   const child = cell.children[0];
   if (child.type === 'text') return child.value.trim();
@@ -18,23 +33,6 @@ function cellText(cell: Element): string {
   }
   return '';
 }
-
-export type TableData = { headers: string[]; rows: string[][] };
-export type Column = { name: string; values: number[]; index: number; unit: string };
-const modes = {
-  line: '折线图', scatter: '散点图', bars: '条形图', share: '环形图', diagram: '关系图',
-  timeline: '时间轴', steps: '步骤', metrics: '指标', changes: '变化对比', table: '表格',
-};
-type Mode = keyof typeof modes;
-type Chart = TableData & {
-  options: Mode[];
-  columns: Column[];
-  comparison?: Comparison;
-  time?: number[];
-  source?: string;
-};
-const number = /^([¥￥$]?)([+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(%|％|万亿元|亿元|万元|元|亿|万|点|人|次|个|股|台|倍|天|小时|分钟|秒|ms|[KMG]B|km|kg|°C|℃)?$/i;
-const identifier = /编号|代码|排名|序号|名次|^(id|rank|code|index|#)$/i;
 
 export function readTable(node: Element): TableData | undefined {
   const [head, body] = elements(node);
@@ -61,7 +59,7 @@ export function alignNumbers({ prefix, live }: { prefix: string; live: boolean }
           }));
           if (compact) node.properties.className = ['compact-pairs'];
           headers.forEach((cell, i) => {
-            if (!rows.length || !rows.every(row => row[i] && number.test(cellText(row[i])))) return;
+            if (!rows.length || !rows.every(row => row[i] && parseValue(cellText(row[i])))) return;
             const align = cell.properties.align || (i === 0 ? 'left' : 'right');
             cell.properties.align = align;
             for (const row of rows) {
@@ -84,142 +82,6 @@ export function alignNumbers({ prefix, live }: { prefix: string; live: boolean }
   };
 }
 
-// 只有列名明确表达方向时才连线。单元格只作为文字。
-function relationSource({ headers, rows }: TableData) {
-  if (rows.length > 32 || (headers.length !== 2 && headers.length !== 3)) return;
-  const pair = headers.slice(0, 2).join('→').toLowerCase();
-  if (!['起点→终点', '源节点→目标节点', '调用方→被调用方', '发送方→接收方', 'from→to', 'source→target', 'caller→callee'].includes(pair)) return;
-  if (headers.length === 3 && !/^(关系|关系类型|动作|标签|relation|label)$/i.test(headers[2])) return;
-  if (rows.some(row => row.length !== headers.length || row.some(value => !/^[\p{L}\p{N}_. /:（）()-]{1,32}$/u.test(value)))) return;
-  const names = [...new Set(rows.flatMap(row => row.slice(0, 2)))];
-  const nodes = names.map((name, i) => `n${i}["${name}"]`);
-  const edges = rows.map(([from, to, label]) =>
-    `n${names.indexOf(from)} -->${label ? `|${label}|` : ''} n${names.indexOf(to)}`
-  );
-  return ['flowchart TD', ...nodes, ...edges].join('\n');
-}
-
-function parseValue(text: string) {
-  const match = number.exec(text);
-  if (!match || /^0\d/.test(match[2])) return;
-  const value = Number(match[2].replaceAll(',', '').replace('−', '-'));
-  if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) return;
-  const unit = match[1] + (match[3] ?? '').replace('％', '%');
-  return { value, unit, text };
-}
-
-function numericColumn(data: TableData, index: number): Column | undefined {
-  const header = data.headers[index];
-  if (!header || identifier.test(header) || /日期|年份|时间|^(date|year|time)$/i.test(header)) return;
-  let unit: string | undefined;
-  const values: number[] = [];
-  for (const row of data.rows) {
-    const parsed = parseValue(row[index] ?? '');
-    if (!parsed || (unit !== undefined && parsed.unit !== unit)) return;
-    unit = parsed.unit;
-    values.push(parsed.value);
-  }
-  return { name: header, unit: unit ?? '', values, index };
-}
-
-function scatterAxes(columns: Column[]) {
-  // 至少三个不同取值，且不拿完全重复的列互相作图。
-  return columns.filter(({ values }, i) => new Set(values).size >= 3 &&
-    !columns.slice(0, i).some(other => other.values.every((v, j) => v === values[j])));
-}
-
-function timeAxis(labels: string[], header: string) {
-  const points: number[] = [];
-  let format = '';
-  for (const label of labels) {
-    const date = /^(\d{4})(?:年|(?:年|[-/.])(\d{1,2})(?:月|(?:月|[-/.])(\d{1,2})日?)?)?$/.exec(label);
-    const month = /^(\d{1,2})月(?:(\d{1,2})日)?$/.exec(label);
-    const clock = /^(\d{1,2}):(\d{2})$/.exec(label);
-    const quarter = /^(\d{4})[- ]?Q([1-4])$/i.exec(label);
-    let kind: string;
-    let value: number;
-    if (date && (date[2] || label.endsWith('年') || /年|日期|时间|year|date|period/i.test(header))) {
-      const y = +date[1], m = Number(date[2] ?? 1), d = Number(date[3] ?? 1);
-      value = Date.UTC(y, m - 1, d);
-      if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
-      kind = date[3] ? 'day' : date[2] ? 'month' : 'year';
-    } else if (month) {
-      const m = +month[1], d = Number(month[2] ?? 1);
-      value = Date.UTC(2000, m - 1, d);
-      if (m < 1 || m > 12 || new Date(value).getUTCDate() !== d) return;
-      kind = month[2] ? 'month-day' : 'month-only';
-    } else if (clock && +clock[1] < 24 && +clock[2] < 60) {
-      kind = 'time';
-      value = +clock[1] * 60 + +clock[2];
-    } else if (quarter) {
-      kind = 'quarter';
-      value = +quarter[1] * 4 + +quarter[2];
-    } else return;
-    if (format && format !== kind) return;
-    format = kind;
-    points.push(value);
-  }
-  if (new Set(points).size === points.length) return points;
-}
-
-function ordered(values: number[]) {
-  return values.every((n, i) => !i || n > values[i - 1]) || values.every((n, i) => !i || n < values[i - 1]);
-}
-
-function isShare(column: Column) {
-  if (!/(占比|比重|份额|构成|配比|分布|权重|比例|share|allocation|composition)/i.test(column.name)) return false;
-  if (column.unit && column.unit !== '%') return false;
-  const total = column.values.reduce((sum, n) => sum + n, 0);
-  return column.values.every(n => n >= 0) && column.values.filter(n => n > 0).length >= 2 &&
-    (Math.abs(total - 100) <= 0.15 || (!column.unit && !/[%％]/.test(column.name) && Math.abs(total - 1) <= 0.0015));
-}
-
-export function chartOptions(data: TableData): Chart | undefined {
-  const { headers, rows } = data;
-  if (headers.length < 2 || !headers[0] || rows.length < 2 || rows.length > 250) return;
-  const source = relationSource(data);
-  if (source) return { ...data, source, columns: [], options: ['diagram', 'table'] };
-  const labels = rows.map(row => row[0]);
-  if (labels.some(label => !label || /^(?:合计|总计|小计|平均值?|total|subtotal|average)$/i.test(label))) return;
-  // 先看整张表。能完整表达前后关系时，不把两端拆成互不相关的排名或坐标轴。
-  const comparison = readComparison(data, parseValue);
-  if (comparison) return { ...data, comparison, columns: [], options: ['changes', 'table'] };
-
-  const time = timeAxis(labels, headers[0]);
-  const parsed: Column[] = [];
-  headers.forEach((_, i) => {
-    if (time && i === 0) return;
-    const column = numericColumn(data, i);
-    if (column) parsed.push(column);
-  });
-  const simple = headers.length <= 3 && rows.length <= 10 && rows.every(row =>
-    row.length === headers.length && row.every(value => value && value.length <= 180));
-  const options: Mode[] = [];
-  if (simple && /^(步骤|阶段|流程|环节|step|phase)s?$/i.test(headers[0])) options.push('steps');
-  if (simple && !parsed.some(c => c.index !== 0) && (time || /^(时期|时间|时间节点|日期|年份|年代|date|year|time)$/i.test(headers[0]))) options.push('timeline');
-  if (simple && headers.length === 2 && rows.length <= 6 && /^(?:核心|关键)?(?:指标|参数|项目|metric|key)s?$/i.test(headers[0]) &&
-    /数值|值|数据|结果|value/i.test(headers[1]) && rows.every(row => row[1].length <= 18 && /\d/.test(row[1]))) options.push('metrics');
-  if (options.length) return { ...data, columns: [], options: [...options, 'table'] };
-
-  // 无差异的列不进入绘图或指标选择。若只有局部可画，原表仍是默认视图。
-  const columns = parsed.filter(c => c.values.some(n => n !== c.values[0]));
-  const measures = columns.filter(c => c.index !== 0);
-  if (!measures.length) return;
-  const mapping = !time && columns[0].index === 0 && ordered(columns[0].values);
-  if ((time || mapping) && rows.length >= 3) options.push('line');
-  const category = !time && columns[0].index !== 0 && rows.length <= 18 && new Set(labels).size === rows.length &&
-    labels.every(label => label.length <= 24 && !number.test(label)) && !identifier.test(headers[0]);
-  if (category) {
-    if (rows.length <= 8 && measures.some(isShare)) options.push('share');
-    options.push('bars');
-  }
-  if (rows.length >= 4 && scatterAxes(columns).length >= 2) options.push('scatter');
-  if (!options.length) return;
-  if (headers.length > measures.length + 1 || columns.length > 3) options.unshift('table');
-  else options.push('table');
-  return { ...data, time, columns, options };
-}
-
 // 只提取同构的短列表，保留原有列表作为可切换的原文。链接、代码、嵌套项不转换。
 export function listView(node: Element): Chart | undefined {
   const items = elements(node);
@@ -237,15 +99,7 @@ export function listView(node: Element): Chart | undefined {
     if (!match) return;
     rows.push([match[1].trim(), match[2].trim()]);
   }
-  const labels = rows.map(row => row[0]);
-  const dates = timeAxis(labels, '日期');
-  if (dates && ordered(dates) && labels.every(label => /[年月日./-]|^\d{4}Q[1-4]$/i.test(label))) {
-    return chartOptions({ headers: ['日期', '事件'], rows });
-  }
-  if (labels.every(label => /.+(?:占比|份额|比重|权重)$/.test(label))) {
-    const chart = chartOptions({ headers: ['类别', '占比'], rows });
-    if (chart?.options[0] === 'share') return chart;
-  }
+  return listChart(rows);
 }
 
 function Narrative({ data, mode }: { data: Chart; mode: 'metrics' | 'timeline' | 'steps' }) {
@@ -264,7 +118,7 @@ function Narrative({ data, mode }: { data: Chart; mode: 'metrics' | 'timeline' |
 }
 
 function Axis({ label, columns, current, choose }: {
-  label: string; columns: Column[]; current: Column; choose: (index: number) => void;
+  label: string; columns: Chart['columns']; current: Chart['columns'][number]; choose: (index: number) => void;
 }) {
   if (columns.length < 2) return null;
   return (
@@ -276,14 +130,11 @@ function Axis({ label, columns, current, choose }: {
   );
 }
 
-function NumericView({ data, mode }: { data: Chart; mode: 'line' | 'scatter' | 'bars' | 'share' }) {
+function NumericView({ data, mode }: { data: Chart; mode: NumericMode }) {
   const [horizontal, setHorizontal] = useState<number>();
   const [vertical, setVertical] = useState<number>();
   const scatter = mode === 'scatter';
-  const columns = scatter ? scatterAxes(data.columns) : data.columns;
-  const x = scatter ? columns.find(c => c.index === horizontal) ?? columns[0] : columns[0];
-  const choices = scatter ? columns.filter(c => c !== x) : columns.filter(c => c.index !== 0 && (mode !== 'share' || isShare(c)));
-  const y = choices.find(c => c.index === vertical) ?? choices[0];
+  const { columns, choices, x, y, time } = chartSeries(data, mode, horizontal, vertical);
   const swap = scatter && columns.length === 2;
   return (
     <>
@@ -302,25 +153,95 @@ function NumericView({ data, mode }: { data: Chart; mode: 'line' | 'scatter' | '
         </div>
       )}
       {mode === 'share' ? <Distribution data={data} y={y} /> : mode === 'bars' ? <Ranking data={data} y={y} /> :
-        <CoordinatePlot key={`${x.index}-${y.index}`} data={data} mode={mode} time={scatter ? undefined : data.time} x={x} y={y} />}
+        <CoordinatePlot key={`${x.index}-${y.index}`} data={data} mode={mode} time={time} x={x} y={y} />}
     </>
   );
 }
 
-export function DataTable({ data, children, list = false }: { data: Chart; children: ReactNode; list?: boolean }) {
-  const [selected, setMode] = useState<Mode>();
+// 比较矩阵只调整阅读焦点，不改单元格原值；列标签与突出状态用文字和轮廓同时表达。
+function MatrixView({ data }: { data: Chart }) {
+  const [column, setColumn] = useState<string>();
+  const columns = data.headers.slice(1);
+  return (
+    <div className="matrix-view">
+      <div className="axis-choices" role="group" aria-label="突出维度">
+        <span>维度</span>
+        <button type="button" aria-pressed={!column} onClick={() => setColumn(undefined)}>全部</button>
+        {columns.map((name) => (
+          <button type="button" key={name} aria-pressed={column === name} onClick={() => setColumn(column === name ? undefined : name)}>
+            {name}
+          </button>
+        ))}
+      </div>
+      <output className="matrix-status">{column ? `正在突出：${column}` : '显示全部维度'}</output>
+      <div className="grid-wrap">
+        <table className="matrix-table">
+          <thead>
+            <tr>
+              {data.headers.map((header, index) => (
+                <th key={index} scope="col" aria-pressed={index > 0 ? column === header : undefined}
+                  className={column && index > 0 ? (column === header ? 'is-focus' : 'is-dim') : undefined}>
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, index) => index === 0
+                  ? <th key={index} scope="row">{cell}</th>
+                  : <td key={index} className={column ? (column === data.headers[index] ? 'is-focus' : 'is-dim') : undefined}>{cell}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function DataTable({
+  data,
+  children,
+  list = false,
+}: {
+  data: Chart;
+  children: ReactNode;
+  list?: boolean;
+}) {
+  const preferred = useContext(ViewPreferenceContext);
+  const save = useContext(SaveViewContext);
+  const valid = (view: string | undefined): TableMode | undefined =>
+    view && (data.options as string[]).includes(view) ? (view as TableMode) : undefined;
+  const preferredMode = valid(preferred);
+  const [selected, setMode] = useState<TableMode | undefined>(preferredMode);
+  useEffect(() => {
+    setMode(preferredMode);
+  }, [preferredMode]);
   const mode = selected && data.options.includes(selected) ? selected : data.options[0];
+  function choose(next: TableMode) {
+    setMode(next);
+    save?.(next);
+  }
+  function saveData() {
+    downloadText(tableJson(data), '表格数据.json', 'application/json;charset=utf-8');
+  }
   return (
     <div className="visual-table">
       <div className="plot-tools view-tools" role="group" aria-label="展示方式">
         {data.options.map(m => (
-          <button type="button" key={m} aria-pressed={m === mode} onClick={() => setMode(m)}>
-            {list && m === 'table' ? '原列表' : modes[m]}
+          <button type="button" key={m} aria-pressed={m === mode} onClick={() => choose(m)}>
+            {list && m === 'table' ? '原列表' : tableModeLabels[m]}
           </button>
         ))}
+        <button type="button" onClick={saveData}>
+          保存数据
+        </button>
       </div>
       {mode === 'changes' && data.comparison && <ChangePlot comparison={data.comparison} />}
       {mode === 'diagram' && data.source && <Diagram key={data.source} raw={data.source} />}
+      {mode === 'matrix' && <MatrixView data={data} />}
       {(mode === 'steps' || mode === 'timeline' || mode === 'metrics') && <Narrative data={data} mode={mode} />}
       {(mode === 'line' || mode === 'scatter' || mode === 'bars' || mode === 'share') && <NumericView data={data} mode={mode} />}
       <div hidden={mode !== 'table'} className="plot-original">{children}</div>

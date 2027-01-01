@@ -6,7 +6,7 @@ import { Dialog } from '../ui/Dialog.tsx';
 import type { ChatChoice, Settings } from '@shared/contracts.ts';
 import type { ExportScope, SnapshotEntry } from '@shared/export/protocol.ts';
 import type { SearchGroup } from '../reading/searchGroups.ts';
-import { captureConversation, type Excerpt, type Snapshot } from './captureConversation.ts';
+import { captureConversation, excerptText, type Excerpt, type Snapshot } from './captureConversation.ts';
 import { ExportPreview } from './ExportPreview.tsx';
 import { ExportPrepare } from './ExportPrepare.tsx';
 import { LazyStudio } from './LazyStudio.tsx';
@@ -24,14 +24,10 @@ function readResume(sessionId?: string) {
 }
 
 function scopeEntries(entries: Excerpt[]): SnapshotEntry[] {
-  // 只提交白名单复制后的文字与明确选中的本地图片；不扩成整条消息。
+  // 完整回答保留已选块原文；局部划选只用白名单快照，不按消息 ID 补全。
   return entries.map((entry) => {
-    const body = entry.body.cloneNode(true) as HTMLElement;
-    body.querySelector('[data-attachment-names]')?.remove();
-    const links = entry.role === '来源' ? Array.from(body.querySelectorAll('a'), (a) => a.href) : [];
-    for (const element of body.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,tr,pre,blockquote,br')) element.after('\n');
-    for (const cell of body.querySelectorAll('td,th')) cell.after('\t');
-    const text = links.length ? '' : (body.textContent ?? '').trim();
+    const links = entry.role === '来源' ? Array.from(entry.body.querySelectorAll('a'), (a) => a.href) : [];
+    const text = links.length ? '' : (entry.materialText ?? excerptText(entry.body));
     const images = Array.from(entry.body.querySelectorAll('img'))
       .map((image) => image.getAttribute('src') ?? '')
       .filter((src) => src.startsWith('/api/images/'))

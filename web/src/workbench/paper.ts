@@ -9,6 +9,7 @@ export type Paper = Material & {
   category: string;
   revision?: number;
   sources: { session: string; node?: string }[];
+  view?: string;
 };
 export type Saved = Paper & { id: string; revision: number; updated: number };
 export function paper(kind: Kind, m?: Material): Paper {
@@ -22,6 +23,7 @@ export function paper(kind: Kind, m?: Material): Paper {
     category: kind === 'note' ? '笔记' : (m?.category ?? '摘录'),
     tags: '',
     sources,
+    ...(m?.view ? { view: m.view } : {}),
   };
 }
 export function combine(old: Paper, value: Material) {

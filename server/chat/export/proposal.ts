@@ -1,21 +1,27 @@
 import {
   proposalDataSchema,
   type ApprovedBrief,
+  type ExportMode,
   type ExportSelection,
   type ProposalData,
   type SourceSet,
 } from '@shared/export/protocol.ts';
 import { visualClueLabels } from '@shared/export/visuals.ts';
+const modeLabel: Record<ExportMode, string> = { story: '自由设计', explainer: '知识讲解' };
 export const PROPOSAL_SYSTEM = `你是墨叽的网页编辑。依据材料目录，提出一份“想让谁看懂什么”的要点提案，供用户确认。
 - 先提要点，通常 3–7 项，短内容可为 1 项；标题写成具体发现，如观点、结论或值得展开的细节。
 - 每个要点用 refs 引用目录中的材料编号；标题与 note 里的事实、数字都出自所引材料。
 - 推荐项设 suggested=true；用户可改名、排序、取消或补选。
 - 冲突结论、保密片段、未证实数字放进 cautions 单列，并附 refs。
 - audience 写目标读者；question 问一个会改变成品的问题（如给朋友体验还是给开发者讲原理），读者已明确时问内容取舍。
-- direction 用一句话写出读者、唯一主张、最强证据、贯穿页面的视觉对象、读者要完成的动作与结尾，并根据材料的 visuals 线索推荐图形形式（数据图表、时间线、对比图、结构图）。
+- direction 用一句话写出读者、唯一主张、最强证据、贯穿页面的视觉对象、读者要完成的动作与结尾，并根据材料的 visuals 与 resource 线索推荐图形形式（数据图表、时间线、步骤流程、比较矩阵、结构图）。
+- mode 给出方向建议：需要按问题解释机制、步骤或判断用 explainer（知识讲解）；需要自由版式与表达用 story。最终由用户确认。
 只输出一个 JSON 对象。`;
 
-export function proposalPrompt(set: SourceSet, input: { audience?: string; instruction?: string }) {
+export function proposalPrompt(
+  set: SourceSet,
+  input: { audience?: string; instruction?: string; mode?: ExportMode }
+) {
   const catalog = set.items.map((item) => ({
     ref: item.ref,
     kind: item.kind,
@@ -24,6 +30,7 @@ export function proposalPrompt(set: SourceSet, input: { audience?: string; instr
     summary: item.summary,
     ...(item.width && item.height ? { size: `${item.width}×${item.height}` } : {}),
     ...(item.visuals?.length ? { visuals: item.visuals.map((clue) => visualClueLabels[clue]) } : {}),
+    ...(item.resource ? { resource: item.resource } : {}),
   }));
   return JSON.stringify({
     材料目录: catalog,
@@ -36,15 +43,17 @@ export function proposalPrompt(set: SourceSet, input: { audience?: string; instr
     },
     已有读者: input.audience || undefined,
     用户补充: input.instruction || undefined,
+    已定方向: input.mode ? modeLabel[input.mode] : undefined,
     可用来源链接: set.publicSources.map((s) => ({ ref: s.ref, title: s.title, url: s.url })),
     输出格式: {
       audience: '目标读者（一句话）',
       question: '一个会改变成品的问题',
       points: [{ id: 'p1', title: '具体发现', refs: ['t1'], suggested: true, note: '可选说明' }],
       direction: '一句设计建议：读者、主张、证据、视觉对象、推荐图形形式、动作、结尾',
+      mode: 'story 或 explainer 的建议',
       cautions: [{ kind: 'conflict|sensitive|unverified', text: '需要单列的事项', refs: ['t2'] }],
     },
-    说明: '要点依次编号 p1、p2…；材料编号取自目录；visuals 是该材料适合转成的图形，可作为 direction 里图形形式的依据。',
+    说明: '要点依次编号 p1、p2…；材料编号取自目录；resource 列出完整结构与可用视图，只有这些材料能直接用 visual 节点引用。',
   });
 }
 
@@ -133,6 +142,7 @@ export function briefFromSelection(
     question: selection.question.slice(0, 120),
     direction: selection.direction.slice(0, 300),
     instruction: selection.instruction.slice(0, 400),
+    mode: selection.mode ?? 'story',
     points,
     ...(keptCautions.length ? { cautions: keptCautions } : {}),
     publicSources,

@@ -2,6 +2,8 @@ import katex from 'katex';
 import { webUrl } from '@shared/urls.ts';
 import { h, setVars, svgEl } from './dom.ts';
 import { dataview } from './dataview.ts';
+import { renderVisual } from './visual.ts';
+import type { VisualResource } from '@shared/visual/resource.ts';
 import type { Art, ContentItem, Interaction, PageSpec, Scene, StoryAsset, StoryNode } from '@shared/export/page.ts';
 import { artVariables } from './tokens.ts';
 import { flattenScene, type FlatNode } from './tree.ts';
@@ -14,8 +16,10 @@ export type RenderOptions = {
   assetUrl: (assetId: string) => string | undefined;
   /** 来源链接 ref → 公开来源；未提供的链接不渲染为可点击地址。 */
   sources: { ref: string; title: string; url: string }[];
-  /** 图表内容 id → 已编译为 data URL 的 SVG。 */
+  /** 图表内容 id 或 visual 资源编号 → 已编译为 data URL 的 SVG。 */
   diagrams?: Map<string, string>;
+  /** 已确认材料编号 → 从同一原文提取的受控可视化资源。 */
+  visuals?: Map<string, VisualResource>;
   /** 节标题显示序号（索引页），默认关闭。 */
   numbered?: boolean;
 };
@@ -25,6 +29,7 @@ export class StoryRenderer {
   private assets: Map<string, StoryAsset>;
   private interactions: Map<string, Interaction>;
   private options: RenderOptions;
+  private visualCount = 0;
 
   constructor(
     private spec: PageSpec,
@@ -401,6 +406,16 @@ export class StoryRenderer {
         }
         wrap.append(list);
         return wrap;
+      }
+      case 'visual': {
+        const resource = this.options.visuals?.get(node.ref);
+        if (!resource) throw new Error('资源展示缺少已确认的完整材料，请重新选择材料或重做该场景。');
+        const instance = `stv-${++this.visualCount}`;
+        return renderVisual(node, resource, {
+          instance,
+          ref: node.ref,
+          diagrams: this.options.diagrams,
+        });
       }
       case 'spacer': {
         const spacer = h('div', 'st-spacer');

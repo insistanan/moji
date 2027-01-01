@@ -138,6 +138,9 @@ export function cardsFor(material: {
   hasChoices: boolean;
   hasStructure: boolean;
   textOnly: boolean;
+  hasSteps?: boolean;
+  hasMatrix?: boolean;
+  hasTimeline?: boolean;
 }) {
   const ids = new Set<string>();
   if (material.textOnly || material.hasDialogue) ids.add('two-voices');
@@ -147,11 +150,9 @@ export function cardsFor(material: {
     ids.add('caption-sync');
   }
   if (material.hasChoices) ids.add('dual-path');
-  if (material.hasData) {
-    ids.add('aligned-compare');
-    ids.add('data-story');
-  }
-  if (material.hasStructure) ids.add('structure-diagram');
+  if (material.hasData || material.hasTimeline) ids.add('data-story');
+  if (material.hasData || material.hasMatrix) ids.add('aligned-compare');
+  if (material.hasStructure || material.hasSteps) ids.add('structure-diagram');
   return techniqueCards.filter((card) => ids.has(card.id));
 }
 

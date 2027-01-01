@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { mermaidLimits } from './mermaid.ts';
+import { visualViewSchema, type VisualView } from '../visual/resource.ts';
 
 // PageSpec v1：作品协议。只描述可执行能力，拒绝未知字段、自由 HTML、脚本、内联样式与外链输入。
 export const storyLimits = {
@@ -196,6 +197,15 @@ export type LeafNode = NodeBase &
       }
     | { type: 'sources'; items?: string[]; label?: string }
     | { type: 'spacer'; size: 'sm' | 'md' | 'lg' | 'xl' }
+    | {
+        type: 'visual';
+        ref: string;
+        view?: VisualView;
+        column?: string;
+        title?: string;
+        caption?: string;
+        size?: 'md' | 'lg' | 'full';
+      }
     | { type: 'control'; interaction: string; variant?: 'pills' | 'tabs' | 'cards' | 'segments' | 'links' | 'range' }
   );
 
@@ -419,6 +429,16 @@ export const nodeSchema = z.discriminatedUnion('type', [
     label: z.string().max(40).optional(),
   }),
   z.strictObject({ ...base, type: z.literal('spacer'), size: z.enum(['sm', 'md', 'lg', 'xl']) }),
+  z.strictObject({
+    ...base,
+    type: z.literal('visual'),
+    ref: refId,
+    view: visualViewSchema.optional(),
+    column: z.string().min(1).max(40).optional(),
+    title: z.string().min(1).max(80).optional(),
+    caption: z.string().max(160).optional(),
+    size: z.enum(['md', 'lg', 'full']).optional(),
+  }),
   z.strictObject({
     ...base,
     type: z.literal('control'),

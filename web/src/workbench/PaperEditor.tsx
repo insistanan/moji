@@ -189,7 +189,7 @@ export function PaperEditor({
         ) : (
           <>
             <h2>{draft.title}</h2>
-            <RichText identity={`paper-${draft.id ?? panel.key}`} value={draft.body} />
+            <RichText identity={`paper-${draft.id ?? panel.key}`} value={draft.body} preference={draft.view} />
           </>
         )}
         {draft.body && <MaterialTools value={draft} saved allowNote={draft.kind !== 'note'} />}
@@ -225,7 +225,7 @@ export function PaperEditor({
           <small>修改预览 · 尚未替换</small>
           <h2>{proposal.title}</h2>
           <Changes before={draft.body} after={proposal.body} />
-          <RichText identity={'revision-preview-' + panel.key} value={proposal.body} />
+          <RichText identity={'revision-preview-' + panel.key} value={proposal.body} preference={proposal.view ?? draft.view} />
           <div className="paper-commands">
             <button onClick={() => setProposal(undefined)}>保留原文</button>
             <button

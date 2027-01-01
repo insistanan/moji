@@ -4,10 +4,17 @@ import { AgentServiceError } from '@agent/index.ts';
 import { imageId as IMAGE_ID } from '@shared/contracts.ts';
 import { webUrl } from '@shared/urls.ts';
 import type { ExportScope, PublicSource, SourceItem, SourceSet } from '@shared/export/protocol.ts';
-import { detectVisualClues } from '@shared/export/visuals.ts';
+import {
+  describeResource,
+  materialClues,
+  resourceFromMarkdown,
+  scanMarkdown,
+  type VisualResource,
+} from '@shared/visual/resource.ts';
 const MAX_ITEMS = 300;
 const MAX_TOTAL = 360000;
 const SEGMENT = 1500;
+const BLOCK_LIMIT = 12000;
 
 export function shortHash(value: string, length = 16) {
   return createHash('sha256').update(value).digest('hex').slice(0, length);
@@ -120,36 +127,87 @@ export function buildSourceSet(
     });
   }
 
-  function pushText(messageId: string, block: number, role: '提问' | '回答', text: string) {
-    const clean = cleanText(text);
-    if (scope.kind === 'selection') return;
-    if (!clean || credentialsLike(clean)) return;
-    const segments = splitSegments(clean);
-    segments.forEach((segment, segmentIndex) => {
-      const chars = segment.length;
-      if (items.length >= MAX_ITEMS || totalChars + chars > MAX_TOTAL) {
-        truncated = true;
+  function pushTextItem(
+    target: SourceItem[],
+    messageId: string,
+    block: number,
+    segmentIndex: number,
+    title: SourceItem['role'],
+    text: string,
+    itemTurn: number,
+    fingerprintKey: string,
+    resource?: VisualResource
+  ) {
+    const chars = text.length;
+    if (target.length >= MAX_ITEMS || totalChars + chars > MAX_TOTAL) {
+      truncated = true;
+      return false;
+    }
+    totalChars += chars;
+    const visuals = materialClues(text, resource);
+    const descriptor = resource ? describeResource(resource) : undefined;
+    target.push({
+      ref: `t${++counters.t}`,
+      kind: 'text',
+      role: title === '提问' ? '提问' : '回答',
+      title,
+      summary: excerptOf(text),
+      text,
+      ...(visuals.length ? { visuals } : {}),
+      ...(descriptor ? { resource: descriptor } : {}),
+      messageId,
+      block,
+      segment: segmentIndex,
+      turn: itemTurn,
+      fingerprint: shortHash(fingerprintKey),
+      chars,
+      selectable: true,
+    });
+    return true;
+  }
+
+  function appendText(
+    target: SourceItem[], messageId: string, block: number, title: SourceItem['role'], text: string, itemTurn: number
+  ) {
+    const selected = scope.kind === 'selection';
+    let segmentIndex = 0;
+    for (const part of scanMarkdown(text)) {
+      const structured = part.kind !== 'prose';
+      const label = part.kind === 'table' ? '表格' : '代码块';
+      if (structured && part.text.length > BLOCK_LIMIT) {
+        throw new AgentServiceError(
+          selected ? 'SELECTION_BLOCK_TOO_LARGE' : 'SOURCE_BLOCK_TOO_LARGE',
+          `第 ${itemTurn} 轮的${label}有 ${part.text.length} 字，超过单项 ${BLOCK_LIMIT} 字上限，请拆分后再整理。`,
+          400
+        );
+      }
+      for (const segment of structured ? [part.text] : splitSegments(part.text)) {
+        segmentIndex++;
+        const key = selected
+          ? [sessionId, structured ? 'selection-block' : 'selection', title, messageId, segmentIndex, segment]
+          : [sessionId, messageId, block, segmentIndex, structured ? 'block' : 'text', segment];
+        const added = pushTextItem(
+          target, messageId, block, segmentIndex, title, segment, itemTurn, key.join('\u0001'),
+          structured ? resourceFromMarkdown(segment) : undefined
+        );
+        if (added) continue;
+        if (structured || selected) {
+          throw new AgentServiceError(
+            selected ? 'SELECTION_LIMIT' : 'SOURCE_LIMIT',
+            `所选内容超过材料上限，请缩小范围后重试。`,
+            400
+          );
+        }
         return;
       }
-      totalChars += chars;
-      const visuals = detectVisualClues(segment);
-      items.push({
-        ref: `t${++counters.t}`,
-        kind: 'text',
-        role,
-        title: role === '提问' ? '提问' : '回答',
-        summary: excerptOf(segment),
-        text: segment,
-        ...(visuals.length ? { visuals } : {}),
-        messageId,
-        block,
-        segment: segmentIndex,
-        turn,
-        fingerprint: shortHash([sessionId, messageId, block, segmentIndex, 'text', segment].join('\u0001')),
-        chars,
-        selectable: true,
-      });
-    });
+    }
+  }
+
+  function pushText(messageId: string, block: number, role: '提问' | '回答', text: string) {
+    if (scope.kind === 'selection') return;
+    const clean = cleanText(text);
+    if (!clean || credentialsLike(clean)) return;
+    appendText(items, messageId, block, role, clean, turn);
   }
 
   function pushImage(messageId: string, block: number, blob: string, role: '提问' | '图片') {
@@ -282,33 +340,7 @@ export function buildSourceSet(
       const clean = cleanText(entry.text);
       if (credentialsLike(clean))
         throw new AgentServiceError('SENSITIVE_SELECTION', '选段疑似包含凭据，请移除后再试。', 400);
-      if (clean) {
-        for (const segment of splitSegments(clean)) {
-          const chars = segment.length;
-          if (selectionItems.length >= MAX_ITEMS || totalChars + chars > MAX_TOTAL) {
-            truncated = true;
-            break;
-          }
-          totalChars += chars;
-          const visuals = detectVisualClues(segment);
-          selectionItems.push({
-            ref: `t${++counters.t}`,
-            kind: 'text',
-            role: entry.role === '提问' ? '提问' : '回答',
-            title: entry.role,
-            summary: excerptOf(segment),
-            text: segment,
-            ...(visuals.length ? { visuals } : {}),
-            messageId,
-            block: 0,
-            segment: selectionItems.length,
-            turn: selectionTurn,
-            fingerprint: shortHash([sessionId, 'selection', entry.role, messageId, segment].join('\u0001')),
-            chars,
-            selectable: true,
-          });
-        }
-      }
+      if (clean) appendText(selectionItems, messageId, 0, entry.role, clean, selectionTurn);
       for (const blob of entry.images) {
         const owners = visibleImages.get(blob);
         if (!owners?.size)

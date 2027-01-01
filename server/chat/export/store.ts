@@ -42,6 +42,7 @@ export function cardOf(record: ExportRecord): ExportCard {
     ...(proposal?.audience ? { audience: proposal.audience } : {}),
     ...(proposal?.direction ? { direction: proposal.direction } : {}),
     ...(proposal?.question ? { question: proposal.question } : {}),
+    ...(proposal?.mode ? { mode: proposal.mode } : {}),
     ...(pending ? { pending: true, prompt: proposal.question || '想让读者先看到哪一面？' } : {}),
     ...(proposal
       ? {

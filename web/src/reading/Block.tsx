@@ -1,6 +1,43 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Presentation } from '@shared/presentation.ts';
+import { parseValue, formatNumber } from '@shared/visual/table.ts';
 import { CopyButton } from './CopyButton.tsx';
+import { VisualGraph } from './Visual.tsx';
+
+const factLabels = { fact: '事实', exception: '例外', next: '下一步' } as const;
+
+function MetricItemView({ item }: { item: Extract<Presentation, { type: 'metrics' }>['items'][number] }) {
+  if (item.limit === undefined || !item.unit || !item.direction) {
+    return (
+      <div>
+        <dt>{item.label}</dt>
+        <dd>{item.value}</dd>
+        {item.note && <p className="metric-note">{item.note}</p>}
+      </div>
+    );
+  }
+  const current = parseValue(item.value);
+  const sign = item.direction === 'atLeast' ? '≥' : '≤';
+  const met =
+    current && current.unit === item.unit
+      ? item.direction === 'atLeast'
+        ? current.value >= item.limit
+        : current.value <= item.limit
+      : undefined;
+  return (
+    <div className="metric-threshold">
+      <dt>{item.label}</dt>
+      <dd>
+        <span>{item.value}</span>
+        <small>
+          界限：{sign} {formatNumber(item.limit)} {item.unit}
+        </small>
+        {met !== undefined && <em data-met={met}>{met ? '达到界限' : '未达界限'}</em>}
+      </dd>
+      {item.note && <p className="metric-note">{item.note}</p>}
+    </div>
+  );
+}
 
 function readProgress(key?: string) {
   if (!key) return { changes: 0n, notice: '' };
@@ -127,13 +164,27 @@ export function Block({ block, storageKey }: { block: Presentation; storageKey?:
       return (
         <dl className="metrics">
           {block.items.map((v, i) => (
-            <div key={i}>
-              <dt>{v.label}</dt>
-              <dd>{v.value}</dd>
-            </div>
+            <MetricItemView key={i} item={v} />
           ))}
         </dl>
       );
+    case 'facts':
+      return (
+        <figure className="facts">
+          {block.title && <figcaption>{block.title}</figcaption>}
+          <ul>
+            {block.items.map((item, i) => (
+              <li key={i} data-kind={item.kind}>
+                <strong>{item.label ?? factLabels[item.kind]}</strong>
+                <p>{item.text}</p>
+              </li>
+            ))}
+          </ul>
+        </figure>
+      );
+    case 'tree':
+    case 'workflow':
+      return <VisualGraph block={block} />;
     case 'palette':
       return (
         <div className="palette">

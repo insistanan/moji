@@ -1,5 +1,8 @@
 import { pageSpecSchema, type PageSpec } from '@shared/export/page.ts';
-import { validatePageSpec, verifyQuotes } from '@shared/export/validate.ts';
+import { validatePageSpec, verifyQuotes, walkNodes } from '@shared/export/validate.ts';
+import { modeOf } from '@shared/export/protocol.ts';
+import { resourcesOfBrief } from '@shared/export/resources.ts';
+import type { VisualResource } from '@shared/visual/resource.ts';
 import storyCss from './story.css?inline';
 import { renderStory, type RenderOptions } from './render.ts';
 import { renderDiagramImage } from './diagram.ts';
@@ -18,6 +21,8 @@ export type CompileInput = {
   spec: PageSpec;
   assets: AssetPayload[];
   sources: { ref: string; title: string; url: string }[];
+  /** 已确认材料编号 → 从同一原文提取的受控可视化资源。 */
+  resources?: Map<string, VisualResource>;
   /** 本地覆盖：标题、落款、动效（不改写服务器规格）。 */
   title?: string;
   signature?: string;
@@ -70,10 +75,13 @@ export function checkBeforeExport(spec: PageSpec, brief: import('@shared/export/
     if (material.kind === 'text' && material.text) texts.set(material.ref, material.text);
     if (material.kind === 'image' && material.imageId) imageRefs.set(material.ref, material.imageId);
   }
+  const resources = resourcesOfBrief(brief);
   const { issues } = validatePageSpec(spec, {
     allowedRefs: new Set(materials.map((item) => item.ref)),
     allowedLinks: new Set(brief.publicSources.map((item) => item.ref)),
     imageRefs,
+    resources,
+    mode: modeOf(brief),
   });
   if (!issues.length) issues.push(...verifyQuotes(spec, texts));
   if (issues.length) throw new Error(issues[0].message);
@@ -97,10 +105,34 @@ export async function compileStory(input: CompileInput): Promise<CompileResult> 
       throw new Error(`图表「${item.alt}」无法生成，请修改图表内容后重试。`);
     }
   }
+  const resources = input.resources ?? new Map<string, VisualResource>();
+  const diagramSources = new Map<string, string>();
+  for (const scene of parsed.scenes) {
+    walkNodes(scene.layout, ({ node }) => {
+      if (node.type !== 'visual') return;
+      const resource = resources.get(node.ref);
+      if (!resource || !resource.views.includes(node.view ?? resource.defaultView)) {
+        throw new Error(`场景「${scene.name}」缺少可用的图表材料 ${node.ref}，请重新选材。`);
+      }
+      if (resource.kind === 'mermaid') diagramSources.set(node.ref, resource.code);
+      if (resource.kind === 'table' && (node.view ?? resource.defaultView) === 'diagram' && resource.chart?.source) {
+        diagramSources.set(node.ref, resource.chart.source);
+      }
+    });
+  }
+  for (const [ref, code] of diagramSources) {
+    try {
+      diagrams.set(`visual:${ref}`, await renderDiagramImage(code, parsed.art));
+    } catch (error) {
+      console.error('资源图表生成失败', ref, error);
+      throw new Error('材料里的关系图无法生成，请修改材料或重新选择后再试。');
+    }
+  }
   const options: RenderOptions = {
     assetUrl: (assetId) => byAsset.get(assetId)?.dataUrl,
     sources: input.sources,
     diagrams,
+    visuals: resources,
   };
   const root = renderStory(parsed, options);
   // 运行时只接收交互与动效模式，不携带正文、来源、材料编号或版本信息。

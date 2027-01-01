@@ -2,6 +2,9 @@ import { walkNodes } from './nodes.ts';
 import { numeric, axisValues, supportedData } from './numbers.ts';
 import { interactionIssues } from './interactions.ts';
 import { isSupportedMermaid, mermaidTooLarge, mermaidTypeList } from './mermaid.ts';
+import { explainerIssues } from './explainer.ts';
+import type { VisualResource } from '../visual/resource.ts';
+import type { ExportMode } from './protocol.ts';
 export { walkNodes } from './nodes.ts';
 import {
   pageSpecSchema,
@@ -20,6 +23,8 @@ export type ValidationIssue = {
   code: string;
   message: string;
   sceneId?: string;
+  nodeId?: string;
+  ref?: string;
   pointIds?: string[];
 };
 
@@ -32,6 +37,10 @@ export type ValidationContext = {
   requiredPoints?: { id: string; title: string }[];
   /** 允许的图片来源编号 → 图片标识（用于核对资源）。 */
   imageRefs?: Map<string, string>;
+  /** 已确认材料编号 → 从同一原文提取的可视化资源。 */
+  resources?: Map<string, VisualResource>;
+  /** 讲解或自由设计方向；旧记录缺省按自由设计处理。 */
+  mode?: ExportMode;
   /** 本地删除场景后允许覆盖表收缩（不再强制每个要点都出现）。 */
   relaxCoverage?: boolean;
 };
@@ -72,6 +81,8 @@ function allText(node: StoryNode): string[] {
       return node.items.map((item) => item.text);
     case 'details':
       return [node.summary];
+    case 'visual':
+      return [node.title, node.caption].filter((value): value is string => !!value);
     default:
       return [];
   }
@@ -336,6 +347,49 @@ export function validatePageSpec(
           }
         }
       }
+      if (node.type === 'visual') {
+        const where = { sceneId: scene.id, ...(node.id ? { nodeId: node.id } : {}), ref: node.ref };
+        if (!node.id) {
+          issues.push({ code: 'VISUAL_ID', message: `资源展示 ${node.ref} 需要 id，才能在预览中切换视图`, ...where });
+        }
+        if (!ctx.allowedRefs.has(node.ref)) {
+          issues.push({ code: 'REF_NOT_ALLOWED', message: `资源展示引用了未获准的材料 ${node.ref}`, ...where });
+        } else {
+          const resource = ctx.resources?.get(node.ref);
+          if (!resource || resource.kind === 'code') {
+            issues.push({ code: 'VISUAL_SOURCE', message: `资源展示引用的材料 ${node.ref} 不是完整可用的表格或视图`, ...where });
+          } else {
+            const view = node.view ?? resource.defaultView;
+            if (resource.kind === 'mermaid' && mermaidTooLarge(resource.code)) {
+              issues.push({
+                code: 'DIAGRAM_SIZE',
+                message: `材料 ${node.ref} 的关系图过大，请精简节点或拆分成多张图。`,
+                ...where,
+              });
+            }
+            if (!resource.views.includes(view)) {
+              issues.push({
+                code: 'VISUAL_VIEW',
+                message: `材料 ${node.ref} 不支持视图「${view}」，可用：${resource.views.join('、') || '无'}`,
+                ...where,
+              });
+            }
+            if (node.column) {
+              if (resource.kind !== 'table') {
+                issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 不是数据表，不能按列聚焦`, ...where });
+              } else if (view !== 'matrix') {
+                issues.push({ code: 'VISUAL_COLUMN', message: `材料 ${node.ref} 只能在比较矩阵中突出列`, ...where });
+              } else if (!resource.data.headers.slice(1).includes(node.column)) {
+                issues.push({
+                  code: 'VISUAL_COLUMN',
+                  message: `材料 ${node.ref} 找不到可聚焦的列「${node.column}」`,
+                  ...where,
+                });
+              }
+            }
+          }
+        }
+      }
       if (node.type === 'grid' && node.columns !== undefined && node.columns > 12) {
         issues.push({ code: 'GRID_COLUMNS', message: '网格列数不能超过 12', sceneId: scene.id });
       }
@@ -526,6 +580,13 @@ export function validatePageSpec(
   const ending = page.ending?.quote && contentIds.get(page.ending.quote);
   if (page.ending?.quote && (!ending || ending.kind !== 'text' || ending.role !== 'quote')) {
     issues.push({ code: 'ENDING_MISSING', message: `结尾必须引用已标记的原话： ${page.ending.quote}` });
+  }
+  if (ctx.mode === 'explainer' && !issues.length) {
+    issues.push(
+      ...explainerIssues(page, {
+        hasVisualMaterials: [...(ctx.resources?.values() ?? [])].some((resource) => resource.kind !== 'code'),
+      })
+    );
   }
   return { page: issues.length ? undefined : page, issues };
 }

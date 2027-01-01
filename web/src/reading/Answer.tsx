@@ -6,7 +6,9 @@ import { AnswerContext, Clip } from './Clip.tsx';
 import { CodeBlock, Diagram, isDiagram } from './CodeBlock.tsx';
 import { Formula, InlineCode } from './Formula.tsx';
 import { mathSyntax } from './mathSyntax.ts';
-import { alignNumbers, chartOptions, DataTable, listView, readTable } from './DataTable.tsx';
+import { alignNumbers, DataTable, listView, readTable } from './DataTable.tsx';
+import { chartOptions } from '@shared/visual/table.ts';
+import { parseMarkdownTable, scanMarkdown } from '@shared/visual/resource.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { Block, Checklist } from './Block.tsx';
 import { MarkdownFigure, MarkdownImage, Photo } from './Pictures.tsx';
@@ -17,12 +19,12 @@ import { Citation, Sources } from './Sources.tsx';
 
 const View = memo(function View({
   raw,
-  live,
+  source,
   storageKey,
   offset,
 }: {
   raw: string;
-  live: boolean;
+  source: string;
   storageKey: string;
   offset?: number;
 }) {
@@ -36,17 +38,11 @@ const View = memo(function View({
   if (result.success) {
     const block = result.data;
     return (
-      <Clip kind={block.type} source={'```view\n' + raw + '\n```'} offset={offset} title={'title' in block ? block.title : undefined}>
+      <Clip kind={block.type} source={source} offset={offset} title={'title' in block ? block.title : undefined}>
         <Block block={block} storageKey={storageKey} />
       </Clip>
     );
   }
-  if (live)
-    return (
-      <div className="typesetting" role="status">
-        正在排版…
-      </div>
-    );
   return (
     <details>
       <summary>内容格式不完整，查看原文</summary>
@@ -56,14 +52,17 @@ const View = memo(function View({
 });
 
 function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
-  const { identity, live } = useContext(AnswerContext);
+  const { identity, live, raw: markdown } = useContext(AnswerContext);
   const code = node?.children[0];
   if (code?.type !== 'element') return <pre>{children}</pre>;
   const raw = code.children[0]?.type === 'text' ? code.children[0].value : '';
   const language = String(code.properties.className ?? '').replace(/^language-/, '').toLowerCase();
   const offset = node?.position?.start.offset;
   if (language === 'view') {
-    return <View raw={raw} live={live} storageKey={`talk:check:${identity}:${offset}`} offset={offset} />;
+    if (live) return <div className="typesetting" role="status">正在排版…</div>;
+    const source = markdown?.slice(offset, node?.position?.end.offset);
+    if (!source || scanMarkdown(source)[0]?.kind !== 'fence') return <pre>{children}</pre>;
+    return <View raw={raw} source={source} storageKey={`talk:check:${identity}:${offset}`} offset={offset} />;
   }
   if (!live && (language === 'mermaid' || (!language && isDiagram(raw)))) {
     return (
@@ -128,8 +127,11 @@ function Emphasis({ node, children }: ComponentProps<'strong'> & ExtraProps) {
 }
 
 function Table({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
-  const { live } = useContext(AnswerContext);
+  const { live, raw } = useContext(AnswerContext);
   const offset = node?.position?.start.offset;
+  const end = node?.position?.end.offset;
+  const rawTable = !live && raw && offset !== undefined && end !== undefined ? raw.slice(offset, end) : undefined;
+  const parsed = rawTable ? parseMarkdownTable(rawTable) : undefined;
   const data = node && !live ? readTable(node) : undefined;
   if (
     data && data.headers.length === 2 &&
@@ -140,14 +142,15 @@ function Table({ node, children, className }: ComponentProps<'table'> & ExtraPro
     const result = presentation.safeParse({ type: 'palette', items });
     if (result.success) return <Clip kind="palette" end={node?.position?.end.offset} offset={offset}><Block block={result.data} /></Clip>;
   }
-  const chart = data && chartOptions(data);
+  const chart = data && chartOptions(parsed ?? data);
   const table = <div className="grid-wrap"><table className={className}>{children}</table></div>;
   const view = chart?.options[0];
   const kind = view === 'steps' ? 'timeline' : view === 'timeline' || view === 'metrics' || view === 'bars' || view === 'diagram'
     ? view : 'table';
+  const display = chart ?? (parsed && { ...parsed, columns: [], options: ['table' as const] });
   return (
-    <Clip kind={kind} end={node?.position?.end.offset} offset={offset} keywords={chart ? '图表 表格 ' + chart.headers.join(' ') : undefined}>
-      {chart ? <DataTable data={chart}>{table}</DataTable> : table}
+    <Clip kind={kind} end={end} offset={offset} keywords={chart ? '图表 表格 ' + chart.headers.join(' ') : undefined}>
+      {display ? <DataTable data={display}>{table}</DataTable> : table}
     </Clip>
   );
 }
@@ -203,16 +206,18 @@ export const Answer = memo(
     part,
     live,
     identity,
+    preference,
   }: {
     part: Exclude<DisplayPart, { type: 'user' }>;
     live: boolean;
     identity: string;
+    preference?: string;
   }) {
     const prefix = 'moji-' + useId().replace(/[^\w-]/g, '') + '-';
     if (part.type === 'error') return <p role="alert">{part.text}</p>;
     if (part.type === 'export') return null;
     return (
-      <AnswerContext.Provider value={{ identity, live, raw: part.type === 'assistant' ? part.text : undefined }}>
+      <AnswerContext.Provider value={{ identity, live, raw: part.type === 'assistant' ? part.text : undefined, materialView: preference }}>
         {part.type === 'image' ? (
           <Clip kind="image" title={part.alt} source={`![${part.alt}](${part.src})`}>
             <Photo key={part.src} item={part} caption />
@@ -239,7 +244,7 @@ export const Answer = memo(
     );
   },
   (a, b) => {
-    if (a.identity !== b.identity || a.live !== b.live) return false;
+    if (a.identity !== b.identity || a.live !== b.live || a.preference !== b.preference) return false;
     if (a.part === b.part) return true;
     return a.part.type === 'assistant' && b.part.type === 'assistant' && a.part.text === b.part.text;
   }

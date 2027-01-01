@@ -1,3 +1,4 @@
+import { clipSources } from '../reading/Clip.tsx';
 import { imageId } from '@shared/contracts.ts';
 import { webUrl } from '@shared/urls.ts';
 import type { SearchGroup } from '../reading/searchGroups.ts';
@@ -7,15 +8,17 @@ export type Excerpt = {
   turn: number;
   label: string;
   body: HTMLElement;
+  materialText?: string;
   messageId?: string;
 };
 export type Snapshot = { messages: Excerpt[]; selection: Excerpt[] };
 const allowed = new Set(
-  'p div span h1 h2 h3 h4 h5 h6 br hr a strong em b i del s code pre kbd blockquote ul ol li dl dt dd table thead tbody tfoot tr td th section figure figcaption small details summary sup sub label'.split(
+  'p div span h1 h2 h3 h4 h5 h6 br hr a strong em b i del s code pre kbd blockquote ul ol li dl dt dd table thead tbody tfoot tr td th section figure figcaption small details summary sup sub label nav'.split(
     ' '
   )
 );
-const omit = '.turn-extras,.relay-list,.plot-tools,.data-plot output,.clip-actions,.copy-answer,.more-photos,.typesetting,svg,dialog,progress,.checklist small,[role=alert]';
+const omit =
+  '.turn-extras,.relay-list,.plot-tools,.axis-choices,.data-plot output,.clip-actions,.copy-answer,.more-photos,.typesetting,svg,dialog,progress,.checklist small,[role=alert],.visual-tools,.visual-hint,.visual-detail,.visual-steps,.visual-status,.matrix-status,.view-notice';
 export const localImage = (src: string) =>
   src.startsWith('/api/images/') && imageId.test(src.slice('/api/images/'.length));
 
@@ -28,7 +31,7 @@ function link(doc: Document, href: string) {
 }
 
 // 从已渲染的安全节点重新构造文档，不复制应用状态、事件、原始 HTML 或未选中的文本。
-function copyContents(from: Node, into: HTMLElement, range?: Range) {
+function copyContents(from: Node, into: HTMLElement, range?: Range, material = false) {
   const doc = into.ownerDocument;
   for (const child of from.childNodes) {
     if (range && !range.intersectsNode(child)) continue;
@@ -39,10 +42,30 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
       if (text) into.append(text);
       continue;
     }
-    if (child instanceof SVGSVGElement && child.matches('.plot-scroll > svg')) {
+    if (child instanceof SVGSVGElement && child.matches('.plot-scroll > svg, .visual-scroll > svg')) {
       if (range && (child.contains(range.startContainer) || child.contains(range.endContainer))) continue;
       const plot = child.cloneNode(true) as SVGSVGElement;
       plot.querySelector('.plot-cursor')?.remove();
+      // 静态快照只保留完整图，不带临时焦点、选中、路径高亮或键盘身份。
+      for (const marked of plot.querySelectorAll('[class]')) {
+        marked.classList.remove('is-focus', 'is-neighbor', 'is-path', 'is-dim', 'is-active');
+      }
+      for (const node of plot.querySelectorAll('[tabindex],[role],[aria-pressed]')) {
+        node.removeAttribute('tabindex');
+        node.removeAttribute('role');
+        node.removeAttribute('aria-pressed');
+      }
+      // 独立 SVG 不保留组件生成的 marker 身份。
+      for (const marker of plot.querySelectorAll('marker[id]')) {
+        const old = marker.getAttribute('id')!;
+        const next = 'arrow';
+        marker.setAttribute('id', next);
+        for (const target of plot.querySelectorAll('[marker-end],[marker-start],[marker-mid]')) {
+          for (const attr of ['marker-end', 'marker-start', 'marker-mid']) {
+            if (target.getAttribute(attr) === `url(#${old})`) target.setAttribute(attr, `url(#${next})`);
+          }
+        }
+      }
       const image = doc.createElement('img');
       image.alt = child.getAttribute('aria-label') ?? '数据图表';
       image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(plot));
@@ -50,6 +73,11 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
       continue;
     }
     if (!(child instanceof HTMLElement) || child.matches(omit)) continue;
+    const markdown = material && !range && clipSources.get(child);
+    if (markdown) {
+      into.append(`\n\n${markdown}\n\n`);
+      continue;
+    }
     if (range && child.matches('.plot-original[hidden],.diagram details:not([open])')) continue;
     if (child.matches('.formula[data-tex]')) {
       // KaTeX 以 trust:false 输出的 MathML 是一个整体，不复制页面上的任意 HTML。
@@ -99,20 +127,35 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
         if (value && !range) into.append(value);
         else copyContents(child, into, range);
       }
+      if (child.matches('.visual-outline button')) copyContents(child, into, range);
       continue;
     }
     if (!allowed.has(child.localName)) continue;
+    // 局部划选保留可见的折叠标题，但不夹带折叠区里未被选中的隐藏内容。
+    if (range && child.localName === 'details' && !child.hasAttribute('open')) {
+      const visible = doc.createElement('div');
+      const summary = child.children[0];
+      if (summary?.localName === 'summary') copyContents(summary, visible, range);
+      if (visible.childNodes.length) into.append(visible);
+      continue;
+    }
     const href = child.localName === 'a' ? webUrl(child.getAttribute('href') ?? '') : undefined;
     const note = child.matches('a[data-footnote-ref],a[data-footnote-backref]') && child.getAttribute('href')?.startsWith('#moji-');
     const el = href ? link(doc, href.href) : doc.createElement(child.localName === 'a' && !note ? 'span' : child.localName);
     if (note) el.setAttribute('href', child.getAttribute('href')!);
+    if (child.localName === 'details' && child.hasAttribute('open')) el.setAttribute('open', '');
     if (child.id.startsWith('moji-')) el.id = child.id;
-    if (child.className) el.className = child.className;
+    if (child.className) {
+      el.className = child.className
+        .split(/\s+/)
+        .filter((name) => name && !['is-focus', 'is-dim', 'is-neighbor', 'is-path', 'is-active'].includes(name))
+        .join(' ');
+    }
     if (child.matches('.color')) el.style.backgroundColor = child.style.backgroundColor;
     if (child.matches('.bar i')) el.style.width = child.style.width;
     if (child.matches('.prose-photos,.photo-grid')) el.dataset.count = child.dataset.count;
     if (child.matches('td,th')) el.style.textAlign = child.style.textAlign || child.getAttribute('align') || '';
-    copyContents(child, el, range);
+    copyContents(child, el, range, material);
     if (child.matches('.plot-original[hidden]') && !range) {
       const details = doc.createElement('details');
       const summary = doc.createElement('summary');
@@ -134,6 +177,14 @@ function copyContents(from: Node, into: HTMLElement, range?: Range) {
     }
     if (!range || el.childNodes.length || child.matches('hr,br,.color,.bar i')) into.append(el);
   }
+}
+
+export function excerptText(body: HTMLElement) {
+  const copy = body.cloneNode(true) as HTMLElement;
+  copy.querySelector('[data-attachment-names]')?.remove();
+  for (const node of copy.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,tr,pre,blockquote,br')) node.after('\n');
+  for (const cell of copy.querySelectorAll('td,th')) cell.after('\t');
+  return (copy.textContent ?? '').trim();
 }
 
 export const exportSelector =
@@ -198,7 +249,16 @@ export function captureConversation(
       const photos = body.querySelectorAll('img').length;
       if (!text && !photos && !body.querySelector('input')) return;
       const label = role === '来源' ? `${body.querySelectorAll('a').length} 个网页来源` : text || `${photos} 张图片`;
-      target.push({ role, turn, label: label.slice(0, 130), body, messageId: node.closest<HTMLElement>('[data-message]')?.dataset.message });
+      const entry: Excerpt = {
+        role, turn, label: label.slice(0, 130), body,
+        messageId: node.closest<HTMLElement>('[data-message]')?.dataset.message,
+      };
+      if (!part && role === '回答' && node.querySelector('.clip')) {
+        const material = doc.createElement('section');
+        copyContents(node, material, undefined, true);
+        entry.materialText = excerptText(material);
+      }
+      target.push(entry);
     }
     add(messages);
     if (!picked && range?.intersectsNode(node) && role !== '来源') add(selection, range);

@@ -3,6 +3,9 @@ import { ArrowUp, ArrowDown, Download, Monitor, Pencil, RefreshCw, Smartphone, T
 import type { ChatChoice } from '@shared/contracts.ts';
 import type { ExportRecord, ExportVersionMeta } from '@shared/export/protocol.ts';
 import type { PageSpec } from '@shared/export/page.ts';
+import { walkNodes } from '@shared/export/validate.ts';
+import { resourcesOfBrief } from '@shared/export/resources.ts';
+import type { VisualView } from '@shared/visual/resource.ts';
 import { api, describe } from '../api.ts';
 import { downloadStory } from './story/compile.ts';
 
@@ -32,6 +35,27 @@ function sceneText(spec: PageSpec | undefined, id: string) {
   return spec?.scenes.find((scene) => scene.id === id)?.name ?? id;
 }
 
+const viewLabels: Record<string, string> = {
+  table: '表格',
+  matrix: '比较矩阵',
+  line: '折线图',
+  scatter: '散点图',
+  bars: '条形图',
+  share: '占比图',
+  changes: '变化对比',
+  steps: '步骤',
+  timeline: '时间轴',
+  metrics: '指标',
+  diagram: '关系图',
+  tree: '知识树',
+  outline: '大纲',
+  workflow: '流程图',
+  facts: '事实说明',
+  comparison: '方案对比',
+  checklist: '清单',
+  palette: '色板',
+};
+
 export function PreviewView({
   record,
   spec,
@@ -57,7 +81,7 @@ export function PreviewView({
 }) {
   const [device, setDevice] = useState<'desktop' | 'phone'>('desktop');
   const [motion, setMotion] = useState<'full' | 'subtle'>(spec.motion ?? 'full');
-  const [panelTab, setPanelTab] = useState<'edit' | 'scenes' | 'images' | 'versions' | 'evidence' | null>(null);
+  const [panelTab, setPanelTab] = useState<'edit' | 'scenes' | 'images' | 'visuals' | 'versions' | 'evidence' | null>(null);
   const [titleEdit, setTitleEdit] = useState<string>();
   const [signature, setSignature] = useState(spec.ending?.signature ?? '');
   const [reviseText, setReviseText] = useState('');
@@ -157,6 +181,32 @@ export function PreviewView({
       list.push({ point: point.id, title: point.title });
       evidenceByScene.set(sceneId, list);
     }
+  }
+  const resources = record.brief ? resourcesOfBrief(record.brief) : new Map();
+  const visualItems: {
+    scene: string;
+    id: string;
+    ref: string;
+    view: string;
+    column?: string;
+    views: string[];
+    columns?: string[];
+  }[] = [];
+  for (const scene of spec.scenes) {
+    walkNodes(scene.layout, ({ node }) => {
+      if (node.type !== 'visual' || !node.id) return;
+      const resource = resources.get(node.ref);
+      if (!resource) return;
+      visualItems.push({
+        scene: scene.name,
+        id: node.id,
+        ref: node.ref,
+        view: node.view ?? resource.defaultView,
+        column: node.column,
+        views: resource.views,
+        columns: resource.kind === 'table' ? resource.data.headers.slice(1) : undefined,
+      });
+    });
   }
   const images = spec.assets.map((asset) => ({
     asset,
@@ -284,6 +334,7 @@ export function PreviewView({
               ['edit', '局部重做'],
               ['scenes', '场景与标题'],
               ['images', '图片'],
+              ['visuals', '图表资源'],
               ['versions', '版本'],
               ['evidence', '依据核对'],
             ] as const
@@ -508,6 +559,69 @@ export function PreviewView({
             {record.brief?.cautions?.length ? (
               <p className="ai-hint">图片只来自已获准的本地材料；未选中的图片不会出现在预览、源码或下载文件中。</p>
             ) : null}
+          </section>
+        )}
+        {panelTab === 'visuals' && (
+          <section className="ai-tab-body">
+            {!visualItems.length && <p className="ai-hint">当前作品没有引用完整图表或表格资源。</p>}
+            {visualItems.map((item) => (
+              <div key={item.id} className="ai-image-row">
+                <div>
+                  <strong>{item.scene}</strong>
+                  <small> {item.ref}</small>
+                  <label>
+                    视图
+                    <select
+                      value={item.view}
+                      disabled={!!busy}
+                      onChange={(e) =>
+                        void patch({ visual: { node: item.id, view: e.target.value as VisualView } }, 'visual')
+                      }
+                    >
+                      {item.views.map((view) => (
+                        <option key={view} value={view}>
+                          {viewLabels[view] ?? view}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {item.view === 'matrix' && item.columns?.length ? (
+                    <label>
+                      突出列
+                      <select
+                        value={item.column ?? ''}
+                        disabled={!!busy}
+                        onChange={(e) =>
+                          void patch(
+                            {
+                              visual: e.target.value
+                                ? { node: item.id, column: e.target.value }
+                                : { node: item.id, clearColumn: true },
+                            },
+                            'visual'
+                          )
+                        }
+                      >
+                        <option value="">全部维度</option>
+                        {item.columns.map((column) => (
+                          <option key={column} value={column}>
+                            {column}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ai-link"
+                    disabled={!!busy}
+                    onClick={() => void patch({ removeVisual: [item.id] }, 'remove')}
+                  >
+                    移除展示
+                  </button>
+                </div>
+              </div>
+            ))}
           </section>
         )}
         {panelTab === 'versions' && (

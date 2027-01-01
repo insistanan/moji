@@ -6,6 +6,7 @@ import { AgentServiceError } from '@agent/index.ts';
 import type { Kernel } from '../agent.ts';
 import type { MessageState } from './messageState.ts';
 import { choice } from '@shared/requests.ts';
+import { visualViewSchema } from '@shared/visual/resource.ts';
 import { organize } from './writing.ts';
 
 const source = z.object({ session: z.string().regex(/^[\w-]{1,128}$/), node: z.string().max(128).optional() });
@@ -19,6 +20,7 @@ const paper = identity.partial().extend({
   tags: z.string().trim().max(512),
   sources: z.array(source).max(200),
   original: z.object({ id: z.uuid(), name: z.string().max(255), document: documentHandle.optional() }).optional(),
+  view: visualViewSchema.optional(),
   created: z.number().int().positive().optional(),
 });
 const writing = z.object({
@@ -48,6 +50,13 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
       .some((c) => c.name === 'original')
   )
     db.exec('ALTER TABLE papers ADD COLUMN original TEXT');
+  if (
+    !db
+      .prepare('PRAGMA table_info(papers)')
+      .all()
+      .some((c) => c.name === 'view')
+  )
+    db.exec('ALTER TABLE papers ADD COLUMN view TEXT');
   router.post('/originals', raw({ type: 'application/octet-stream', limit: '10mb' }), (req, res) => {
     const name = z
       .string()
@@ -74,6 +83,7 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
     ...row,
     original: row.original ? JSON.parse(String(row.original)) : undefined,
     sources: JSON.parse(String(row.sources)),
+    view: row.view ? String(row.view) : undefined,
   });
   function transaction<T>(execute: () => T) {
     db.exec('BEGIN IMMEDIATE');
@@ -109,7 +119,7 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
       .parse(req.query.offset ?? 0);
     const useIndex = indexed && Array.from(term).length >= 3;
     const fields =
-      'SELECT p.id,p.kind,p.title,p.category,p.tags,p.created,p.updated,p.revision,p.sources,substr(p.body,1,135) AS body FROM papers p ';
+      'SELECT p.id,p.kind,p.title,p.category,p.tags,p.created,p.updated,p.revision,p.sources,p.view,substr(p.body,1,135) AS body FROM papers p ';
     const category = kind.parse(req.params.kind);
     const attached =
       term && category === 'asset'
@@ -181,11 +191,20 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
           JSON.stringify(unpack(prior))
         );
         db.prepare(
-          `UPDATE papers SET title=?,body=?,category=?,tags=?,sources=?,updated=?,revision=revision+1 WHERE id=?`
-        ).run(title, input.body, input.category, input.tags, JSON.stringify(input.sources), now, key);
+          `UPDATE papers SET title=?,body=?,category=?,tags=?,sources=?,view=?,updated=?,revision=revision+1 WHERE id=?`
+        ).run(
+          title,
+          input.body,
+          input.category,
+          input.tags,
+          JSON.stringify(input.sources),
+          input.view ?? null,
+          now,
+          key
+        );
       } else {
         db.prepare(
-          'INSERT INTO papers(id,kind,title,body,category,tags,sources,created,updated,revision,original) VALUES (?,?,?,?,?,?,?,?,?,1,?)'
+          'INSERT INTO papers(id,kind,title,body,category,tags,sources,created,updated,revision,original,view) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)'
         ).run(
           key,
           input.kind,
@@ -196,7 +215,8 @@ export function library(kernel: Kernel, { db, documents }: MessageState) {
           JSON.stringify(input.sources),
           input.created ?? now,
           now,
-          input.original ? JSON.stringify(input.original) : null
+          input.original ? JSON.stringify(input.original) : null,
+          input.view ?? null
         );
       }
       return unpack(get.get(key)!);

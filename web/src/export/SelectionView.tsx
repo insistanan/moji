@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, ArrowDown, Eye, Pencil, Trash2, X } from 'lucide-react';
 import type { ChatChoice } from '@shared/contracts.ts';
-import type { ExportRecord, ExportSelection, ProposalData, SelectionPoint } from '@shared/export/protocol.ts';
+import type { ExportMode, ExportRecord, ExportSelection, ProposalData, SelectionPoint } from '@shared/export/protocol.ts';
 import { mergeVisualClues, visualClueLabels } from '@shared/export/visuals.ts';
 import { api, describe } from '../api.ts';
 
@@ -38,6 +38,7 @@ export function SelectionView({
   const [question, setQuestion] = useState(data?.question ?? '');
   const [direction, setDirection] = useState(data?.direction ?? '');
   const [instruction, setInstruction] = useState(record.selection?.instruction ?? '');
+  const [mode, setMode] = useState<ExportMode>(record.selection?.mode ?? data?.mode ?? 'story');
   const [openSource, setOpenSource] = useState<string>();
   const [editing, setEditing] = useState<string>();
   const [supplement, setSupplement] = useState('');
@@ -52,6 +53,7 @@ export function SelectionView({
     setQuestion(fields?.question ?? '');
     setDirection(fields?.direction ?? '');
     setInstruction(record.selection?.instruction ?? '');
+    setMode(record.selection?.mode ?? record.proposal?.data?.mode ?? 'story');
     setEditing(undefined);
     setOpenSource(undefined);
   }, [proposalVersion, record.currentVersion]);
@@ -105,6 +107,7 @@ export function SelectionView({
       question: question.trim(),
       direction: direction.trim(),
       instruction: instruction.trim(),
+      mode,
       points: points.map((point) => ({
         ...point,
         title: point.title.trim() || '未命名要点',
@@ -150,6 +153,7 @@ export function SelectionView({
         expectedVersion: proposalVersion,
         audience: audience.trim() || undefined,
         instruction: supplement.trim() || undefined,
+        mode,
       });
       setSupplement('');
       await onRefresh();
@@ -356,6 +360,17 @@ export function SelectionView({
             />
           </label>
         </div>
+        <label>
+          呈现方式
+          <div className="entry-mode" role="group" aria-label="呈现方式">
+            <button type="button" aria-pressed={mode === 'explainer'} onClick={() => setMode('explainer')}>
+              知识讲解
+            </button>
+            <button type="button" aria-pressed={mode === 'story'} onClick={() => setMode('story')}>
+              自由设计
+            </button>
+          </div>
+        </label>
         <label>
           设计方向
           <textarea value={direction} maxLength={300} rows={2} onChange={(e) => setDirection(e.target.value)} />

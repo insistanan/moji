@@ -10,7 +10,7 @@ import { UserPictures } from '../reading/Pictures.tsx';
 import { ContentDesk } from '../reading/ContentDesk.tsx';
 import { SourceReader } from '../reading/Sources.tsx';
 import { groupSearch, pageKey } from '../reading/searchGroups.ts';
-import { ObjectAction, kinds } from '../reading/Clip.tsx';
+import { ObjectAction, VisualFollowup, kinds } from '../reading/Clip.tsx';
 import { ObjectGrip, TransferContext, asMaterial } from '../workbench/References.tsx';
 import type { SearchGroup } from '../reading/searchGroups.ts';
 import { HtmlExport } from '../export/HtmlExport.tsx';
@@ -97,7 +97,7 @@ export function Conversation({
   }
   function objectActions(index: number) {
     const part = page.parts[index];
-    return (kind: keyof typeof kinds, body: string, title?: string) => (
+    return (kind: keyof typeof kinds, body: string, title?: string, view?: string) => (
       <ObjectGrip
         explore={explore}
         value={{
@@ -107,9 +107,20 @@ export function Conversation({
           created: part.createdAt,
           category: kinds[kind][0],
           title: title || kinds[kind][0],
+          ...(view ? { view } : {}),
         }}
       />
     );
+  }
+  function followupFor(index?: number) {
+    return (material: { title: string; body: string; category: string }) => {
+      const part = index !== undefined ? page.parts[index] : undefined;
+      transfer?.('quote', {
+        ...material,
+        session: id,
+        ...(part ? { node: part.messageId, created: part.createdAt } : {}),
+      });
+    };
   }
   return (
     <>
@@ -195,20 +206,24 @@ export function Conversation({
               </Fragment>
             ) : (
               <Fragment key={content.keys[index]}>
-                <ObjectAction.Provider value={objectActions(index)}>
-                  <Answer identity={content.keys[index]} live={false} part={part} />
-                </ObjectAction.Provider>
+                <VisualFollowup.Provider value={followupFor(index)}>
+                  <ObjectAction.Provider value={objectActions(index)}>
+                    <Answer identity={content.keys[index]} live={false} part={part} />
+                  </ObjectAction.Provider>
+                </VisualFollowup.Provider>
                 {actions(index, content.groups.get(index))}
               </Fragment>
             )
           )}
           {page.text && (
-            <Answer
-              key={content.keys[page.parts.length]}
-              identity={content.keys[page.parts.length]}
-              live
-              part={{ type: 'assistant', text: page.text }}
-            />
+            <VisualFollowup.Provider value={followupFor(undefined)}>
+              <Answer
+                key={content.keys[page.parts.length]}
+                identity={content.keys[page.parts.length]}
+                live
+                part={{ type: 'assistant', text: page.text }}
+              />
+            </VisualFollowup.Provider>
           )}
         </ContentDesk>
       </SourceReader>

@@ -1,10 +1,10 @@
 import type { PageSpec } from '@shared/export/page.ts';
-import type { ExportRecord, ExportVersionMeta, ExportError } from '@shared/export/protocol.ts';
+import { modeOf, type ExportRecord, type ExportVersionMeta, type ExportError } from '@shared/export/protocol.ts';
 import { walkNodes, type ValidationIssue } from '@shared/export/validate.ts';
-import { detectVisualClues } from '@shared/export/visuals.ts';
+import { materialClues } from '@shared/visual/resource.ts';
 import { AgentServiceError } from '@agent/index.ts';
 import { revisionBrief, setOfBrief, validateOutput } from './output.ts';
-import { DESIGN_SYSTEM, REVISION_SYSTEM, designPrompt, mergeRevision, parseModelJson, revisePrompt } from './design.ts';
+import { designPrompt, mergeRevision, parseModelJson, revisePrompt, designSystem, revisionSystem } from './design.ts';
 import { cardsFor } from './techniques.ts';
 import { prepareAssets, writeAssets } from './assets.ts';
 import type { ExportStore } from './store.ts';
@@ -17,6 +17,8 @@ function issueError(issues: ValidationIssue[], stage: string): ExportError {
     code: 'OUTPUT_INVALID',
     message: first?.message ?? '生成结果未通过校验。',
     ...(first?.sceneId ? { sceneId: first.sceneId } : {}),
+    ...(first?.nodeId ? { nodeId: first.nodeId } : {}),
+    ...(first?.ref ? { ref: first.ref } : {}),
     ...(first?.pointIds ? { pointIds: first.pointIds } : {}),
     retryable: true,
     details: issues.slice(0, 8).map((issue) => `${issue.sceneId ? `[${issue.sceneId}] ` : ''}${issue.message}`),
@@ -158,28 +160,38 @@ export function createJobs(
     const brief = record.pendingBrief;
     if (!brief)
       return finishJob(record, job, { error: { code: 'NO_BRIEF', message: '缺少已确认的选材。', retryable: true } });
-    const { allowedLinks, texts, images } = setOfBrief(brief);
+    const { allowedLinks, texts, images, resources } = setOfBrief(brief);
     const hasImages = images.size > 0;
     const clues = new Set(
       brief.points.flatMap((point) =>
-        point.materials.flatMap((item) => (item.text ? detectVisualClues(item.text) : []))
+        point.materials.flatMap((item) => {
+          if (!item.text) return [];
+          return materialClues(item.text, resources.get(item.ref));
+        })
       )
     );
     const hasData = clues.has('data');
-    const hasStructure = clues.has('structure') || clues.has('timeline');
+    const hasTimeline = clues.has('timeline');
+    const hasSteps = clues.has('steps');
+    const hasMatrix = clues.has('matrix');
+    const hasStructure = clues.has('structure') || hasSteps;
     const hasDialogue =
       brief.points.some((point) => point.materials.some((item) => item.role === '提问')) &&
       brief.points.some((point) => point.materials.some((item) => item.role === '回答'));
+    const mode = modeOf(brief);
     const cards = cardsFor({
       hasImages,
       hasData,
       hasDialogue,
-      hasChoices: brief.points.length >= 2,
+      hasChoices: clues.has('compare') || hasMatrix,
       hasStructure,
       textOnly: !hasImages,
+      hasSteps,
+      hasMatrix,
+      hasTimeline,
     });
     try {
-      const text = await askJson(record.chat, DESIGN_SYSTEM, designPrompt(brief, cards), {
+      const text = await askJson(record.chat, designSystem(mode), designPrompt(brief, cards), {
         signal: job.controller.signal,
         maxTokens: 12000,
         timeoutMs: 180000,
@@ -236,7 +248,7 @@ export function createJobs(
     const sceneIds = job.sceneIds ?? [];
     const { allowedLinks, texts, images } = setOfBrief(brief);
     try {
-      const text = await askJson(record.chat, REVISION_SYSTEM, revisePrompt(baseSpec, sceneIds, instruction, brief), {
+      const text = await askJson(record.chat, revisionSystem(modeOf(brief)), revisePrompt(baseSpec, sceneIds, instruction, brief), {
         signal: job.controller.signal,
         maxTokens: 9000,
         timeoutMs: 150000,
@@ -276,6 +288,7 @@ export function createJobs(
         texts,
         images,
         requiredPoints: required,
+        previous: baseSpec,
       });
       if (!checked.page) return finishJob(record, job, { error: issueError(checked.issues, 'designing') });
       const page = checked.page;

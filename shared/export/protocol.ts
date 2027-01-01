@@ -1,7 +1,15 @@
 import { z } from 'zod';
-import { pageSpecSchema, refId } from './page.ts';
+import { pageSpecSchema, refId, storyId } from './page.ts';
 import { visualClueSchema } from './visuals.ts';
+import { resourceDescriptorSchema, visualViewSchema } from '../visual/resource.ts';
 import { choice } from '../requests.ts';
+
+export const exportModes = ['story', 'explainer'] as const;
+export const exportModeSchema = z.enum(exportModes);
+export type ExportMode = z.infer<typeof exportModeSchema>;
+export function modeOf(value: { mode?: ExportMode } | undefined): ExportMode {
+  return value?.mode ?? 'story';
+}
 
 // 轻量协议：工具入参、来源清单、提案、确认、任务与错误。PageSpec 只在独立设计请求中使用。
 
@@ -60,7 +68,8 @@ export const sourceItemSchema = z.strictObject({
   fingerprint: z.string().length(16),
   chars: z.number().int().nonnegative(),
   selectable: z.boolean().default(true),
-  visuals: z.array(visualClueSchema).max(4).optional(),
+  visuals: z.array(visualClueSchema).max(6).optional(),
+  resource: resourceDescriptorSchema.optional(),
 });
 export type SourceItem = z.infer<typeof sourceItemSchema>;
 
@@ -101,6 +110,7 @@ export const proposalDataSchema = z.strictObject({
   question: z.string().trim().max(120),
   points: z.array(proposalPointSchema).min(1).max(8),
   direction: z.string().trim().min(1).max(300),
+  mode: exportModeSchema.optional(),
   cautions: z.array(cautionSchema).max(4).optional(),
 });
 export type ProposalData = z.infer<typeof proposalDataSchema>;
@@ -126,6 +136,7 @@ export const selectionSchema = z.strictObject({
   question: z.string().trim().max(120),
   direction: z.string().trim().max(300),
   instruction: z.string().trim().max(400).default(''),
+  mode: exportModeSchema.optional(),
   points: z.array(selectionPointSchema).min(1).max(8),
 });
 export type ExportSelection = z.infer<typeof selectionSchema>;
@@ -150,6 +161,7 @@ export const approvedBriefSchema = z.strictObject({
   question: z.string().max(120),
   direction: z.string().max(300),
   instruction: z.string().max(400),
+  mode: exportModeSchema.optional(),
   points: z
     .array(
       z.strictObject({
@@ -183,6 +195,8 @@ export const exportErrorSchema = z.strictObject({
   code: z.string().max(48),
   message: z.string().max(400),
   sceneId: z.string().max(40).optional(),
+  nodeId: z.string().max(40).optional(),
+  ref: refId.optional(),
   pointIds: z.array(z.string().max(16)).max(8).optional(),
   retryable: z.boolean().optional(),
   failedStage: z.string().max(32).optional(),
@@ -248,9 +262,10 @@ export const exportCardSchema = z.strictObject({
   audience: z.string().max(80).optional(),
   direction: z.string().max(300).optional(),
   question: z.string().max(120).optional(),
+  mode: exportModeSchema.optional(),
   prompt: z.string().max(120).optional(),
   subtitles: z.array(z.string().max(80)).max(8).optional(),
-  pointVisuals: z.array(z.array(visualClueSchema).max(4)).max(8).optional(),
+  pointVisuals: z.array(z.array(visualClueSchema).max(6)).max(8).optional(),
   pointTitles: z.array(z.string().max(60)).max(8).optional(),
   preferred: z.array(z.number().int().min(0).max(7)).max(8).optional(),
   pending: z.boolean().optional(),
@@ -304,7 +319,8 @@ export const exportRecordSchema = z.object({
       imageSrc: z.string().max(120).optional(),
       selectable: z.boolean(),
       fingerprint: z.string().length(16),
-      visuals: z.array(visualClueSchema).max(4).optional(),
+      visuals: z.array(visualClueSchema).max(6).optional(),
+      resource: resourceDescriptorSchema.optional(),
     })
   ),
   sourceTotal: z.number().int().nonnegative(),
@@ -340,6 +356,7 @@ export const prepareRequest = z.strictObject({
   scope: exportScopeSchema,
   audience: z.string().trim().max(80).optional(),
   instruction: z.string().trim().max(300).optional(),
+  mode: exportModeSchema.optional(),
 });
 export type PrepareRequest = z.infer<typeof prepareRequest>;
 
@@ -359,9 +376,18 @@ export const patchRequest = z.strictObject({
     summary: z.string().trim().max(200).optional(),
     signature: z.string().trim().max(60).optional(),
     motion: z.enum(['full', 'subtle']).optional(),
+    visual: z
+      .strictObject({
+        node: storyId,
+        view: visualViewSchema.optional(),
+        column: z.string().max(40).optional(),
+        clearColumn: z.boolean().optional(),
+      })
+      .optional(),
     sceneOrder: z.array(z.string().max(40)).max(12).optional(),
     removeScenes: z.array(z.string().max(40)).max(12).optional(),
     removeContent: z.array(z.string().max(40)).max(40).optional(),
+    removeVisual: z.array(storyId).max(12).optional(),
     asset: z
       .strictObject({
         assetId: z.string().regex(/^[a-z][a-z0-9-]{1,31}$/),
@@ -398,6 +424,7 @@ export const reproposeRequest = z.strictObject({
   expectedVersion: z.number().int().positive(),
   audience: z.string().trim().max(80).optional(),
   instruction: z.string().trim().max(300).optional(),
+  mode: exportModeSchema.optional(),
 });
 export type ReproposeRequest = z.infer<typeof reproposeRequest>;
 
@@ -441,6 +468,7 @@ export const proposeInputSchema = z.strictObject({
   question: z.string().trim().max(120).default(''),
   points: z.array(proposePointInput).min(1).max(8),
   direction: z.string().trim().min(1).max(300),
+  mode: exportModeSchema.optional(),
   cautions: z.array(cautionSchema).max(4).optional(),
 });
 export const reviseInputSchema = z.strictObject({
@@ -455,6 +483,7 @@ export const reviseInputSchema = z.strictObject({
   question: z.string().trim().max(120).optional(),
   points: z.array(proposePointInput).min(1).max(8).optional(),
   direction: z.string().trim().min(1).max(300).optional(),
+  mode: exportModeSchema.optional(),
   cautions: z.array(cautionSchema).max(4).optional(),
 });
 // 工具提供方要求根节点是 object；执行时再按 action 严格校验必填项。
