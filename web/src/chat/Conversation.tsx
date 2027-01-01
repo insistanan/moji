@@ -248,6 +248,7 @@ function ConversationBody({
       <SourceReader collect={transfer ? collectSource : undefined} groups={content.groups} links={content.links}>
         <ContentDesk
           central={central}
+          main={main}
           session={id}
           aliases={content.aliases}
           exportTool={

@@ -352,6 +352,7 @@ function SceneCanvas({
     .filter((p) => p.place !== 'rest' || parked.includes(p))
     .map((p) => ({
       key: p.key,
+      session: p.id,
       position:
         p.tile !== undefined
           ? '分屏'
@@ -370,8 +371,11 @@ function SceneCanvas({
         }
       },
     }));
+  function otherTargets(current: Pane) {
+    return targets.filter((target) => target.key !== current.key && (!current.id || target.session !== current.id));
+  }
   return (
-    <QuoteTargets.Provider value={targets}>
+    <QuoteTargets.Provider value={otherTargets(center)}>
       <div
         ref={canvas}
         hidden={!active}
@@ -411,29 +415,31 @@ function SceneCanvas({
           (slot, tile) => active && slot === null && <EmptyTile key={`empty-${tile}`} tile={tile} split={split} />
         )}
         {split.views.map((p) => (
-          <WindowScope key={p.key} id={p.key} memory={memory} changed={changed}>
-            <ChatWindow
-              active={active}
-              pane={p}
-              panes={split.views}
-              split={split}
-              move={move}
-              add={add}
-              open={open}
-              quotes={quotes[p.key] ?? []}
-              setQuotes={setQuotes}
-              transfer={(kind, value) => (kind === 'quote' ? quote(p.key, value) : library.transfer(kind, value))}
-              setIndex={setIndex}
-              settings={settings}
-              update={setSettings}
-              setPanes={setPanes}
-              archive={feed.archive}
-              created={() => refreshTree((n) => n + 1)}
-              branches={branches}
-              items={items}
-              unread={unread}
-            />
-          </WindowScope>
+          <QuoteTargets.Provider key={p.key} value={otherTargets(p)}>
+            <WindowScope id={p.key} memory={memory} changed={changed}>
+              <ChatWindow
+                active={active}
+                pane={p}
+                panes={split.views}
+                split={split}
+                move={move}
+                add={add}
+                open={open}
+                quotes={quotes[p.key] ?? []}
+                setQuotes={setQuotes}
+                transfer={(kind, value) => (kind === 'quote' ? quote(p.key, value) : library.transfer(kind, value))}
+                setIndex={setIndex}
+                settings={settings}
+                update={setSettings}
+                setPanes={setPanes}
+                archive={feed.archive}
+                created={() => refreshTree((n) => n + 1)}
+                branches={branches}
+                items={items}
+                unread={unread}
+              />
+            </WindowScope>
+          </QuoteTargets.Provider>
         ))}
         {library.panels}
         {parked.length === 1 && (

@@ -398,6 +398,15 @@ function SelectionTools({
   transfer: Transfer;
   id?: string;
 }) {
+  function transferSelection(kind: 'quote' | 'collect') {
+    transfer(kind, {
+      session: id,
+      node: selection.node,
+      title: selection.text.slice(0, 32),
+      body: selection.text,
+    });
+    window.getSelection()?.removeAllRanges();
+  }
   return (
     <div
       className="selection-tools"
@@ -406,6 +415,7 @@ function SelectionTools({
     >
       <button onClick={() => explore('float', selection.text)}>追问</button>
       <button onClick={() => explore('right', selection.text)}>侧边探索</button>
+      <button onClick={() => transferSelection('quote')}>引用</button>
       <button
         onClick={() => {
           const node = selection.node ?? page?.leafId;
@@ -415,19 +425,7 @@ function SelectionTools({
       >
         接力
       </button>
-      <button
-        onClick={() => {
-          transfer('collect', {
-            session: id,
-            node: selection.node,
-            title: selection.text.slice(0, 32),
-            body: selection.text,
-          });
-          window.getSelection()?.removeAllRanges();
-        }}
-      >
-        收藏
-      </button>
+      <button onClick={() => transferSelection('collect')}>收藏</button>
     </div>
   );
 }

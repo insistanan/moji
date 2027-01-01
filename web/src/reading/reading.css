@@ -768,18 +768,27 @@ main .permission {
   color: var(--dim);
   font-size: 14px;
 }
-.typesetting::before {
-  content: '';
-  width: 24px;
-  height: 12px;
-  background: repeating-linear-gradient(0deg, #8aab91 0 2px, transparent 2px 5px);
-  animation: breathe 1.2s infinite alternate;
+.typesetting > svg {
+  width: 48px;
+  height: 34px;
 }
-@keyframes breathe {
-  to {
-    transform: rotate(-12deg) scale(0.92);
-    opacity: 0.52;
+@media (prefers-reduced-motion: no-preference) {
+  .typesetting-chick {
+    transform-origin: 16px 32px;
+    animation: typesetting-dip .72s ease-in-out 6;
   }
+  .typesetting-ball {
+    transform-origin: 39px 19px;
+    animation: typesetting-dribble .72s 6;
+  }
+}
+@keyframes typesetting-dip {
+  35% { transform: rotate(5deg) scaleY(.92); }
+}
+@keyframes typesetting-dribble {
+  0% { transform: rotate(-18deg); animation-timing-function: cubic-bezier(.42, 0, 1, 1); }
+  50% { transform: translateY(6px) rotate(24deg); animation-timing-function: cubic-bezier(0, 0, .58, 1); }
+  100% { transform: rotate(-18deg); }
 }
 .permission {
   border-left: 2px solid #8ba18d;

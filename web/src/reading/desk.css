@@ -573,6 +573,10 @@
   overscroll-behavior: contain;
   padding: 4px 16px max(24px, env(safe-area-inset-bottom));
 }
+.library-entries {
+  flex: 1;
+  grid-auto-rows: max-content;
+}
 .library-entries.tiles {
   grid-template-columns: repeat(auto-fill, minmax(min(158px, 100%), 1fr));
 }

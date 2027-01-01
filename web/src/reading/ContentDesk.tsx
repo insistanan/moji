@@ -360,11 +360,11 @@ function useDeskMode(central: boolean, { pins, pinned, toggle: togglePin }: Desk
   }, [pins.length, board, overview, hosts]);
 
   function toggle(id: string) {
-    const adding = !pins.includes(id);
-    togglePin(id);
-    if (!adding) return;
+    const added = togglePin(id);
+    if (!added || !central) return;
+    setPreview(undefined);
     if (mode === 'library') resumeBoard(true);
-    else if (!overview && central) setMode('board');
+    else if (!overview) setMode('board');
   }
   function showLibrary() {
     resumeBoard(board || overview);
@@ -509,17 +509,19 @@ function DeskHeader({
 export function ContentDesk({
   session,
   central,
+  main,
   aliases,
   children,
   exportTool,
 }: {
   central: boolean;
+  main: HTMLElement | null;
   session: string;
   aliases: Map<string, string>;
   children: ReactNode;
   exportTool: ReactNode;
 }) {
-  const desk = useCards(session, aliases);
+  const desk = useCards(session, aliases, main);
   const { cards, byId, pins, pinned, notice, register, move } = desk;
   const {
     mode,

@@ -59,7 +59,24 @@ function Fence({ node, children }: ComponentProps<'pre'> & ExtraProps) {
   const language = String(code.properties.className ?? '').replace(/^language-/, '').toLowerCase();
   const offset = node?.position?.start.offset;
   if (language === 'view') {
-    if (live) return <div className="typesetting" role="status">正在排版…</div>;
+    if (live) {
+      return (
+        <div className="typesetting" role="status">
+          <svg viewBox="0 0 48 34" aria-hidden="true">
+            <ellipse cx="23" cy="32" rx="21" ry="1.5" fill="currentColor" opacity=".15" />
+            <g className="typesetting-chick">
+              <image href="/moji.svg" x="1" y="2" width="31" height="31" />
+              <path fill="#272f2e" d="M26 18Q30 8 40 12Q37 17 26 20Z" />
+            </g>
+            <g className="typesetting-ball" stroke="#542f23" strokeWidth="1" fill="none">
+              <circle cx="39" cy="19" r="7" fill="#ed763c" />
+              <path d="M32 19h14M39 12v14M34 14q5 5 0 10M44 14q-5 5 0 10" />
+            </g>
+          </svg>
+          正在排版…
+        </div>
+      );
+    }
     const source = markdown?.slice(offset, node?.position?.end.offset);
     if (!source || scanMarkdown(source)[0]?.kind !== 'fence') return <pre>{children}</pre>;
     return <View raw={raw} source={source} storageKey={`talk:check:${identity}:${offset}`} offset={offset} />;

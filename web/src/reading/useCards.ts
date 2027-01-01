@@ -3,7 +3,7 @@ import { kinds, type Entry, type Card, type Register } from './Clip.tsx';
 import { pinKey, readPins } from './pinStorage.ts';
 import { useRemembered } from '../workbench/windowMemory.tsx';
 
-function indexCards(root: HTMLElement, entries: Map<string, Entry>) {
+function indexCards(root: HTMLElement, entries: Map<HTMLElement, Entry>) {
   const cards: Card[] = [];
   let turn = 0,
     question = '',
@@ -16,8 +16,8 @@ function indexCards(root: HTMLElement, entries: Map<string, Entry>) {
       turn++;
       question = node.textContent ?? '';
       heading = '';
-    } else if (node.dataset.clip) {
-      const entry = entries.get(node.dataset.clip);
+    } else if (node.hasAttribute('data-clip')) {
+      const entry = entries.get(node);
       if (!entry) continue;
       const label = kinds[entry.kind][0];
       const columns = Array.from(node.querySelectorAll('th'), (th) => th.textContent).join(' · ');
@@ -39,42 +39,48 @@ function restorePins(key: string) {
   }
 }
 
-export function useCards(session: string, aliases: Map<string, string>) {
+export function useCards(session: string, aliases: Map<string, string>, main: HTMLElement | null) {
   const [initial] = useState(() => restorePins(pinKey(session)));
   const [{ pins: stored, notice }, setSaved] = useRemembered('boardPins', initial);
-  const pins = useMemo(() => [...new Set(stored.map((id) => aliases.get(id) ?? id))], [stored, aliases]);
+  const order = useMemo(() => [...new Set(stored.map((id) => aliases.get(id) ?? id))], [stored, aliases]);
   const [cards, setCards] = useState<Card[]>([]);
-  const entries = useRef(new Map<string, Entry>());
+  const [pinError, setPinError] = useState('');
+  const entries = useRef(new Map<HTMLElement, Entry>());
   const [revision, refresh] = useState(0);
   const register = useCallback<Register>((entry) => {
-    entries.current.set(entry.id, entry);
+    entries.current.set(entry.node, entry);
     refresh((n) => n + 1);
     return () => {
-      entries.current.delete(entry.id);
+      entries.current.delete(entry.node);
       refresh((n) => n + 1);
     };
   }, []);
   useLayoutEffect(() => {
-    const root = document.querySelector<HTMLElement>(
-      `.canvas[data-active] [data-session="${CSS.escape(session)}"] main`
-    );
-    if (root) setCards(indexCards(root, entries.current));
-  }, [revision, session]);
+    setCards(main ? indexCards(main, entries.current) : []);
+  }, [revision, main]);
   const byId = useMemo(() => new Map(cards.map((card) => [card.id, card])), [cards]);
-  const pinned = pins.flatMap((id) => byId.get(id) ?? []);
+  // 撤回的卡片保留在固定顺序中，图钉和对照板只展示当前正文中的卡片。
+  const pinned = order.flatMap((id) => byId.get(id) ?? []);
+  const pins = pinned.map((card) => card.id);
   function save(next: string[]) {
+    setPinError('');
     setSaved({ pins: next, notice: '' });
   }
   function toggle(id: string) {
-    save(pins.includes(id) ? pins.filter((key) => key !== id) : [...pins, id]);
+    if (!byId.has(id)) {
+      setPinError('未找到这张卡片，请重新打开对话后再试。');
+      return false;
+    }
+    const adding = !pins.includes(id);
+    save(adding ? [...order, id] : order.filter((key) => key !== id));
+    return adding;
   }
   function move(index: number, by: number) {
-    // 撤回期间不可见的卡片仍可能通过撤销恢复，只交换当前可见的两项。
-    const order = [...pins];
-    const from = order.indexOf(pinned[index].id);
-    const to = order.indexOf(pinned[index + by].id);
-    [order[from], order[to]] = [order[to], order[from]];
-    save(order);
+    const next = [...order];
+    const from = next.indexOf(pins[index]);
+    const to = next.indexOf(pins[index + by]);
+    [next[from], next[to]] = [next[to], next[from]];
+    save(next);
   }
-  return { cards, byId, pins, pinned, notice, register, toggle, move };
+  return { cards, byId, pins, pinned, notice: pinError || notice, register, toggle, move };
 }

@@ -153,10 +153,12 @@ export function MaterialTools({
   value,
   saved = false,
   allowNote = true,
+  allowQuote = true,
 }: {
   value: Material;
   saved?: boolean;
   allowNote?: boolean;
+  allowQuote?: boolean;
 }) {
   const use = useContext(TransferContext);
   const targets = useContext(QuoteTargets);
@@ -166,8 +168,10 @@ export function MaterialTools({
       <button draggable title="拖到输入框或笔记" aria-label="拖动内容" onDragStart={(e) => drag(e, value)}>
         <GripVertical />
       </button>
-      <button onClick={() => use('quote', value)}>{value.original?.document ? '引用附件' : '引用'}</button>
-      {targets.length > 1 && <QuoteDestination targets={targets} value={value} />}
+      {allowQuote && (
+        <button onClick={() => use('quote', value)}>{value.original?.document ? '引用附件' : '引用'}</button>
+      )}
+      {targets.length > 0 && <QuoteDestination targets={targets} value={value} />}
       <button onClick={() => use('compare', value)}>对照</button>
       {!saved && <button onClick={() => use('collect', value)}>收藏</button>}
       {allowNote && <button onClick={() => use('note', value)}>写入笔记</button>}
@@ -583,7 +587,7 @@ export function TransferMenu({ value }: { value: Material }) {
   return (
     <details className="transfer-menu">
       <summary>使用内容</summary>
-      <MaterialTools value={value} />
+      <MaterialTools value={value} allowQuote={false} />
       {notes && transfer && <button type="button" onClick={() => transfer('collect', {
         ...value, body: withSourceNotes(value.body, notes),
       })}>连同本轮工作区摘录收藏</button>}

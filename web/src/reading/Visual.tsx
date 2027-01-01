@@ -1,4 +1,4 @@
-import { useContext, useId, useMemo, useState } from 'react';
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   layoutGraph,
   relatedStep,
@@ -198,8 +198,19 @@ function GraphDrawing({
   state: GraphSelection;
 }) {
   const { byId, nodeClass, edgeClass, focus, pathNodes, start, end, pickNode } = state;
+  const viewport = useRef<HTMLDivElement>(null);
+  const rootId = block.type === 'tree' ? block.nodes.find((node) => !node.parent)?.id : undefined;
+  const root = layout.nodes.find((node) => node.id === rootId);
+  const rootCenter = root && root.x + root.w / 2;
+
+  useLayoutEffect(() => {
+    const scroll = viewport.current;
+    if (scroll && rootCenter !== undefined) scroll.scrollLeft = rootCenter - scroll.clientWidth / 2;
+  }, [rootCenter]);
+
   return (
     <div
+      ref={viewport}
       className="visual-scroll"
       tabIndex={0}
       aria-label={`${block.type === 'tree' ? '知识树' : '流程图'}，可横向滚动`}
@@ -208,7 +219,7 @@ function GraphDrawing({
         xmlns="http://www.w3.org/2000/svg"
         className="visual-svg"
         viewBox={`0 0 ${layout.width} ${layout.height}`}
-        width={layout.width}
+        style={{ width: layout.width }}
         height={layout.height}
         role="group"
         aria-label={block.title ?? (block.type === 'tree' ? '知识树' : '流程图')}

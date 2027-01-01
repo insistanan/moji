@@ -76,7 +76,7 @@ npm.cmd run dev
 ```
 
 - `npm run build`：Vite 构建 `web/dist`，esbuild 将服务端和底座打包到 `server/dist/main.mjs`。随后使用 `npm start`，数据在项目的 `data/`。
-- `npm run package`：构建当前平台的便携包到 `release/`。需要 Node.js 24、npm 和系统 tar；`MOJI_VERSION` 默认为 `local`。Windows 可设置 `MOJI_SIGNTOOL` 指向 Windows SDK 的 `signtool.exe`，仅移除 Node 发行副本的旧签名，不会对生成的 EXE 签名。Linux 用 `MOJI_INCLUDE_DEB=1 npm run package` 同时生成 DEB（需 `dpkg-deb`）。
+- `npm run package`：构建当前平台的便携包到 `release/`。需要 Node.js 24、npm 和系统 tar；`MOJI_VERSION` 默认为 `local`。Windows 自动写入应用图标并移除 Node 发行副本的旧签名，不会对生成的 EXE 签名。Linux 用 `MOJI_INCLUDE_DEB=1 npm run package` 同时生成 DEB（需 `dpkg-deb`）。
 - `node scripts/check-package.mjs`：在临时目录检查本机便携包的启动、二次启动、前端资源、附件和重启。Linux 安装 DEB 后可加 `--installed` 检查独立 XDG 目录；交叉组装两份 macOS 包后可加 `--macos` 检查资源、架构及权限，不执行 macOS 程序。
 - `docker build -t moji:local .`：多阶段构建，仅复制运行所需文件，不复制本地 `data/`。
 
